@@ -1,10 +1,18 @@
 import {
+  memo,
+  useLayoutEffect,
+  useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type FormEvent,
   type ReactNode,
 } from "react";
-import { type Course } from "./core/model";
+import {
+  sameCourseScope,
+  type Course,
+  type SourceCourse,
+} from "./core/model";
 import {
   estimateGpa,
   gpaLetters,
@@ -13,6 +21,7 @@ import {
   gpaSemesters,
   type CourseLevel,
   type GpaLetter,
+  type GpaCourseSettings,
   type GpaSettings,
 } from "./core/gpa";
 import { descriptor } from "./core/periods";
@@ -29,6 +38,20 @@ const date = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   timeZone: "UTC",
 });
+export type GpaEdit = (
+  current: GpaSettings | undefined,
+  courses: Course[],
+) => GpaSettings | undefined;
+
+function semesterLabel(course: SourceCourse, osu: boolean) {
+  const { ordinal, start } = descriptor(course);
+  const name = osu
+    ? course.term.name
+    : ordinal === undefined
+      ? "Semester"
+      : `Semester ${ordinal}`;
+  return start === undefined ? name : `${name} · ${date.format(start)}`;
+}
 
 function GpaToggle({
   children,
@@ -43,7 +66,7 @@ function GpaToggle({
   );
 }
 
-export function GpaSummary({
+export const GpaSummary = memo(function GpaSummary({
   courses,
   settings,
   save,
@@ -52,34 +75,64 @@ export function GpaSummary({
   policy?: GpaPolicy;
   courses: Course[];
   settings?: GpaSettings;
-  save: (settings: GpaSettings) => Promise<boolean>;
+  save: (edit: GpaEdit) => Promise<boolean>;
 }) {
   const osu = policy === "osu",
     letters = osu ? osuLetters : gpaLetters;
   const [period, setPeriod] = useState("");
   const [saving, setSaving] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [editing, setEditing] = useState<{
+    settings: GpaSettings;
+    courses: Course[];
+    termId: string;
+    termLabel: string;
+    rows: ReturnType<typeof estimateGpa>["rows"];
+  }>();
+  const editButton = useRef<HTMLButtonElement>(null);
+  const weightingInput = useRef<HTMLInputElement>(null);
+  const restoreEditFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (editing) {
+      restoreEditFocus.current = true;
+      weightingInput.current?.focus({ preventScroll: true });
+    } else if (restoreEditFocus.current) {
+      restoreEditFocus.current = false;
+      editButton.current?.focus({ preventScroll: true });
+    }
+  }, [editing]);
   const [weighting, setWeighting] = useState(
     settings?.weighting ?? (osu ? "credits" : "equal"),
   );
   const [projectedGrades, setProjectedGrades] =
     useState<Partial<Record<string, GpaLetter>>>();
-  const terms = gpaSemesters(courses);
+  const terms = useMemo(() => gpaSemesters(courses), [courses]);
   const term = terms.find(({ id }) => id === period) ?? terms[0];
-  if (!term) return null;
-  const result = settings && estimateGpa(courses, term, settings, {}, policy);
-  const projection =
-    settings &&
-    projectedGrades &&
-    estimateGpa(courses, term, settings, projectedGrades, policy);
+  const result = useMemo(
+    () =>
+      term && settings
+        ? estimateGpa(courses, term, settings, {}, policy)
+        : undefined,
+    [courses, term, settings, policy],
+  );
+  const projection = useMemo(
+    () =>
+      term && settings && projectedGrades
+        ? estimateGpa(courses, term, settings, projectedGrades, policy)
+        : undefined,
+    [courses, term, settings, projectedGrades, policy],
+  );
+  if (!term && !editing) return null;
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!settings || !result || saving) return;
+    if (!editing || saving) return;
+    setSaveError("");
     const form = e.currentTarget,
       data = new FormData(form);
-    const next = { ...settings, courses: { ...settings.courses } };
-    next.weighting = data.get("weighting") === "credits" ? "credits" : "equal";
-    for (const row of result.rows) {
+    const weighting = data.get("weighting") === "credits" ? "credits" : "equal";
+    const edits: { key: string; course?: Course; change: GpaCourseSettings }[] =
+      [];
+    for (const row of editing.rows) {
       const level = data.get(row.key + ":level"),
         credits = Number(data.get(row.key + ":credits")),
         excluded = data.has(row.key + ":exclude"),
@@ -88,20 +141,64 @@ export function GpaSummary({
         level === "regular" || level === "honors" || level === "advanced"
           ? level
           : undefined;
-      if (override || credits > 0 || excluded || letter)
-        next.courses[row.key] = {
-          level: override,
-          credits: credits > 0 ? credits : undefined,
-          excluded,
-          ...(osu && letter ? { letter } : {}),
-        };
-      else delete next.courses[row.key];
+      const before = editing.settings.courses[row.key];
+      const credit = credits > 0 ? credits : undefined;
+      const change: GpaCourseSettings = {
+        ...(!osu && override !== before?.level ? { level: override } : {}),
+        ...(credit !== before?.credits ? { credits: credit } : {}),
+        ...(excluded !== !!before?.excluded ? { excluded } : {}),
+        ...(osu && letter !== before?.letter ? { letter } : {}),
+      };
+      if (Object.keys(change).length)
+        edits.push({
+          key: row.key,
+          course: editing.courses.find((c) => c.id === row.courseID),
+          change,
+        });
     }
     setSaving(true);
     try {
-      if (await save(next)) {
+      if (
+        await save((current, latestCourses) => {
+          if (!current) return;
+          const next = { ...current, courses: { ...current.courses } };
+          if (weighting !== editing.settings.weighting)
+            next.weighting = weighting;
+          const latestTerms = edits.length ? gpaSemesters(latestCourses) : [];
+          const sameTerm = latestTerms.find((t) => t.id === editing.termId);
+          const rows = (sameTerm ? [sameTerm] : latestTerms).flatMap(
+            (t) => estimateGpa(latestCourses, t, current, {}, policy).rows,
+          );
+          for (const { key, course, change } of edits) {
+            const liveCourse =
+              course && latestCourses.find((c) => sameCourseScope(course, c));
+            if (!liveCourse) return;
+            const matches = rows.filter((row) => row.courseID === liveCourse.id);
+            if (matches.length !== 1) return;
+            const targetKey = matches[0].key;
+            const updated = {
+              ...(next.courses[targetKey] ?? next.courses[key]),
+              ...change,
+            };
+            if (key !== targetKey) delete next.courses[key];
+            if (
+              updated.level ||
+              updated.credits ||
+              updated.excluded ||
+              updated.letter
+            )
+              next.courses[targetKey] = updated;
+            else delete next.courses[targetKey];
+          }
+          return next;
+        })
+      ) {
         delete form.dataset.dirty;
-        setEditing(false);
+        setEditing(undefined);
+      } else {
+        setSaveError(
+          "Couldn’t save GPA settings because the course list changed. Cancel and reopen Edit courses to try again.",
+        );
       }
     } finally {
       setSaving(false);
@@ -129,7 +226,7 @@ export function GpaSummary({
               : "Weighted / unweighted estimate"}
           </p>
         )}
-        {!settings || !result ? (
+        {!editing && (!settings || !result) ? (
           <>
             <p className="muted">
               {osu
@@ -138,11 +235,28 @@ export function GpaSummary({
             </p>
             <button
               className="primary"
-              onClick={() =>
-                void save({ weighting: osu ? "credits" : "equal", courses: {} })
-              }
+              disabled={saving}
+              onClick={async () => {
+                if (saving) return;
+                setSaving(true);
+                try {
+                  await save(
+                    (current) =>
+                      current ?? {
+                        weighting: osu ? "credits" : "equal",
+                        courses: {},
+                      },
+                  );
+                } finally {
+                  setSaving(false);
+                }
+              }}
             >
-              {osu ? "Use Ohio State GPA scale" : "Use Dublin GPA scale"}
+              {saving
+                ? "Saving…"
+                : osu
+                  ? "Use Ohio State GPA scale"
+                  : "Use Dublin GPA scale"}
             </button>
           </>
         ) : (
@@ -151,44 +265,48 @@ export function GpaSummary({
               {terms.length > 1 ? (
                 <select
                   aria-label="Semester"
-                  value={term.id}
-                  disabled={editing}
+                  value={editing?.termId ?? term?.id}
+                  disabled={!!editing}
                   onChange={(e) => {
                     setPeriod(e.target.value);
                     if (projectedGrades) setProjectedGrades({});
                   }}
                 >
-                  {terms.map(({ id, course }) => {
-                    const { ordinal, start } = descriptor(course);
-                    return (
+                  {editing ? (
+                    <option value={editing.termId}>
+                      {editing.termLabel}
+                    </option>
+                  ) : (
+                    terms.map(({ id, course }) => (
                       <option key={id} value={id}>
-                        {osu
-                          ? course.term.name
-                          : ordinal === undefined
-                            ? "Semester"
-                            : `Semester ${ordinal}`}
-                        {start !== undefined ? ` · ${date.format(start)}` : ""}
+                        {semesterLabel(course, osu)}
                       </option>
-                    );
-                  })}
+                    ))
+                  )}
                 </select>
               ) : (
                 <span>
-                  {osu
-                    ? term.course.term.name
-                    : descriptor(term.course).ordinal === undefined
-                      ? "Semester"
-                      : `Semester ${descriptor(term.course).ordinal}`}
+                  {editing?.termLabel ??
+                    (term && semesterLabel(term.course, osu))}
                 </span>
               )}
               {!editing && (
                 <div className="gpa-actions">
                   {!projectedGrades && (
                     <button
+                      ref={editButton}
                       className="gpa-edit"
                       onClick={() => {
+                        if (!settings || !term || !result) return;
+                        setSaveError("");
                         setWeighting(settings.weighting);
-                        setEditing(true);
+                        setEditing({
+                          settings,
+                          courses,
+                          termId: term.id,
+                          termLabel: semesterLabel(term.course, osu),
+                          rows: result.rows,
+                        });
                       }}
                     >
                       Edit courses
@@ -205,93 +323,117 @@ export function GpaSummary({
                 </div>
               )}
             </div>
-            {result.incomplete > 0 && (
+            {result && result.incomplete > 0 && (
               <p className="muted" role="status">
                 Partial estimate · {result.incomplete}{" "}
-                {result.incomplete === 1 ? "course" : "courses"} missing grades
-                or credits
+                {result.incomplete === 1 ? "course" : "courses"} missing
+                grades or credits
               </p>
             )}
             {editing ? (
-              <form key={term.id} onSubmit={submit}>
-                <GpaToggle
-                  name="weighting"
-                  value="credits"
-                  checked={weighting === "credits"}
-                  onChange={(e) =>
-                    setWeighting(e.target.checked ? "credits" : "equal")
-                  }
-                >
-                  Weight by semester credits
-                </GpaToggle>
-                {result.rows.map((row) => (
-                  <fieldset key={row.key} className="gpa-course">
-                    <legend>{row.title}</legend>
-                    <div className="gpa-fields">
-                      <label hidden={osu}>
-                        Level
-                        <select
-                          name={row.key + ":level"}
-                          defaultValue={row.override?.level ?? ""}
-                        >
-                          <option value="">
-                            Auto · {labels[row.suggested]}
-                          </option>
-                          {Object.entries(labels).map(([id, label]) => (
-                            <option key={id} value={id}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      {osu && (
-                        <label>
-                          GPA letter override
+              <form key={editing.termId} onSubmit={submit}>
+                {saveError && (
+                  <p className="notice" role="alert">
+                    {saveError}
+                  </p>
+                )}
+                <fieldset className="gpa-form-fieldset" disabled={saving}>
+                  <GpaToggle
+                    ref={weightingInput}
+                    name="weighting"
+                    value="credits"
+                    checked={weighting === "credits"}
+                    onChange={(e) =>
+                      setWeighting(e.target.checked ? "credits" : "equal")
+                    }
+                  >
+                    Weight by semester credits
+                  </GpaToggle>
+                  {editing.rows.map((row) => (
+                    <fieldset key={row.key} className="gpa-course">
+                      <legend>{row.title}</legend>
+                      <div className="gpa-fields">
+                        <label hidden={osu}>
+                          Level
                           <select
-                            name={row.key + ":letter"}
-                            defaultValue={row.override?.letter ?? ""}
+                            name={row.key + ":level"}
+                            defaultValue={
+                              editing.settings.courses[row.key]?.level ?? ""
+                            }
                           >
-                            <option value="">Use Carmen letter</option>
-                            {osuLetters.map((l) => (
-                              <option key={l}>{l}</option>
+                            <option value="">
+                              Auto · {labels[row.suggested]}
+                            </option>
+                            {Object.entries(labels).map(([id, label]) => (
+                              <option key={id} value={id}>
+                                {label}
+                              </option>
                             ))}
                           </select>
                         </label>
-                      )}
-                      <label hidden={weighting !== "credits"}>
-                        Semester credits
-                        <input
-                          name={row.key + ":credits"}
-                          type="number"
-                          min="0.001"
-                          max="100"
-                          step="any"
-                          inputMode="decimal"
-                          defaultValue={row.override?.credits ?? ""}
-                        />
-                      </label>
-                    </div>
-                    <GpaToggle
-                      name={row.key + ":exclude"}
-                      defaultChecked={row.override?.excluded}
+                        {osu && (
+                          <label>
+                            GPA letter override
+                            <select
+                              name={row.key + ":letter"}
+                              defaultValue={
+                                editing.settings.courses[row.key]?.letter ??
+                                ""
+                              }
+                            >
+                              <option value="">Use Carmen letter</option>
+                              {osuLetters.map((l) => (
+                                <option key={l}>{l}</option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                        <label hidden={weighting !== "credits"}>
+                          Semester credits
+                          <input
+                            name={row.key + ":credits"}
+                            type="number"
+                            min={
+                              weighting === "credits" ? "0.001" : undefined
+                            }
+                            max={weighting === "credits" ? "100" : undefined}
+                            step="any"
+                            inputMode="decimal"
+                            defaultValue={
+                              editing.settings.courses[row.key]?.credits ?? ""
+                            }
+                          />
+                        </label>
+                      </div>
+                      <GpaToggle
+                        name={row.key + ":exclude"}
+                        defaultChecked={
+                          editing.settings.courses[row.key]?.excluded
+                        }
+                      >
+                        Exclude from GPA
+                      </GpaToggle>
+                    </fieldset>
+                  ))}
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={saving}
+                      onClick={(e) => {
+                        const form = e.currentTarget.closest("form");
+                        if (form) delete form.dataset.dirty;
+                        setSaveError("");
+                        setEditing(undefined);
+                      }}
                     >
-                      Exclude from GPA
-                    </GpaToggle>
-                  </fieldset>
-                ))}
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={saving}
-                    onClick={() => setEditing(false)}
-                  >
-                    Cancel
-                  </button>
-                  <button className="primary" disabled={saving}>
-                    Save GPA settings
-                  </button>
-                </div>
+                      Cancel
+                    </button>
+                    <button className="primary" disabled={saving}>
+                      Save GPA settings
+                    </button>
+                  </div>
+                </fieldset>
               </form>
             ) : (
               <>
@@ -315,7 +457,7 @@ export function GpaSummary({
                   </div>
                 )}
                 <ul className="gpa-list">
-                  {result.rows.map((row) => (
+                  {result?.rows.map((row) => (
                     <li key={row.key}>
                       <span>
                         {row.title}
@@ -345,7 +487,9 @@ export function GpaSummary({
                           }}
                         >
                           <option value="">
-                            {row.grade ? `${row.grade} (current)` : "No grade"}
+                            {row.grade
+                              ? `${row.grade} (current)`
+                              : "No grade"}
                           </option>
                           {letters.map((letter) => (
                             <option key={letter}>{letter}</option>
@@ -359,7 +503,7 @@ export function GpaSummary({
                 </ul>
               </>
             )}
-            <p className="muted">
+            <p className="muted gpa-footer">
               <a
                 href={
                   osu
@@ -372,7 +516,7 @@ export function GpaSummary({
                 {osu ? "Ohio State scale" : "Dublin scale"}
               </a>
               {" · "}
-              {settings.weighting === "equal"
+              {(editing?.settings ?? settings)?.weighting === "equal"
                 ? "Courses count equally"
                 : "Weighted by credits"}
             </p>
@@ -381,4 +525,4 @@ export function GpaSummary({
       </div>
     </details>
   );
-}
+});

@@ -164,6 +164,10 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
         previous.animation.cancel();
       }
 
+      const body = Array.from(details.children).filter(
+        (child): child is HTMLElement =>
+          child instanceof HTMLElement && child !== summary,
+      );
       details.open = true;
       const style = getComputedStyle(details);
       const collapsed =
@@ -175,6 +179,7 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
       const end = open ? details.getBoundingClientRect().height : collapsed;
       if (!open && details.contains(document.activeElement))
         summary!.focus({ preventScroll: true });
+      for (const child of body) child.inert = !open;
       details.dataset.disclosureOpen = String(open);
       details.style.overflow = "clip";
       const animation = details.animate(
@@ -185,6 +190,7 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
         if (active.get(details)?.animation !== animation) return;
         active.delete(details);
         details.open = open;
+        for (const child of body) child.inert = false;
         details.style.removeProperty("overflow");
         delete details.dataset.disclosureOpen;
       };

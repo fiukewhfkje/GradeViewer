@@ -1,9 +1,11 @@
 import {
   useEffect,
   useEffectEvent,
-  useState,
+  useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   School,
@@ -23,7 +25,9 @@ import type { CampusChoice } from "./core/campus";
 import { usePortalHealth, type ConnectionTone } from "./portal-health";
 import { CarmenReport } from "./CarmenReport";
 import { LoadingIndicator } from "./LoadingIndicator";
-type Login = { url: string; expires: number; attempt?: string };
+
+type PortalLogin = { url: string; expires: number; attempt?: string };
+export type PortalSignIn = { login?: PortalLogin; opened: boolean };
 type SignInProgress =
   { state: "waiting" } | { state: "connected"; firstConnection: boolean };
 
@@ -83,8 +87,12 @@ export function PortalConnection({
   refresh,
   provider = "campus",
   refreshStatus = refresh,
+  saveSelection,
   open,
   onToggle,
+  signIn,
+  onSignInChange,
+  signInWindow,
   children,
 }: {
   provider?: "campus" | "carmen";
@@ -92,8 +100,14 @@ export function PortalConnection({
   disabled: boolean;
   refresh: () => Promise<void>;
   refreshStatus?: () => Promise<void>;
+  saveSelection?: (selected: string[]) => Promise<void>;
   open: boolean;
   onToggle: (open: boolean) => void;
+  signIn: PortalSignIn;
+  onSignInChange: (
+    next: PortalSignIn | ((prev: PortalSignIn) => PortalSignIn),
+  ) => void;
+  signInWindow: RefObject<Window | null>;
   children?: ReactNode;
 }) {
   const carmen = provider === "carmen",
@@ -102,13 +116,26 @@ export function PortalConnection({
     request<T>(path.replace("campus/", provider + "/"), data);
   const [working, setWorking] = useState(""),
     [message, setMessage] = useState(""),
-    [login, setLogin] = useState<Login>(),
-    [signInOpened, setSignInOpened] = useState(false),
     [courses, setCourses] = useState<CampusChoice[]>(),
     [choosing, setChoosing] = useState(false),
     [selected, setSelected] = useState(status?.selected ?? []);
-  const signInWindow = useRef<Window | null>(null);
+  const workingOwner = useRef(false);
+  const openSignInLink = useRef<HTMLAnchorElement>(null);
+  const connectButton = useRef<HTMLButtonElement>(null);
+  const focus = useRef<"open" | "connect">(undefined);
+  const { login, opened: signInOpened } = signIn;
   const busy = !!working;
+  useLayoutEffect(() => {
+    const target = login ? openSignInLink.current : connectButton.current;
+    if (
+      target &&
+      focus.current === (login ? "open" : "connect") &&
+      !(target instanceof HTMLButtonElement && target.disabled)
+    ) {
+      focus.current = undefined;
+      target.focus({ preventScroll: true });
+    }
+  }, [busy, disabled, login, status?.connected]);
   const health = usePortalHealth(
     status,
     disabled || busy,
@@ -117,6 +144,8 @@ export function PortalConnection({
   );
   const needsReconnect = health.tone === "error";
   async function run(task: () => Promise<void>, label = "Working…") {
+    if (workingOwner.current) return;
+    workingOwner.current = true;
     setWorking(label);
     setMessage("");
     try {
@@ -137,6 +166,7 @@ export function PortalConnection({
       }
       setMessage(errorMessage(e));
     } finally {
+      workingOwner.current = false;
       setWorking("");
     }
   }
@@ -154,19 +184,19 @@ export function PortalConnection({
   function closeSignIn() {
     signInWindow.current?.close();
     signInWindow.current = null;
-    setLogin(undefined);
+    onSignInChange({ login: undefined, opened: false });
   }
-  async function connected(firstConnection: boolean) {
+  async function completeConnection(firstConnection: boolean) {
     closeSignIn();
-    await run(async () => {
-      try {
-        if (!carmen && firstConnection) await choices();
-      } finally {
-        await refresh();
-      }
-    });
+    try {
+      if (!carmen && firstConnection) await choices();
+    } finally {
+      await refresh();
+    }
   }
-  const finishAutomatically = useEffectEvent(connected);
+  const finishAutomatically = useEffectEvent((firstConnection: boolean) =>
+    run(() => completeConnection(firstConnection)),
+  );
   useEffect(() => {
     if (!login?.attempt || message || busy) return;
     const attempt = login.attempt;
@@ -179,7 +209,7 @@ export function PortalConnection({
         });
         if (!active) return;
         if (result.state === "connected")
-          void finishAutomatically(result.firstConnection);
+          await finishAutomatically(result.firstConnection);
         else timer = setTimeout(check, 2000);
       } catch (error) {
         if (!active) return;
@@ -200,17 +230,18 @@ export function PortalConnection({
   }, [login, message, busy]);
 
   async function start() {
-    setSignInOpened(false);
-    const pending = await api<Login>("campus/start", {});
+    onSignInChange({ login: undefined, opened: false });
+    const pending = await api<PortalLogin>("campus/start", {});
     setCourses(undefined);
     setChoosing(false);
-    setLogin(pending);
+    focus.current = "open";
+    onSignInChange({ login: pending, opened: false });
   }
   const count = status?.selected.length ?? 0;
   return (
     <ConnectionDisclosure
       title={title}
-      icon={<School size={20} />}
+      icon={<School size={20} aria-hidden="true" />}
       className="portal-connection"
       experimental={carmen}
       tone={login ? "neutral" : health.tone}
@@ -235,7 +266,7 @@ export function PortalConnection({
         {login ? (
           <div className="portal-body">
             <div className="portal-login-note">
-              <LogIn size={22} />
+              <LogIn size={22} aria-hidden="true" />
               <div>
                 <strong>
                   {carmen
@@ -258,12 +289,13 @@ export function PortalConnection({
             </div>
             <div className="portal-actions">
               <a
+                ref={openSignInLink}
                 className="portal-command"
                 href={login.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={(event) => {
-                  setSignInOpened(true);
+                  onSignInChange((prev) => ({ ...prev, opened: true }));
                   if (
                     event.metaKey ||
                     event.ctrlKey ||
@@ -287,6 +319,7 @@ export function PortalConnection({
                 onClick={() =>
                   void run(async () => {
                     await api("campus/cancel", { attempt: login.attempt });
+                    focus.current = "connect";
                     closeSignIn();
                     await refresh();
                   })
@@ -301,13 +334,18 @@ export function PortalConnection({
                   onClick={() =>
                     void run(async () => {
                       if (login.attempt) {
-                        await api("campus/progress", {
-                          attempt: login.attempt,
-                          retry: true,
-                        });
+                        const result = await api<SignInProgress>(
+                          "campus/progress",
+                          {
+                            attempt: login.attempt,
+                            retry: true,
+                          },
+                        );
+                        if (result.state === "connected")
+                          await completeConnection(result.firstConnection);
                       } else {
                         await api("campus/finish", {});
-                        await connected(!status?.connected);
+                        await completeConnection(!status?.connected);
                       }
                     })
                   }
@@ -321,78 +359,111 @@ export function PortalConnection({
           </div>
         ) : choosing ? (
           <div className="portal-body portal-selection">
-            <div className="portal-selection-heading">
-              <div>
+            <form
+              className="portal-selection-form"
+              onChange={(e) => {
+                e.currentTarget.dataset.dirty = "true";
+              }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (
+                  busy ||
+                  disabled ||
+                  courses === undefined ||
+                  !saveSelection
+                )
+                  return;
+                const form = e.currentTarget;
+                void run(async () => {
+                  await saveSelection(selected);
+                  delete form.dataset.dirty;
+                  setChoosing(false);
+                  await refresh();
+                }, "Saving IC courses…");
+              }}
+            >
+              <div className="portal-selection-heading">
                 <h3>Choose your classes</h3>
+                <span className="portal-count">
+                  {selected.length} selected
+                </span>
                 <p>
                   Choose the classes you want from IC. If a class also appears
                   in Schoology, hide its Schoology copy from Course options to
                   avoid counting both toward GPA.
                 </p>
               </div>
-              <span className="portal-count">{selected.length} selected</span>
-            </div>
-            <fieldset disabled={busy || disabled}>
-              <legend className="sr-only">Include these IC classes</legend>
-              <div className="portal-course-list">
-                {courses === undefined ? (
-                  <p className="muted" role="status">
-                    {busy ? "Loading IC courses…" : "IC courses couldn’t load."}
-                  </p>
-                ) : courses.length ? (
-                  courses.map((c) => (
-                    <label className="gpa-check portal-course" key={c.id}>
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        checked={selected.includes(c.id)}
-                        onChange={(e) =>
-                          setSelected(
-                            e.target.checked
-                              ? [...selected, c.id]
-                              : selected.filter((x) => x !== c.id),
-                          )
-                        }
-                      />
-                      <span className="gpa-toggle-track" aria-hidden="true" />
-                      <span className="portal-course-name">
-                        <strong>{c.title}</strong>
-                        {c.teacher && <small>{c.teacher}</small>}
-                      </span>
-                    </label>
-                  ))
-                ) : (
-                  <p className="muted">No IC classes are available yet.</p>
+              <fieldset disabled={busy || disabled}>
+                <legend className="sr-only">Include these IC classes</legend>
+                <div className="portal-course-list">
+                  {courses === undefined ? (
+                    <p className="muted" role="status">
+                      {busy
+                        ? "Loading IC courses…"
+                        : "IC courses couldn’t load."}
+                    </p>
+                  ) : courses.length ? (
+                    courses.map((c) => (
+                      <label className="gpa-check portal-course" key={c.id}>
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          checked={selected.includes(c.id)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setSelected((prev) =>
+                              checked
+                                ? [...prev, c.id]
+                                : prev.filter((x) => x !== c.id),
+                            );
+                          }}
+                        />
+                        <span
+                          className="gpa-toggle-track"
+                          aria-hidden="true"
+                        />
+                        <span className="portal-course-name">
+                          <strong>{c.title}</strong>
+                          {c.teacher && <small>{c.teacher}</small>}
+                        </span>
+                      </label>
+                    ))
+                  ) : (
+                    <p className="muted">No IC classes are available yet.</p>
+                  )}
+                </div>
+              </fieldset>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy && courses !== undefined}
+                  onClick={(e) => {
+                    if (e.currentTarget.form)
+                      delete e.currentTarget.form.dataset.dirty;
+                    setChoosing(false);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={busy || disabled || courses === undefined}
+                >
+                  Save IC courses
+                </button>
+                {!busy && courses === undefined && (
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => void run(choices, "Loading IC courses…")}
+                  >
+                    Retry loading courses
+                  </button>
                 )}
               </div>
-            </fieldset>
-            <div className="button-row">
-              <button
-                className="secondary"
-                disabled={busy && courses !== undefined}
-                onClick={() => setChoosing(false)}
-              >
-                Cancel
-              </button>
-              <button
-                className="primary"
-                disabled={busy || disabled || courses === undefined}
-                onClick={() =>
-                  void run(async () => {
-                    await api("campus/select", { selected });
-                    await refresh();
-                    setChoosing(false);
-                  }, "Saving IC courses…")
-                }
-              >
-                Save IC courses
-              </button>
-              {!busy && courses === undefined && (
-                <button className="primary" onClick={() => void run(choices)}>
-                  Retry loading courses
-                </button>
-              )}
-            </div>
+            </form>
           </div>
         ) : status?.connected ? (
           <>
@@ -401,9 +472,9 @@ export function PortalConnection({
                 className="settings-action portal-action"
                 disabled={disabled || busy}
                 aria-label="Choose IC courses"
-                onClick={() => void run(choices)}
+                onClick={() => void run(choices, "Loading IC courses…")}
               >
-                <ListChecks size={19} />
+                <ListChecks size={19} aria-hidden="true" />
                 <span>
                   <strong>Choose IC courses</strong>
                   <small>
@@ -412,7 +483,7 @@ export function PortalConnection({
                       : "Choose the classes to add"}
                   </small>
                 </span>
-                <ChevronRight size={18} />
+                <ChevronRight size={18} aria-hidden="true" />
               </button>
             )}
             <div className="portal-body">
@@ -427,6 +498,7 @@ export function PortalConnection({
               )}
               <div className="portal-actions">
                 <button
+                  ref={connectButton}
                   className="portal-command"
                   aria-label={`Reconnect ${title}`}
                   disabled={disabled || busy}
@@ -444,6 +516,7 @@ export function PortalConnection({
                   onClick={() =>
                     void run(async () => {
                       await api("campus/disconnect", {});
+                      closeSignIn();
                       setCourses(undefined);
                       setChoosing(false);
                       await refresh();
@@ -465,11 +538,12 @@ export function PortalConnection({
                   : "Find your district and sign in to add classes that only use Infinite Campus. The temporary sign-in browser closes when you finish."}
             </p>
             <button
+              ref={connectButton}
               className="primary portal-connect"
               disabled={disabled || busy}
               onClick={() => void run(start, "Preparing the sign-in browser…")}
             >
-              <LogIn size={18} />
+              <LogIn size={18} aria-hidden="true" />
               Connect {title}
             </button>
           </div>

@@ -1,20 +1,18 @@
 import { chromium, webkit } from "playwright-core";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
-import { mkdir, rm, readFile, writeFile, cp } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile, writeFile, cp } from "node:fs/promises";
 const group = process.env.GRADEVIEWER_E2E_GROUP ?? "full";
 assert.ok(["full", "functional", "motion"].includes(group));
 const port = Number(process.env.GRADEVIEWER_E2E_PORT ?? 8901),
   base = `https://localhost:${port}`,
   engine = process.env.GRADEVIEWER_BROWSER ?? "chromium",
-  directory =
+  runPrefix =
     (engine === "webkit" ? ".local-test/e2e-webkit" : ".local-test/e2e") +
-    (group === "full" ? "" : "-" + group),
-  assets = group === "motion" ? directory + "/assets" : "dist";
+    (group === "full" ? "" : "-" + group);
 assert.ok(Number.isInteger(port) && port >= 1024 && port <= 64535);
 assert.ok(["chromium", "webkit"].includes(engine));
 const profile = process.env.GRADEVIEWER_E2E_PROFILE ?? "full";
@@ -41,9 +39,9 @@ const motionChecks = new Set([
 ]);
 let omittedMotion = 0;
 
+await mkdir(".local-test", { recursive: true });
 if (!process.env.GRADEVIEWER_TEST_TLS_CERT) {
-  const tls = resolve(".local-test/e2e-tls-" + group);
-  await mkdir(tls, { recursive: true });
+  const tls = await mkdtemp(resolve(".local-test/e2e-tls-" + group + "-"));
   execFileSync(
     "openssl",
     [
@@ -81,16 +79,18 @@ if (!process.env.GRADEVIEWER_TEST_TLS_CERT) {
       GRADEVIEWER_TEST_TLS_KEY: tls + "/localhost.key",
     },
   });
+  await rm(tls, { recursive: true });
   process.exit(child.status ?? 1);
 }
-await rm(directory, { recursive: true, force: true });
-await mkdir(directory, { recursive: true });
-if (group === "motion") await cp("dist", assets, { recursive: true });
+const directory = await mkdtemp(runPrefix + "-");
+const assets = resolve(directory, "dist");
+await cp("dist", assets, { recursive: true });
+await cp("package.json", resolve(directory, "package.json"));
 let server,
+  serverClosed,
   browser,
   log = "",
-  completed = 0,
-  originalDeployment;
+  completed = 0;
 async function start() {
   log = "";
   server = spawn(
@@ -118,10 +118,15 @@ async function start() {
       directory + "/state",
     ],
     {
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
     },
   );
+  serverClosed = new Promise((resolve) => server.once("close", resolve));
+  server.on("error", (error) => {
+    log += error.message;
+  });
   for (const stream of [server.stdout, server.stderr])
     stream.on("data", (b) => {
       log += b;
@@ -135,19 +140,32 @@ async function start() {
   throw new Error("Worker emulator did not start: " + log.slice(-1000));
 }
 async function stop() {
-  if (!server || server.exitCode !== null) return;
-  server.kill("SIGTERM");
-  let timer;
-  try {
-    await Promise.race([
-      new Promise((r) => server.once("exit", r)),
-      new Promise((r) => {
-        timer = setTimeout(r, 4000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+  if (!server) return;
+  const child = server;
+  const waitForExit = async () => {
+    let timer;
+    try {
+      return await Promise.race([
+        serverClosed.then(() => true),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), 4000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  child.kill("SIGTERM");
+  if (!(await waitForExit())) {
+    try {
+      if (process.platform === "win32") child.kill("SIGKILL");
+      else process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+    assert.ok(await waitForExit(), "Worker emulator did not exit");
   }
+  server = undefined;
 }
 async function openConnection(page, title) {
   const summary = page
@@ -406,6 +424,25 @@ try {
     );
     assert.equal(shell.headers.get("Referrer-Policy"), "no-referrer");
     assert.equal(shell.headers.get("Cache-Control"), "no-cache");
+    const missing = await context.request.get(base + "/assets/missing.js", {
+      headers: { "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "script" },
+    });
+    assert.ok([200, 404].includes(missing.status()));
+    assert.equal(missing.headers()["x-content-type-options"], "nosniff");
+    if (missing.ok())
+      assert.match(missing.headers()["content-type"], /^text\/html\b/);
+    const navigation = await context.request.get(base + "/gradeviewer-e2e-fallback", {
+      headers: { "Sec-Fetch-Mode": "navigate", Accept: "text/html" },
+    });
+    assert.equal(navigation.status(), 200);
+    assert.match(navigation.headers()["content-type"], /^text\/html\b/);
+    assert.match(navigation.headers()["cache-control"], /no-cache|max-age=0\b/);
+    assert.equal(navigation.headers()["x-content-type-options"], "nosniff");
+    assert.equal(
+      navigation.headers()["content-security-policy"],
+      shell.headers.get("Content-Security-Policy"),
+    );
+    assert.equal(await navigation.text(), await shell.text());
     const installation = await (
       await fetch(base + "/installation.json")
     ).json();
@@ -2480,9 +2517,8 @@ try {
   await check(
     "controlled service-worker update retains local changes",
     async () => {
-      const originalIndex = await readFile("dist/index.html"),
-        originalWorker = await readFile("dist/sw.js");
-      originalDeployment = { index: originalIndex, worker: originalWorker };
+      const indexPath = resolve(assets, "index.html");
+      const originalIndex = await readFile(indexPath, "utf8");
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await openConnection(page, "Schoology");
       await page
@@ -2512,15 +2548,16 @@ try {
           () => !!navigator.serviceWorker.controller,
         );
         await writeFile(
-          "dist/index.html",
+          indexPath,
           originalIndex
-            .toString()
             .replace(
               "</head>",
               '<meta name="synthetic-update" content="verified"/></head>',
             ),
         );
-        execFileSync("node", ["scripts/service-worker.mjs"]);
+        execFileSync(process.execPath, [resolve("scripts/service-worker.mjs")], {
+          cwd: directory,
+        });
         await page.waitForTimeout(500);
         await freshPage
           .getByRole("button", { name: "Settings", exact: true })
@@ -3464,16 +3501,28 @@ try {
         .connected,
       false,
     );
-    const count = await page.evaluate(async () => {
-      const r = indexedDB.open("gradeviewer");
-      return new Promise((resolve) => {
-        r.onsuccess = () => {
-          const q = r.result.transaction("state").objectStore("state").count();
-          q.onsuccess = () => resolve(q.result);
-        };
+    const { keys, generation } = await page.evaluate(async () => {
+      const result = (request) => new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
       });
+      const db = await result(indexedDB.open("gradeviewer"));
+      try {
+        const state = db.transaction("state").objectStore("state");
+        const [keys, generation] = await Promise.all([
+          result(state.getAllKeys()),
+          result(state.get("generation")),
+        ]);
+        return { keys, generation };
+      } finally {
+        db.close();
+      }
     });
-    assert.equal(count, 0);
+    assert.equal(keys.filter((key) => key !== "generation").length, 0);
+    if (keys.includes("generation")) {
+      assert.ok(Number.isSafeInteger(generation?.value) && generation.value >= 0);
+      assert.deepEqual(generation, { value: generation.value });
+    }
   });
   await check(
     "Carmen standalone connection, GPA, expiry, reconnect, and independent Schoology removal",
@@ -4336,8 +4385,5 @@ try {
 } finally {
   await browser?.close();
   await stop();
-  if (originalDeployment) {
-    await writeFile("dist/index.html", originalDeployment.index);
-    await writeFile("dist/sw.js", originalDeployment.worker);
-  }
+  await rm(assets, { recursive: true });
 }

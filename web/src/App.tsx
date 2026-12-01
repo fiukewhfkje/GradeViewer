@@ -1,4 +1,8 @@
-import { ConnectionDisclosure, PortalConnection } from "./PortalConnection";
+import {
+  ConnectionDisclosure,
+  PortalConnection,
+  type PortalSignIn,
+} from "./PortalConnection";
 import {
   AppearanceSettings,
   COMPACT_MOTION_QUERY,
@@ -6,24 +10,26 @@ import {
 } from "./Appearance";
 import { useDisclosureMotion } from "./useDisclosureMotion";
 import { LoadingIndicator, RefreshIcon } from "./LoadingIndicator";
-import { refreshCampus } from "./portal-refresh";
+import {
+  portalDisconnected,
+  refreshCampus,
+  validPortalStatus,
+} from "./portal-refresh";
 import { synchronizeVisibility } from "./course-visibility";
 import {
-  useState,
+  useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
-  type ReactNode,
-  type FormEvent,
-  type RefObject,
+  useState,
 } from "react";
 import {
   ChevronRight,
   ChevronLeft,
   User,
   Settings,
-  MoreVertical,
-  X,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -35,13 +41,14 @@ import {
   LockKeyhole,
   KeyRound,
   Plus,
+  X,
 } from "lucide-react";
 import { api, errorMessage, RequestError, type Status } from "./api";
 import * as repository from "./repository";
 import type { RefreshRetry } from "./refresh-retry";
 import {
   beginRefresh,
-  readSnapshot,
+  readSnapshotWithCooldown,
   type RefreshScope,
   type RefreshStart,
 } from "./refresh";
@@ -53,11 +60,10 @@ import {
   type Scenario,
   emptyState,
   emptyScenario,
+  sameCourseScope,
   calculationSource,
   percentText,
   pointsText,
-  scoreInput,
-  scenarioScore,
   recent,
   hasTitle,
   graded,
@@ -79,17 +85,15 @@ import {
   workspaceCourses as selectWorkspaceCourses,
   parseVisibility,
 } from "./core/visibility";
-import {
-  configuredCategoryWeights,
-  hypothetical,
-  requiredFinal,
-} from "./core/calculator";
+import { configuredCategoryWeights, hypothetical } from "./core/calculator";
 import { AssignmentScore } from "./AssignmentScore";
 import { GradeGraph } from "./GradeGraph";
-import { GpaSummary } from "./GpaSummary";
+import { GpaSummary, type GpaEdit } from "./GpaSummary";
 import { version } from "../package.json";
 import {
   checkForAppUpdate,
+  cleanupAppCaches,
+  readOfficialRelease,
   activateAppUpdate,
   isNewAppShell,
   readInstallation,
@@ -98,14 +102,17 @@ import {
   type OfficialRelease,
 } from "./updates";
 import { PullRefresh } from "./PullRefresh";
+import { CountdownSeconds, Grade, Menu, WhatIfGrade } from "./GradePrimitives";
+import { ScoreDialog, Dialog, type Modal, type ScenarioEdit } from "./Dialogs";
+import { FinalCalculator } from "./FinalCalculator";
+import { Connection, PasswordChange, Unlock } from "./SettingsAuth";
+
 type InstallEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<unknown>;
 };
-type Modal =
-  | { kind: "add"; category?: Category; group: HTMLDetailsElement }
-  | { kind: "edit"; assignment: Assignment };
 type SchoologyCheck = "verified" | "failed" | "reconnect";
+
 function schoologyFailure(error: unknown): SchoologyCheck {
   return error instanceof RequestError &&
     ["schoologyCredentialsRejected", "reenterSchoologyKeys"].includes(
@@ -133,152 +140,7 @@ function resetAssignment(s: Scenario, id: string): Scenario {
     ignored: s.ignored.filter((ignored) => ignored !== id),
   };
 }
-function Grade({
-  percent,
-  letter,
-  estimate = false,
-  digits = 2,
-  parentheses = true,
-}: {
-  percent?: number;
-  letter?: string;
-  estimate?: boolean;
-  digits?: number;
-  parentheses?: boolean;
-}) {
-  return (
-    <span className="grade">
-      {letter && <span>{letter}</span>}
-      {(percent !== undefined || !letter) && (
-        <span>
-          {percent === undefined
-            ? "—"
-            : parentheses
-              ? `(${percentText(percent, digits)})`
-              : percentText(percent, digits)}
-          {estimate ? "*" : ""}
-        </span>
-      )}
-    </span>
-  );
-}
-function Menu({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <details className="menu" name="grade-options">
-      <summary aria-label={label}>
-        <MoreVertical size={20} />
-      </summary>
-      <div
-        className="menu-items"
-        onClick={(e) => {
-          if ((e.target as Element).closest("button")) {
-            const menu = e.currentTarget.parentElement;
-            menu?.removeAttribute("open");
-            menu?.querySelector("summary")?.focus({ preventScroll: true });
-          }
-        }}
-      >
-        {children}
-      </div>
-    </details>
-  );
-}
-function WhatIfGrade({
-  label,
-  percent,
-  delta,
-}: {
-  label: string;
-  percent: number;
-  delta?: number;
-}) {
-  return (
-    <div className="grade what-if" role="group" aria-label={label}>
-      <span>{percentText(percent)}</span>
-      {delta !== undefined && (
-        <small className="scenario-delta">
-          {delta >= 0 ? "+" : ""}
-          {delta.toFixed(2)}%
-        </small>
-      )}
-    </div>
-  );
-}
-function Dialog({
-  title,
-  children,
-  close,
-  initialInput,
-  dismissible = true,
-}: {
-  title: string;
-  children: ReactNode;
-  close: () => void;
-  initialInput?: RefObject<HTMLInputElement | null>;
-  dismissible?: boolean;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const closing = useRef<Animation | undefined>(undefined);
-  useEffect(() => () => closing.current?.cancel(), []);
-  function dismiss() {
-    const dialog = ref.current;
-    if (!dialog || !dismissible || closing.current) return;
-    if (
-      document.documentElement.dataset.motion === "reduce" ||
-      !dialog.animate
-    ) {
-      close();
-      return;
-    }
-    dialog.inert = true;
-    dialog.dataset.closing = "true";
-    const animation = dialog.animate(
-      [
-        { opacity: 1, transform: "translateY(0) scale(1)" },
-        { opacity: 0, transform: "translateY(6px) scale(0.985)" },
-      ],
-      { duration: 120, easing: "ease-out" },
-    );
-    closing.current = animation;
-    const finish = () => {
-      if (dialog.isConnected) close();
-    };
-    void animation.finished.then(finish, finish);
-  }
-  useLayoutEffect(() => {
-    const dialog = ref.current;
-    if (!dialog || dialog.open) return;
-    dialog.showModal();
-    const input = initialInput?.current;
-    if (input) {
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
-    }
-  }, [initialInput]);
-  return (
-    <dialog
-      ref={ref}
-      onCancel={(event) => {
-        event.preventDefault();
-        dismiss();
-      }}
-      aria-label={title}
-    >
-      <div className="dialog-heading">
-        <h2>{title}</h2>
-        <button
-          className="icon"
-          onClick={dismiss}
-          disabled={!dismissible}
-          aria-label="Close dialog"
-        >
-          <X />
-        </button>
-      </div>
-      {children}
-    </dialog>
-  );
-}
+
 export default function App() {
   const [state, setState] = useState<SavedState>(emptyState),
     stateRef = useRef(state),
@@ -290,14 +152,13 @@ export default function App() {
     [tab, setTab] = useState("grades"),
     [busy, setBusy] = useState(true),
     [fresh, setFresh] = useState(false),
-    [cachedUnlocked, setCachedUnlocked] = useState(false),
+    [cachedUntil, setCachedUntil] = useState<number>(),
     [error, setError] = useState(""),
     [visibilitySaving, setVisibilitySaving] = useState(false),
     [visibilityError, setVisibilityError] = useState(""),
     [deadline, setDeadline] = useState(0),
     [refreshRetry, setRefreshRetry] = useState<RefreshRetry>(),
     [retryRunning, setRetryRunning] = useState(false),
-    [tick, setTick] = useState(Date.now()),
     [selected, setSelected] = useState<string>(),
     [view, setView] = useState("detail"),
     [period, setPeriod] = useState<string>(),
@@ -309,9 +170,16 @@ export default function App() {
       campus: false,
       carmen: false,
     }),
+    [portalSignIns, setPortalSignIns] = useState<
+      Record<"campus" | "carmen", PortalSignIn>
+    >({
+      campus: { opened: false },
+      carmen: { opened: false },
+    }),
     [install, setInstall] = useState(false),
     [prompt, setPrompt] = useState<InstallEvent>(),
     [copied, setCopied] = useState(false),
+    [siteCopyMessage, setSiteCopyMessage] = useState(""),
     [update, setUpdate] = useState<ServiceWorker>(),
     [updateProblem, setUpdateProblem] = useState(""),
     [checkingUpdate, setCheckingUpdate] = useState(false),
@@ -324,11 +192,16 @@ export default function App() {
     pendingSaves = useRef(0),
     saveFailed = useRef(false),
     channel = useRef<BroadcastChannel | undefined>(undefined),
-    mounted = useRef(false),
     cacheGeneration = useRef(0),
     app = useRef<HTMLDivElement>(null),
     refreshContent = useRef<HTMLDivElement>(null),
-    content = useRef<HTMLElement>(null);
+    content = useRef<HTMLElement>(null),
+    campusWindow = useRef<Window | null>(null),
+    carmenWindow = useRef<Window | null>(null),
+    modalRef = useRef(modal),
+    changingPasswordRef = useRef(changingPassword);
+  modalRef.current = modal;
+  changingPasswordRef.current = changingPassword;
   const previousNavigation = useRef<
     | { tab: string; selected?: string; view: string; period?: string }
     | undefined
@@ -359,6 +232,29 @@ export default function App() {
     stateRef.current = s;
     setState(s);
   }
+  function broadcast(message: string) {
+    try {
+      channel.current?.postMessage(message);
+    } catch {}
+  }
+  function closePortalSignIns(provider?: "campus" | "carmen") {
+    if (!provider || provider === "campus") {
+      campusWindow.current?.close();
+      campusWindow.current = null;
+    }
+    if (!provider || provider === "carmen") {
+      carmenWindow.current?.close();
+      carmenWindow.current = null;
+    }
+    setPortalSignIns((previous) =>
+      provider
+        ? { ...previous, [provider]: { login: undefined, opened: false } }
+        : {
+            campus: { login: undefined, opened: false },
+            carmen: { login: undefined, opened: false },
+          },
+    );
+  }
   async function receiveVisibility(local: SavedState, remote: Status) {
     try {
       const next = await synchronizeVisibility(local, remote);
@@ -372,69 +268,183 @@ export default function App() {
     }
   }
   async function restoreCache() {
-    const generation = cacheGeneration.current;
-    const [saved, receipt] = await Promise.all([
-      repository.load(),
-      repository.access(),
-    ]);
-    if (generation === cacheGeneration.current && receipt?.locked) {
+    const operation = cacheGeneration.current;
+    const { saved, receipt, cachedUntil } = await repository.workspace();
+    if (operation !== cacheGeneration.current) return;
+    if (receipt?.locked) {
       setStatus({ authenticated: false, connected: false });
       setTab("profile");
-    }
-    if (
-      generation === cacheGeneration.current &&
-      repository.canReadCache(saved, receipt)
-    ) {
+    } else if (repository.canReadCache(saved, receipt)) {
       apply(saved);
-      setCachedUnlocked(true);
+      setCachedUntil(cachedUntil);
       setFresh(true);
     }
   }
-  function hideCache() {
+  function dismissScoreDialog() {
+    saveFailed.current = false;
+    setModal(undefined);
+  }
+  function invalidateRefresh() {
     cacheGeneration.current++;
+    flight.current = undefined;
+    setRetryRunning(false);
+    setBusy(false);
+  }
+  function hideCache() {
+    invalidateRefresh();
     setSchoologyCheck(undefined);
-    setCachedUnlocked(false);
+    setCachedUntil(undefined);
     setFresh(false);
     setRefreshRetry(undefined);
     setVisibilityError("");
+    setSelected(undefined);
+    setPeriod(undefined);
+    setChangingPassword(false);
+    dismissScoreDialog();
+    setStatus({ authenticated: false, connected: false });
+    setTab("profile");
+  }
+  const cacheExpired =
+    !status?.authenticated &&
+    cachedUntil !== undefined &&
+    Date.now() >= cachedUntil;
+  const cachedUnlocked = cachedUntil !== undefined && !cacheExpired;
+  const expireCache = useEffectEvent(() => {
+    if (
+      !status?.authenticated &&
+      cachedUntil !== undefined &&
+      Date.now() >= cachedUntil
+    )
+      hideCache();
+  });
+  useLayoutEffect(() => {
+    if (cacheExpired) expireCache();
+  }, [cacheExpired]);
+  useEffect(() => {
+    if (cachedUntil === undefined || status?.authenticated) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      const remaining = cachedUntil - Date.now();
+      if (remaining <= 0) expireCache();
+      else timer = setTimeout(schedule, Math.min(remaining, 2_147_000_000));
+    };
+    schedule();
+    const onFocus = () => expireCache();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [cachedUntil, status?.authenticated]);
+  async function publishVerified(
+    remote: Status,
+    generation: number,
+    eligible: () => boolean,
+    ready?: boolean,
+    requireSavedAccount = remote.connected,
+  ) {
+    if (!remote.authenticated || !eligible()) return false;
+    const remoteCampus = remote.portals?.campus;
+    const campus = validPortalStatus(remoteCampus) ? remoteCampus : undefined;
+    const saved = await repository.confirmAccess(
+      remote.account,
+      remote.sessionExpires,
+      generation,
+      eligible,
+      requireSavedAccount,
+      campus?.selected,
+    );
+    if (!eligible()) return false;
+    if (!saved) {
+      hideCache();
+      return false;
+    }
+    const accountMatches = saved.account === remote.account;
+    apply(accountMatches ? saved : emptyState());
+    const carmen = remote.portals?.carmen;
+    setStatus({
+      ...remote,
+      portals: remote.portals && {
+        campus,
+        carmen: validPortalStatus(carmen) ? carmen : undefined,
+      },
+    });
+    setCachedUntil(undefined);
+    if (!remote.connected || !accountMatches) setFresh(false);
+    else if (ready !== undefined) setFresh(ready);
+    return true;
   }
   async function recordRefreshFailure(
     error: unknown,
-    account?: string,
-    automatic = false,
+    account: string | undefined,
+    generation: number,
+    eligible: () => boolean,
+    automatic: boolean,
   ) {
-    if (automatic)
-      setRefreshRetry((retry) => retry && { ...retry, phase: "failed" });
     if (!account) return;
-    setTick(Date.now());
+    let next: RefreshRetry | undefined;
     if (error instanceof RequestError && error.code === "rateLimited") {
-      setRefreshRetry(
-        await repository.planRetry(account, error.retryAfter ?? 60),
+      next = await repository.planRetry(
+        account,
+        error.retryAfter ?? 60,
+        generation,
       );
     } else if (automatic) {
-      await repository.finishRetry(account, false);
-      setRefreshRetry(await repository.refreshRetry());
-    }
+      await repository.finishRetry(account, false, generation);
+      next = await repository.refreshRetry();
+    } else return;
+    if (eligible())
+      setRefreshRetry(next?.account === account ? next : undefined);
   }
   async function refresh(
     credentials?: { key: string; secret: string },
     manual = false,
     scope: RefreshScope = "active",
     automaticRetry = false,
+    verifySession = false,
   ) {
     if (flight.current) return flight.current;
     const queuedAt = Date.now();
+    const operation = cacheGeneration.current;
+    const current = () => operation === cacheGeneration.current;
+    const onlineAndVisible = () =>
+      current() && document.visibilityState === "visible" && navigator.onLine;
+    const verification = verifySession
+      ? repository.generation().then(async (generation) => ({
+          generation,
+          status: await api<Status>("status"),
+        }))
+      : undefined;
+    void verification?.catch(() => {});
+    let task: Promise<void>;
     const run = async () => {
-      const generation = cacheGeneration.current;
-      let account: string | undefined = stateRef.current.account;
+      if (!current() || (automaticRetry && !onlineAndVisible())) return;
+      let account: string | undefined;
+      let storageGeneration: number | undefined;
+      let retryClaimed = false;
+      let statusChecked = false;
       setBusy(true);
       setError("");
       try {
-        let [latest, recovered, access] = await Promise.all([
-          repository.load(),
+        const [before, recovered] = await Promise.all([
+          repository.workspace(),
           repository.pending(),
-          repository.access(),
         ]);
+        let { saved: latest } = before;
+        const { generation, receipt } = before;
+        storageGeneration = generation;
+        if (!current()) return;
+        if (
+          automaticRetry &&
+          (!onlineAndVisible() ||
+            !receipt?.account ||
+            receipt.locked ||
+            receipt.account !== latest.account ||
+            (receipt.expires ?? 0) <= Date.now() ||
+            latest.primaryLms === "carmen")
+        )
+          return;
+        if (automaticRetry) account = latest.account;
 
         const mayCoalesce =
           !manual &&
@@ -448,101 +458,144 @@ export default function App() {
               ? "carmen"
               : "schoology"
             : scope;
+        const portalOnly = target === "campus" || target === "carmen";
+        const pendingRetry =
+          !credentials && !manual && !portalOnly
+            ? await repository.refreshRetry()
+            : undefined;
+        const waitingRetry =
+          pendingRetry?.account === latest.account &&
+          pendingRetry?.phase === "waiting"
+            ? pendingRetry
+            : undefined;
+        const dueRetry = !!waitingRetry && waitingRetry.due <= Date.now();
+        const claimSchoology = automaticRetry || dueRetry;
+        let deferSchoology = !!waitingRetry && !dueRetry;
+        const verified = await verification;
+        if (!current() || (verified && verified.generation !== generation))
+          return;
         const startup: RefreshStart =
-          credentials ||
-          automaticRetry ||
-          access?.locked ||
+          verified ??
+          (credentials ||
+          claimSchoology ||
+          deferSchoology ||
+          receipt?.locked ||
           mayCoalesce ||
           recovered
             ? { status: await api<Status>("status") }
-            : await beginRefresh({ ...latest, primaryLms }, manual, scope);
+            : await beginRefresh(
+                { ...latest, primaryLms },
+                manual,
+                scope,
+                generation,
+              ));
         const s = startup.status;
-        setStatus(s);
-        account = s.account;
+        statusChecked = true;
+        const checked = await repository.workspace();
         if (
+          !current() ||
+          checked.generation !== generation ||
           !s.authenticated ||
-          access?.locked ||
-          (generation !== cacheGeneration.current &&
-            (await repository.access())?.locked)
+          checked.receipt?.locked ||
+          (checked.receipt?.account && checked.receipt.account !== s.account)
         ) {
           if (startup.schoology?.ok)
-            await api("scan/cancel", {
+            void api("scan/cancel", {
               scan: startup.schoology.value.scan,
             }).catch(() => {});
-          hideCache();
-          setStatus({ ...s, authenticated: false });
-          await repository.lock();
-          setTab("profile");
+          if (!current() || checked.generation !== generation) return;
+          if (
+            checked.receipt?.locked ||
+            (await repository.revokeAccess(receipt, generation, current))
+          ) {
+            if (current()) hideCache();
+          }
           return;
         }
-        if (access?.account && s.account && access.account !== s.account) {
-          hideCache();
+        account = s.account;
+        latest = checked.saved;
+        if (latest.account && latest.account !== s.account) {
+          setCachedUntil(undefined);
+          setFresh(false);
+          setSelected(undefined);
+          setPeriod(undefined);
+          dismissScoreDialog();
         }
         const retry = await repository.refreshRetry();
+        if (!current()) return;
         setRefreshRetry(retry?.account === s.account ? retry : undefined);
-        if (automaticRetry) {
-          if (s.account && s.cooldown && s.cooldown > Date.now()) {
-            setRefreshRetry(
-              await repository.planRetry(
-                s.account,
-                Math.ceil((s.cooldown - Date.now()) / 1000),
-              ),
-            );
-            return;
-          }
+        if (claimSchoology) {
           if (
+            !onlineAndVisible() ||
             !s.account ||
-            latest.primaryLms === "carmen" ||
             !s.schoologyConnected ||
-            !(await repository.claimRetry(s.account))
+            retry?.account !== s.account ||
+            retry.phase !== "waiting" ||
+            latest.account !== s.account ||
+            latest.primaryLms === "carmen" ||
+            checked.receipt?.account !== s.account ||
+            (checked.receipt.expires ?? 0) <= Date.now()
           ) {
-            if (s.account) await repository.finishRetry(s.account, false);
-            setRefreshRetry(await repository.refreshRetry());
-            return;
+            deferSchoology = true;
+          } else if (s.cooldown && s.cooldown > Date.now()) {
+            const next = await repository.planRetry(
+              s.account,
+              Math.ceil((s.cooldown - Date.now()) / 1000),
+              generation,
+            );
+            if (current()) setRefreshRetry(next);
+            deferSchoology = true;
           }
-          setRefreshRetry(retry && { ...retry, phase: "attempted" });
-          setRetryRunning(true);
-        } else if (manual && s.account) {
-          await repository.finishRetry(s.account, true);
+          if (automaticRetry && deferSchoology) return;
+        } else if (manual && !portalOnly && s.account) {
+          await repository.finishRetry(s.account, true, generation);
           setRefreshRetry(undefined);
         }
+        if (!current()) return;
         if (!s.connected && !credentials) {
-          hideCache();
-          if (latest.account || stateRef.current.account) {
-            await repository.clear();
-            apply(emptyState());
-          } else apply(latest);
-          setTab("profile");
-          setFresh(true);
+          if (s.account && latest.account === s.account)
+            for (const provider of ["campus", "carmen"] as const)
+              if (portalDisconnected(s.portals?.[provider]))
+                latest = await refreshCampus(
+                  latest,
+                  s.portals?.[provider],
+                  provider,
+                  undefined,
+                  generation,
+                );
+          if (await publishVerified(s, generation, current, false)) {
+            setSelected(undefined);
+            setPeriod(undefined);
+            dismissScoreDialog();
+            setTab("profile");
+          }
           return;
         }
-        if (latest.account === s.account) {
-          apply(latest);
-
-          setFresh(latest.courses.length > 0);
-          setCachedUnlocked(true);
-          await repository.rememberAccess(s.account, s.sessionExpires);
-        } else {
-          setFresh(false);
+        if (recovered && s.connected && recovered.account === s.account) {
+          const canActivate =
+            s.committedScan !== undefined
+              ? s.committedScan === recovered.scan
+              : s.revision !== recovered.previousRevision &&
+                s.schoologyConnected !== false;
+          if (canActivate) {
+            try {
+              latest = await repository.activate(recovered.state, {
+                scan: recovered.scan,
+                expectedGeneration: recovered.generation ?? generation,
+                provider: "schoology",
+                schoologyAccount: recovered.schoologyAccount,
+              });
+            } catch (e) {
+              if (!(e instanceof Error && e.message === "accountChanged"))
+                throw e;
+            }
+          } else if (s.committedScan !== undefined) {
+            await repository.cancel(recovered.scan);
+          }
         }
-        if (
-          recovered &&
-          s.connected &&
-          recovered.account === s.account &&
-          s.revision !== recovered.previousRevision
-        ) {
-          latest = await repository.activate(recovered.state);
-          apply(latest);
-          setFresh(recovered.state.courses.length > 0);
-        }
+        if (!current()) return;
         latest = await receiveVisibility(latest, s);
-        if (stateRef.current.account === latest.account) {
-          apply({
-            ...stateRef.current,
-            hiddenSchoology: latest.hiddenSchoology,
-            schoologyVisibility: latest.schoologyVisibility,
-          });
-        }
+        if (!current()) return;
         if (
           !credentials &&
           !manual &&
@@ -550,104 +603,177 @@ export default function App() {
           latest.courses.length &&
           latest.courses.every((c) => c.fetched >= queuedAt)
         ) {
-          setFresh(true);
+          await publishVerified(s, generation, current, true);
           return;
         }
-        const portalOnly = target === "campus" || target === "carmen";
         let schoologyError:
           { cause: unknown; result: SchoologyCheck } | undefined;
-        let next = stateRef.current;
+        let schoologyCooldown: number | undefined;
+        let next =
+          latest.account === s.account
+            ? latest
+            : {
+                ...emptyState(),
+                primaryLms: !latest.account ? primaryLms : undefined,
+              };
         if (portalOnly && latest.account !== s.account)
-          next = await readSnapshot(next, { ...s, schoologyConnected: false });
+          ({ state: next } = await readSnapshotWithCooldown(
+            next,
+            { ...s, schoologyConnected: false },
+            undefined,
+            false,
+            undefined,
+            generation,
+          ));
         try {
-          if (!portalOnly) {
+          if (claimSchoology && !deferSchoology) {
+            if (
+              s.account &&
+              retry &&
+              (await repository.claimRetry(s.account, Date.now(), {
+                eligible: onlineAndVisible,
+                generation,
+                due: retry.due,
+              }))
+            ) {
+              if (onlineAndVisible()) {
+                retryClaimed = true;
+                setRefreshRetry({ ...retry, phase: "attempted" });
+                setRetryRunning(true);
+              } else {
+                await repository.releaseRetry(s.account, retry.due, generation);
+              }
+            } else {
+              const savedRetry = await repository.refreshRetry();
+              if (current())
+                setRefreshRetry(
+                  savedRetry?.account === s.account ? savedRetry : undefined,
+                );
+            }
+            deferSchoology = !retryClaimed;
+            if (automaticRetry && deferSchoology) return;
+          }
+          if (!portalOnly && !deferSchoology) {
             if (!startup.schoology && s.cooldown && s.cooldown > Date.now())
               throw new RequestError(
                 "rateLimited",
                 Math.ceil((s.cooldown - Date.now()) / 1000),
               );
-            next = await readSnapshot(
-              stateRef.current,
-              s,
-              credentials,
-              manual,
-              startup.schoology,
-            );
+            if (!current()) return;
+            ({ state: next, cooldown: schoologyCooldown } =
+              await readSnapshotWithCooldown(
+                next,
+                s,
+                credentials,
+                manual,
+                startup.schoology,
+                generation,
+              ));
+            if (!current()) return;
             if (credentials || (s.schoologyConnected ?? s.connected))
-              setSchoologyCheck({ account: next.account, result: "verified" });
-            if (s.account) await repository.finishRetry(s.account, true);
+              setSchoologyCheck({
+                account: next.account,
+                result: "verified",
+              });
+            if (s.account)
+              await repository.finishRetry(s.account, true, generation);
             setRefreshRetry(undefined);
           }
         } catch (e) {
+          if (!current()) return;
           if (credentials) throw e;
           const result = schoologyFailure(e);
           schoologyError = { cause: e, result };
           setSchoologyCheck({ account: s.account, result });
-          if (result === "reconnect") {
+          if (result === "reconnect")
             setOpenConnections((previous) => ({
               ...previous,
               schoology: true,
             }));
-          }
-
           if (next.account !== s.account)
-            next = {
-              ...emptyState(),
-              account: s.account,
-              primaryLms: !latest.account ? primaryLms : undefined,
-            };
+            next = { ...next, account: s.account };
         }
-        if (
-          generation !== cacheGeneration.current &&
-          (await repository.access())?.locked
-        )
-          return;
-        apply(next);
-        setFresh(!schoologyError || next.courses.length > 0);
-        const portalStatus = s;
+        if (!current()) return;
         let portalFailed = false;
-        setStatus(portalStatus);
-        if (
-          (target === "all" || target === "schoology" || target === "campus") &&
-          (portalStatus.portals?.campus?.connected ||
-            next.courses.some((c) => c.fields.provider === "campus"))
-        ) {
+        for (const provider of ["campus", "carmen"] as const) {
+          if (
+            target !== "all" &&
+            target !== provider &&
+            !(target === "schoology" && provider === "campus")
+          )
+            continue;
+          const portalStatus = s.portals?.[provider];
+          if (
+            portalStatus?.connected !== true &&
+            (!portalDisconnected(portalStatus) || !next.account)
+          )
+            continue;
           try {
             next = await refreshCampus(
               next,
-              portalStatus.portals?.campus,
-              "campus",
-              startup.campus,
+              portalStatus,
+              provider,
+              startup[provider],
+              generation,
             );
-            apply(next);
-            if (next.courses.length > 0) setFresh(true);
           } catch (e) {
+            if (!current()) return;
             portalFailed = true;
-            if (!(
-              e instanceof RequestError && e.code === "portalSignInRequired"
-            ))
+            if (
+              provider === "carmen" ||
+              !(e instanceof RequestError && e.code === "portalSignInRequired")
+            )
               setError(errorMessage(e));
           }
+          if (!current()) return;
         }
+        const baseStatus =
+          credentials ||
+          ((portalFailed || target === "carmen") &&
+            !(target === "carmen"
+              ? startup.carmen
+              : target === "all"
+                ? undefined
+                : startup.campus))
+            ? await api<Status>("status").catch((e) => {
+                if (credentials) throw e;
+                return s;
+              })
+            : s;
+        if (!current()) return;
+        if (!baseStatus.authenticated || baseStatus.account !== next.account) {
+          if (
+            await repository.revokeAccess(checked.receipt, generation, current)
+          )
+            hideCache();
+          return;
+        }
+        const rateLimit =
+          schoologyError?.cause instanceof RequestError
+            ? schoologyError.cause
+            : undefined;
+        const cooldown =
+          rateLimit?.code === "rateLimited"
+            ? rateLimit.retryAfter
+              ? Date.now() + rateLimit.retryAfter * 1000
+              : baseStatus.cooldown
+            : portalOnly || deferSchoology
+              ? baseStatus.cooldown
+              : schoologyCooldown;
+        if (credentials || latest.account !== next.account)
+          await receiveVisibility(next, baseStatus);
+        const ready =
+          (!schoologyError && !deferSchoology) || next.courses.length > 0;
         if (
-          (target === "all" || target === "carmen") &&
-          (portalStatus.portals?.carmen?.connected ||
-            next.courses.some((c) => c.fields.provider === "carmen"))
-        ) {
-          try {
-            next = await refreshCampus(
-              next,
-              portalStatus.portals?.carmen,
-              "carmen",
-              startup.carmen,
-            );
-            apply(next);
-            if (next.courses.length > 0) setFresh(true);
-          } catch (e) {
-            portalFailed = true;
-            setError(errorMessage(e));
-          }
-        }
+          !(await publishVerified(
+            { ...baseStatus, cooldown },
+            generation,
+            current,
+            ready,
+            ready,
+          ))
+        )
+          return;
         if (schoologyError) {
           const { cause, result } = schoologyError;
           setError(errorMessage(cause));
@@ -658,100 +784,114 @@ export default function App() {
             )
           )
             setTab("profile");
-          await recordRefreshFailure(cause, s.account, automaticRetry);
-          if (cause instanceof RequestError && cause.retryAfter)
-            setDeadline(Date.now() + cause.retryAfter * 1000);
-          else setDeadline(0);
-        } else if (!portalOnly) setDeadline(0);
-        if (
-          generation !== cacheGeneration.current &&
-          (await repository.access())?.locked
-        )
-          return;
-        await repository.rememberAccess(next.account, s.sessionExpires);
-        setCachedUnlocked(true);
-        if (!schoologyError || next.courses.length > 0)
-          channel.current?.postMessage("saved");
-        const finalStatus = {
-          ...(credentials ||
-          ((portalFailed || target === "carmen") &&
-            !(target === "carmen"
-              ? startup.carmen
-              : target === "all"
-                ? undefined
-                : startup.campus))
-            ? await api<Status>("status")
-            : portalStatus),
-          connected: true,
-          account: next.account,
-          cooldown: undefined,
-        };
-        setStatus(finalStatus);
-        if (credentials || latest.account !== next.account)
-          apply(await receiveVisibility(next, finalStatus));
+          await recordRefreshFailure(
+            cause,
+            s.account,
+            generation,
+            current,
+            retryClaimed,
+          );
+          if (current()) setDeadline(cooldown ?? 0);
+        } else if (!portalOnly) setDeadline(cooldown ?? 0);
+        if (current() && ready) broadcast("saved");
       } catch (e) {
+        if (!current()) return;
         setError(errorMessage(e));
-        await recordRefreshFailure(e, account, automaticRetry);
-        if (e instanceof RequestError && e.retryAfter)
+        if (storageGeneration !== undefined)
+          await recordRefreshFailure(
+            e,
+            account,
+            storageGeneration,
+            current,
+            retryClaimed || (automaticRetry && !statusChecked && onlineAndVisible()),
+          );
+        if (current() && e instanceof RequestError && e.retryAfter)
           setDeadline(Date.now() + e.retryAfter * 1000);
         throw e;
-      } finally {
-        setRetryRunning(false);
-        setBusy(false);
-        flight.current = undefined;
       }
     };
-    const task = navigator.locks
-      ? navigator.locks
-          .request("gradeviewer-refresh", run)
-          .then(() => undefined)
+    const work: Promise<unknown> = navigator.locks
+      ? navigator.locks.request("gradeviewer-refresh", run)
       : run();
+    task = work.then(() => {}).finally(() => {
+      if (flight.current !== task) return;
+      setRetryRunning(false);
+      setBusy(false);
+      flight.current = undefined;
+    });
     flight.current = task;
     return task;
   }
   useEffect(() => {
-    if (mounted.current) return;
-    mounted.current = true;
+    let active = true;
     void restoreCache().catch(() => {});
     void refresh().catch(() => {});
-    const bc = new BroadcastChannel("gradeviewer");
-    channel.current = bc;
-    bc.onmessage = (event) => {
-      if (["locked", "disconnect"].includes(event.data)) {
-        hideCache();
-        setTab("profile");
-        setSelected(undefined);
-        setModal(undefined);
-        setStatus({ authenticated: false, connected: false });
-        return;
-      }
+    const onMessage = (event: MessageEvent) => {
+      if (!active) return;
+      const operation = cacheGeneration.current;
+      const eligible = () => active && operation === cacheGeneration.current;
       void (async () => {
-        const remote = await api<Status>("status");
-        setStatus(remote);
-        if (!remote.authenticated || (await repository.access())?.locked) {
-          hideCache();
-          setSelected(undefined);
-          setModal(undefined);
-          setFresh(false);
-          setTab("profile");
+        const { saved, receipt, generation } = await repository.workspace();
+        if (!eligible()) return;
+        if (event.data === "locked") {
+          if (receipt?.locked) hideCache();
           return;
         }
-        const saved = await receiveVisibility(await repository.load(), remote);
-        const retry = await repository.refreshRetry();
-        setRefreshRetry(retry?.account === remote.account ? retry : undefined);
-        if (remote.connected && saved.account === remote.account) {
-          apply(saved);
-          if (event.data === "saved") setFresh(true);
-        } else {
-          setSelected(undefined);
-          setModal(undefined);
-          setFresh(false);
-          setTab("profile");
+        if (event.data === "disconnect") {
+          if (!saved.account && !receipt?.account) {
+            hideCache();
+            apply(emptyState());
+          }
+          return;
         }
-      })().catch((e) => setError(errorMessage(e)));
+        const remote = await api<Status>("status");
+        if (!eligible()) return;
+        if (!remote.authenticated) {
+          if (await repository.revokeAccess(receipt, generation, eligible))
+            hideCache();
+          return;
+        }
+        await receiveVisibility(saved, remote);
+        const retry = await repository.refreshRetry();
+        if (!eligible()) return;
+        if (
+          await publishVerified(
+            remote,
+            generation,
+            eligible,
+            remote.connected &&
+              saved.account === remote.account &&
+              (event.data === "saved" || saved.courses.length > 0),
+          )
+        ) {
+          setRefreshRetry(
+            retry?.account === remote.account ? retry : undefined,
+          );
+          if (!remote.connected) {
+            setSelected(undefined);
+            setPeriod(undefined);
+            dismissScoreDialog();
+            setTab("profile");
+          }
+        }
+      })().catch((e) => {
+        if (eligible()) setError(errorMessage(e));
+      });
     };
+    const openChannel = () => {
+      if (channel.current) return;
+      const bc = new BroadcastChannel("gradeviewer");
+      bc.onmessage = onMessage;
+      channel.current = bc;
+    };
+    const closeChannel = () => {
+      channel.current?.close();
+      channel.current = undefined;
+    };
+    openChannel();
     let wasHidden = document.visibilityState === "hidden";
     const visibility = () => {
+      expireCache();
       const returning = document.visibilityState === "visible" && wasHidden;
       wasHidden = document.visibilityState === "hidden";
       if (returning) {
@@ -762,32 +902,55 @@ export default function App() {
           .getRegistration()
           .then((reg) => reg && checkForAppUpdate(reg))
           .then((worker) => {
-            if (worker) setUpdate(worker);
+            if (active && worker) setUpdate(worker);
           })
           .catch(() => {});
       }
     };
     const installer = (e: Event) => {
       e.preventDefault();
-      setPrompt(e as InstallEvent);
+      if (active) setPrompt(e as InstallEvent);
+    };
+    const onPageHide = () => {
+      closeChannel();
+    };
+    const onPageShow = (e: PageTransitionEvent) => {
+      expireCache();
+      if (!e.persisted) return;
+      openChannel();
+      void refresh().catch(() => {});
     };
     window.addEventListener("beforeinstallprompt", installer);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     document.addEventListener("visibilitychange", visibility);
     void readInstallation()
-      .then(setInstallation)
+      .then((value) => {
+        if (active) setInstallation(value);
+      })
       .catch(() => {});
+    let registration: ServiceWorkerRegistration | undefined;
+    let onUpdateFound: (() => void) | undefined;
+    let onControllerChange: (() => void) | undefined;
     if ("serviceWorker" in navigator) {
-      let hadController = !!navigator.serviceWorker.controller;
+      const serviceWorker = navigator.serviceWorker;
+      let hadController = !!serviceWorker.controller;
+      const cleanCaches = () => {
+        void cleanupAppCaches(serviceWorker).catch(() => {});
+      };
+      cleanCaches();
       const offer = (worker: ServiceWorker) => {
         void isNewAppShell(worker)
           .then((changed) => {
-            if (changed) setUpdate(worker);
+            if (active && changed) setUpdate(worker);
           })
           .catch(() => {});
       };
       void navigator.serviceWorker
         .register("/sw.js", { updateViaCache: "none" })
         .then((reg) => {
+          if (!active) return;
+          registration = reg;
           if (reg.waiting) offer(reg.waiting);
           const observe = () => {
             const worker = reg.installing;
@@ -799,26 +962,41 @@ export default function App() {
                 offer(worker);
             });
           };
+          onUpdateFound = observe;
           observe();
           reg.addEventListener("updatefound", observe);
         })
         .catch(() => {});
-      navigator.serviceWorker.addEventListener("controllerchange", () => {
+      onControllerChange = () => {
+        cleanCaches();
         if (hadController && navigator.serviceWorker.controller)
           offer(navigator.serviceWorker.controller);
         hadController = true;
-      });
+      };
+      navigator.serviceWorker.addEventListener(
+        "controllerchange",
+        onControllerChange,
+      );
     }
-
-    window.addEventListener(
-      "pagehide",
-      () => {
-        document.removeEventListener("visibilitychange", visibility);
-        window.removeEventListener("beforeinstallprompt", installer);
-        bc.close();
-      },
-      { once: true },
-    );
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("beforeinstallprompt", installer);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+      if (registration && onUpdateFound)
+        registration.removeEventListener("updatefound", onUpdateFound);
+      if (onControllerChange && "serviceWorker" in navigator)
+        navigator.serviceWorker.removeEventListener(
+          "controllerchange",
+          onControllerChange,
+        );
+      closeChannel();
+      campusWindow.current?.close();
+      campusWindow.current = null;
+      carmenWindow.current?.close();
+      carmenWindow.current = null;
+    };
   }, []);
   useEffect(() => {
     if (!passwordChanged) return;
@@ -826,15 +1004,22 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [passwordChanged]);
   useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  useEffect(() => {
     if (!deadline) return;
-    setTick(Date.now());
-    const timer = setInterval(() => {
-      setTick(Date.now());
-      if (Date.now() >= deadline) {
-        setDeadline(0);
-      }
-    }, 1000);
-    return () => clearInterval(timer);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      setDeadline(0);
+      return;
+    }
+    const timer = setTimeout(
+      () => setDeadline(0),
+      Math.min(remaining, 2_147_000_000),
+    );
+    return () => clearTimeout(timer);
   }, [deadline]);
   useEffect(() => {
     if (
@@ -842,6 +1027,10 @@ export default function App() {
       refreshRetry.phase !== "waiting" ||
       busy ||
       !status?.authenticated ||
+      !status.schoologyConnected ||
+      status.account !== refreshRetry.account ||
+      (status.sessionExpires !== undefined &&
+        status.sessionExpires <= Date.now()) ||
       state.primaryLms === "carmen"
     )
       return;
@@ -864,100 +1053,124 @@ export default function App() {
       document.removeEventListener("visibilitychange", attempt);
       window.removeEventListener("online", attempt);
     };
-  }, [refreshRetry, busy, status?.authenticated, state.primaryLms]);
-  useEffect(() => {
-    if (refreshRetry?.phase !== "waiting") return;
-    const timer = setInterval(() => setTick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [refreshRetry?.phase]);
-  async function persist(next: SavedState) {
+  }, [refreshRetry, busy, status, state.primaryLms]);
+  async function persist(
+    mutate: (current: SavedState) => SavedState | undefined,
+    dialog = false,
+  ) {
+    const operation = cacheGeneration.current;
+    const account = stateRef.current.account;
     pendingSaves.current++;
     try {
-      if (flight.current) {
-        const before = stateRef.current;
-        await flight.current.catch(() => {});
-        const current = stateRef.current;
-        if (current.account !== before.account)
-          throw new Error("storageFailed");
-
-        const scenarios = { ...current.scenarios };
-        for (const [id, value] of Object.entries(next.scenarios))
-          if (value !== before.scenarios[id]) scenarios[id] = value;
-        const local = new Map(next.courses.map((c) => [c.id, c]));
-        const previous = new Map(before.courses.map((c) => [c.id, c]));
-        next = {
-          ...current,
-          scenarios,
-          gpa: next.gpa !== before.gpa ? next.gpa : current.gpa,
-          carmenGpa:
-            next.carmenGpa !== before.carmenGpa
-              ? next.carmenGpa
-              : current.carmenGpa,
-          primaryLms:
-            next.primaryLms !== before.primaryLms
-              ? next.primaryLms
-              : current.primaryLms,
-          hiddenSchoology:
-            next.hiddenSchoology !== before.hiddenSchoology
-              ? next.hiddenSchoology
-              : current.hiddenSchoology,
-          schoologyVisibility:
-            next.schoologyVisibility !== before.schoologyVisibility
-              ? next.schoologyVisibility
-              : current.schoologyVisibility,
-          courses: current.courses.map((c) => {
-            const edit = local.get(c.id),
-              old = previous.get(c.id);
-            return edit && old
-              ? {
-                  ...c,
-                  removed:
-                    edit.removed !== old.removed ? edit.removed : c.removed,
-                  hidden: edit.hidden !== old.hidden ? edit.hidden : c.hidden,
-                  order: edit.order !== old.order ? edit.order : c.order,
-                }
-              : c;
-          }),
-        };
-      }
-      apply(await repository.save(next));
-      channel.current?.postMessage("local");
+      const generation = await repository.generation();
+      await flight.current?.catch(() => {});
+      if (operation !== cacheGeneration.current) return false;
+      const saved = await repository.update(account, mutate, generation);
+      if (!saved) return false;
+      const latest = await repository.workspace();
+      if (
+        operation !== cacheGeneration.current ||
+        latest.generation !== generation ||
+        latest.receipt?.locked ||
+        latest.saved.account !== account
+      )
+        return false;
+      apply(latest.saved);
+      broadcast("local");
       saveFailed.current = false;
       return true;
     } catch (e) {
-      saveFailed.current = true;
-      setError(errorMessage(e));
+      if (operation === cacheGeneration.current) {
+        saveFailed.current = true;
+        if (!dialog) setError(errorMessage(e));
+      }
       return false;
     } finally {
       pendingSaves.current--;
     }
   }
+  const saveDublinGpa = useCallback(
+    (edit: GpaEdit) =>
+      persist((current) => {
+        const gpa = edit(current.gpa, selectWorkspaceCourses(current));
+        return gpa ? { ...current, gpa } : undefined;
+      }),
+    [],
+  );
+  const saveCarmenGpa = useCallback(
+    (edit: GpaEdit) =>
+      persist((current) => {
+        const carmenGpa = edit(
+          current.carmenGpa,
+          selectWorkspaceCourses(current),
+        );
+        return carmenGpa ? { ...current, carmenGpa } : undefined;
+      }),
+    [],
+  );
   function scenario(c: Course) {
     return state.scenarios[c.id] ?? emptyScenario();
   }
-  function saveScenario(c: Course, s: Scenario) {
-    void persist({
-      ...stateRef.current,
-      scenarios: { ...stateRef.current.scenarios, [c.id]: s },
-    });
+  function saveScenario(owner: Course, edit: ScenarioEdit, dialog = false) {
+    return persist((current) => {
+      const course = current.courses.find((c) => sameCourseScope(c, owner));
+      if (!course) return;
+      const next = edit(
+        current.scenarios[course.id] ?? emptyScenario(),
+        course,
+      );
+      if (next)
+        return {
+          ...current,
+          scenarios: { ...current.scenarios, [course.id]: next },
+        };
+    }, dialog);
   }
-  function mutateCourse(c: Course, change: Partial<Course>) {
-    void persist({
-      ...stateRef.current,
-      courses: stateRef.current.courses.map((x) =>
-        x.id === c.id ? { ...x, ...change } : x,
-      ),
+  function changeRemoved(owner: Course, edit: (current: Course) => string[]) {
+    void persist((current) => {
+      const position = current.courses.findIndex((c) =>
+        sameCourseScope(c, owner),
+      );
+      if (position < 0) return;
+      const courses = [...current.courses];
+      const course = courses[position];
+      courses[position] = { ...course, removed: edit(course) };
+      return { ...current, courses };
     });
   }
   const usingCarmen = state.primaryLms === "carmen";
-  const workspaceCourses = selectWorkspaceCourses(state);
-  const hiddenSchoology = [
-    ...new Map(
-      state.courses
-        .filter((c) => schoologyHidden(c, state.hiddenSchoology))
-        .map((c) => [physicalKey(c), c]),
-    ).values(),
-  ].sort((a, b) => a.title.localeCompare(b.title));
+  const workspaceCourses = useMemo(
+    () => selectWorkspaceCourses(state),
+    [state],
+  );
+  const displayedCourses = useMemo(
+    () => visibleCourses(workspaceCourses),
+    [workspaceCourses],
+  );
+  const hiddenSchoology = useMemo(
+    () =>
+      [
+        ...new Map(
+          state.courses
+            .filter((c) => schoologyHidden(c, state.hiddenSchoology))
+            .map((c) => [physicalKey(c), c]),
+        ).values(),
+      ].sort((a, b) => a.title.localeCompare(b.title)),
+    [state.courses, state.hiddenSchoology],
+  );
+  const courseMeta = useMemo(
+    () =>
+      new Map(
+        displayedCourses.map((c) => [
+          c.id,
+          {
+            overall: overall(c, state.courses),
+            age: updateAge(latestGradeUpdate(c, state.courses)),
+          },
+        ]),
+      ),
+    [displayedCourses, state.courses],
+  );
   async function setSchoologyHidden(c: Course, hidden: boolean) {
     if (visibilitySaving) return;
     setVisibilitySaving(true);
@@ -983,7 +1196,7 @@ export default function App() {
       );
       if (!next) throw new Error("accountChanged");
       apply(next);
-      channel.current?.postMessage("local");
+      broadcast("local");
     } catch {
       setVisibilityError(
         "Couldn’t sync this change. Connect and try again; your existing choices are retained.",
@@ -993,22 +1206,33 @@ export default function App() {
       setVisibilitySaving(false);
     }
   }
-  useEffect(() => {
-    if (
-      state.courses.some(
-        (c) => c.id === selected && schoologyHidden(c, state.hiddenSchoology),
-      )
-    ) {
-      setSelected(undefined);
-      setModal(undefined);
-    }
-  }, [selected, state.courses, state.hiddenSchoology]);
-  const original = workspaceCourses.find((c) => c.id === selected),
-    course = original
-      ? ((view !== "detail"
-          ? state.courses.find((c) => c.id === period)
-          : undefined) ?? original)
+  const original = workspaceCourses.find((c) => c.id === selected);
+  const selectedPeriod =
+    period && original
+      ? workspaceCourses.find(
+          (c) => c.id === period && physicalKey(c) === physicalKey(original),
+        )
       : undefined;
+  const course = view === "detail" ? original : selectedPeriod;
+  const modalCourse =
+    modal &&
+    workspaceCourses.find(
+      (c) =>
+        c.id === modal.courseId &&
+        c.term.id === modal.periodId &&
+        sameCourseScope(c, modal.owner),
+    );
+  useEffect(() => {
+    if (selected && !original) {
+      setSelected(undefined);
+      setPeriod(undefined);
+      setView("detail");
+    } else if (period && !selectedPeriod) {
+      setPeriod(original?.id);
+      setView("detail");
+    }
+    if (modal && !modalCourse) dismissScoreDialog();
+  }, [selected, original, period, selectedPeriod, modal, modalCourse]);
   const choose = (c: Course) => {
     setSelected(c.id);
     setPeriod(c.id);
@@ -1065,15 +1289,29 @@ export default function App() {
             >
               <div className="row-text">
                 <strong>{a.title}</strong>
-                <small>
-                  {age?.text ?? (!graded(a) ? "Not graded" : "")}
-                  {age &&
-                    (age.fresh ? (
-                      <CheckCircle2 size={14} />
-                    ) : (
-                      <Clock size={14} />
-                    ))}
-                  {a.excluded ? " · Not counted" : ""}
+                <small
+                  className={
+                    age ? (age.fresh ? "updated fresh" : "updated") : undefined
+                  }
+                >
+                  <span className="updated-inline">
+                    {age?.text ?? (!graded(a) ? "Not graded" : "")}
+                    {age &&
+                      (age.fresh ? (
+                        <CheckCircle2
+                          size={14}
+                          className="updated-icon"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Clock
+                          size={14}
+                          className="updated-icon"
+                          aria-hidden="true"
+                        />
+                      ))}
+                    {a.excluded ? " · Not counted" : ""}
+                  </span>
                 </small>
               </div>
               <div className={"score " + (modified ? "modified" : "")}>
@@ -1086,17 +1324,32 @@ export default function App() {
               {!readOnly && (
                 <Menu label={"Options for " + a.title}>
                   <button
-                    onClick={() => setModal({ kind: "edit", assignment: a })}
+                    onClick={() =>
+                      setModal({
+                        kind: "edit",
+                        assignment: a,
+                        courseId: c.id,
+                        periodId: c.term.id,
+                        owner: c,
+                      })
+                    }
                   >
                     Edit Grade
                   </button>
                   <button
                     onClick={() =>
-                      saveScenario(c, {
-                        ...s,
-                        ignored: dropped
-                          ? s.ignored.filter((id) => id !== a.id)
-                          : [...s.ignored, a.id],
+                      void saveScenario(c, (current, target) => {
+                        if (
+                          !current.added.some((row) => row.id === a.id) &&
+                          !target.assignments.some((row) => row.id === a.id)
+                        )
+                          return;
+                        return {
+                          ...current,
+                          ignored: dropped
+                            ? current.ignored.filter((id) => id !== a.id)
+                            : [...new Set([...current.ignored, a.id])],
+                        };
                       })
                     }
                   >
@@ -1105,10 +1358,10 @@ export default function App() {
                   {addedIDs.has(a.id) ? (
                     <button
                       onClick={() =>
-                        saveScenario(c, {
-                          ...resetAssignment(s, a.id),
-                          added: s.added.filter((x) => x.id !== a.id),
-                        })
+                        void saveScenario(c, (current) => ({
+                          ...resetAssignment(current, a.id),
+                          added: current.added.filter((x) => x.id !== a.id),
+                        }))
                       }
                     >
                       Remove Grade
@@ -1117,7 +1370,9 @@ export default function App() {
                     <>
                       <button
                         onClick={() =>
-                          saveScenario(c, resetAssignment(s, a.id))
+                          void saveScenario(c, (current) =>
+                            resetAssignment(current, a.id),
+                          )
                         }
                       >
                         Reset Assignment
@@ -1125,7 +1380,11 @@ export default function App() {
                       {!hasTitle(a) && (
                         <button
                           onClick={() =>
-                            mutateCourse(c, { removed: [...c.removed, a.id] })
+                            changeRemoved(c, (current) =>
+                              current.assignments.some((row) => row.id === a.id)
+                                ? [...new Set([...current.removed, a.id])]
+                                : current.removed,
+                            )
                           }
                         >
                           Remove Assignment
@@ -1199,10 +1458,17 @@ export default function App() {
               onClick={(event) => {
                 const details = event.currentTarget.nextElementSibling;
                 if (details instanceof HTMLDetailsElement)
-                  setModal({ kind: "add", ...group.add, group: details });
+                  setModal({
+                    kind: "add",
+                    ...group.add,
+                    group: details,
+                    courseId: c.id,
+                    periodId: c.term.id,
+                    owner: c,
+                  });
               }}
             >
-              <Plus size={21} />
+              <Plus size={21} aria-hidden="true" />
             </button>
           )}
           <details className="assignment-group">
@@ -1215,7 +1481,7 @@ export default function App() {
               }
             >
               <span className="group-chevron">
-                <ChevronRight size={19} />
+                <ChevronRight size={19} aria-hidden="true" />
               </span>
               <span className="assignment-group-title">
                 <strong>{group.title}</strong>
@@ -1267,36 +1533,49 @@ export default function App() {
       <>
         <div className="summary row">
           <div className="row-text">
-            <strong>Course Grade</strong>
-            <small>
-              {separateSemester
-                ? descriptor(base).label + " overall"
-                : scope.label}
+            <div className="period-grade-heading">
+              <strong>Course Grade</strong>
               {courseProjection && (
                 <span className="projection-badge">What-if</span>
               )}
-            </small>
-            {base.fields.overall_override === "true" && (
+            </div>
+            <div className="summary-meta">
               <small>
-                <span className="override-tag">Teacher override</span>
+                {separateSemester
+                  ? descriptor(base).label + " overall"
+                  : scope.label}
               </small>
-            )}
-            {age && (
-              <small className={age.fresh ? "updated fresh" : "updated"}>
-                <span>{age.text}</span>
-                {age.fresh ? <CheckCircle2 size={14} /> : <Clock size={14} />}
-              </small>
-            )}
+              {base.fields.overall_override === "true" && (
+                <small>
+                  <span className="override-tag">Teacher override</span>
+                </small>
+              )}
+              {age && (
+                <small className={age.fresh ? "updated fresh" : "updated"}>
+                  <span className="updated-inline">
+                    {age.text}
+                    {age.fresh ? (
+                      <CheckCircle2
+                        size={14}
+                        className="updated-icon"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Clock
+                        size={14}
+                        className="updated-icon"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                </small>
+              )}
+            </div>
           </div>
           {courseProjection ? (
             <WhatIfGrade label="What-If grade" {...courseProjection} />
           ) : (
-            <Grade
-              percent={base.grade.percent ?? est?.percent}
-              letter={base.grade.letter}
-              estimate={base.grade.percent === undefined && !!est}
-              digits={base.grade.percent === undefined && est ? est.digits : 2}
-            />
+            <Grade {...base.grade} />
           )}
           <Menu label="Course options">
             <button
@@ -1309,7 +1588,7 @@ export default function App() {
             </button>
             <button
               onClick={() => {
-                setView("categories");
+                setView("assignments");
                 setPeriod(c.id);
               }}
             >
@@ -1320,12 +1599,12 @@ export default function App() {
             </button>
             <button
               disabled={!changed(s)}
-              onClick={() => saveScenario(c, emptyScenario())}
+              onClick={() => void saveScenario(c, emptyScenario)}
             >
               Reset All Changes
             </button>
             {!!c.removed.length && (
-              <button onClick={() => mutateCourse(c, { removed: [] })}>
+              <button onClick={() => changeRemoved(c, () => [])}>
                 Restore Removed Assignments
               </button>
             )}
@@ -1349,13 +1628,6 @@ export default function App() {
           <p className="muted">
             Changes apply to assignments only. A what-if course grade is
             unavailable.
-          </p>
-        )}
-        {!courseProjection && base.grade.percent === undefined && est && (
-          <p className="muted">
-            * Estimated from {est.semester} and reported period weights. Rounded
-            inputs limit precision.
-            {est.blankExam ? " Blank exam excluded." : ""}
           </p>
         )}
         {separateSemester &&
@@ -1400,14 +1672,16 @@ export default function App() {
       </>
     );
   }
+  const canReload = () =>
+    !modalRef.current &&
+    !changingPasswordRef.current &&
+    !flight.current &&
+    !pendingSaves.current &&
+    !saveFailed.current &&
+    !document.querySelector("form[data-dirty='true']");
   async function activateUpdate() {
     if (!update || applyingUpdate || modal || changingPassword) return;
-    if (
-      flight.current ||
-      pendingSaves.current ||
-      saveFailed.current ||
-      document.querySelector("form[data-dirty='true']")
-    ) {
+    if (!canReload()) {
       setUpdateProblem(
         flight.current
           ? "Finishing your grade refresh. Try Update now in a moment."
@@ -1418,8 +1692,22 @@ export default function App() {
     setUpdateProblem("");
     setApplyingUpdate(true);
     try {
-      await activateAppUpdate(update, () => location.reload());
-    } catch {
+      await activateAppUpdate(
+        update,
+        () => location.reload(),
+        undefined,
+        canReload,
+      );
+    } catch (e) {
+      if (e instanceof Error && e.message === "Update activation postponed.") {
+        setUpdateProblem(
+          flight.current
+            ? "Finishing your grade refresh. Try Update now in a moment."
+            : "Save or close your open changes before updating.",
+        );
+        setApplyingUpdate(false);
+        return;
+      }
       setUpdateProblem(
         "The update could not activate. Your data is retained. Check again and retry.",
       );
@@ -1443,17 +1731,16 @@ export default function App() {
         "serviceWorker" in navigator
           ? await navigator.serviceWorker.getRegistration()
           : undefined;
+      const deployment = readInstallation();
       const [shell, deployed, official] = await Promise.allSettled([
         registration
           ? checkForAppUpdate(registration)
           : Promise.resolve(undefined),
-        readInstallation(),
-        api<OfficialRelease>("releases/latest"),
+        deployment,
+        readOfficialRelease(installation, deployment, api<OfficialRelease>),
       ]);
       const worker = shell.status === "fulfilled" ? shell.value : undefined;
-      if (deployed.status === "fulfilled") {
-        setInstallation(deployed.value);
-      }
+      if (deployed.status === "fulfilled") setInstallation(deployed.value);
       if (worker) {
         setUpdate(worker);
       } else if (update && update.state !== "redundant") {
@@ -1480,6 +1767,8 @@ export default function App() {
   async function disconnect() {
     try {
       if (status?.portals?.carmen?.connected) {
+        const generation = await repository.generation();
+        closePortalSignIns("campus");
         await api("schoology/disconnect", {});
         const current = stateRef.current;
         const next = {
@@ -1497,20 +1786,21 @@ export default function App() {
           hiddenSchoology: undefined,
           schoologyVisibility: undefined,
         };
-        await repository.save(next, { clearVisibility: true });
+        await repository.save(next, {
+          clearVisibility: true,
+          expectedGeneration: generation,
+        });
         apply(next);
         await refresh(undefined, true);
         return;
       }
+      closePortalSignIns();
       await api("disconnect", {});
       hideCache();
       apply(emptyState());
-      setStatus({ authenticated: false, connected: false });
-      setSelected(undefined);
-      setFresh(false);
       setError("");
-      channel.current?.postMessage("disconnect");
       await repository.clear();
+      broadcast("disconnect");
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -1558,6 +1848,8 @@ export default function App() {
     return () => animation.cancel();
   }, [tab, selected, view, period, appearance.reducedMotion]);
   const locked = !status?.authenticated && !cachedUnlocked;
+  const gradesReady =
+    fresh && !locked && (cachedUnlocked || status?.account === state.account);
   const schoologyConnected = !!(
     status?.schoologyConnected ?? status?.connected
   );
@@ -1590,28 +1882,74 @@ export default function App() {
     (!!status?.connected || cachedUnlocked) &&
     (usingCarmen || deadline <= Date.now());
   async function refreshStatus() {
-    const current = await api<Status>("status");
-    if (!current.authenticated) {
-      await refresh();
+    const operation = cacheGeneration.current;
+    const eligible = () => operation === cacheGeneration.current;
+    const { saved, generation, receipt } = await repository.workspace();
+    const remote = await api<Status>("status");
+    if (!eligible()) return;
+    if (!remote.authenticated) {
+      if (await repository.revokeAccess(receipt, generation, eligible))
+        hideCache();
       return;
     }
-    setStatus(current);
-    apply(await receiveVisibility(stateRef.current, current));
+    await receiveVisibility(saved, remote);
+    await publishVerified(remote, generation, eligible);
+  }
+  async function saveCampusSelection(selected: string[]) {
+    const operation = cacheGeneration.current;
+    const account = stateRef.current.account;
+    const generation = await repository.generation();
+    const save = async () => {
+      if (
+        operation !== cacheGeneration.current ||
+        generation !== (await repository.generation())
+      )
+        throw new Error("accountChanged");
+      await api("campus/select", { selected });
+      if (operation !== cacheGeneration.current)
+        throw new Error("accountChanged");
+      const saved = await repository.update(
+        account,
+        (current) => ({ ...current, campusSelected: selected }),
+        generation,
+      );
+      if (!saved || operation !== cacheGeneration.current)
+        throw new Error("accountChanged");
+      apply(saved);
+      setStatus((previous) => {
+        const campus = previous?.portals?.campus;
+        return previous && previous.portals && campus
+          ? {
+              ...previous,
+              portals: {
+                ...previous.portals,
+                campus: { ...campus, selected },
+              },
+            }
+          : previous;
+      });
+      broadcast("local");
+    };
+    await flight.current?.catch(() => {});
+    if (navigator.locks)
+      await navigator.locks.request("gradeviewer-refresh", save);
+    else await save();
   }
   async function switchLms(carmen: boolean) {
     const before = stateRef.current.primaryLms;
-    const next: SavedState = {
-      ...stateRef.current,
-      primaryLms: carmen ? "carmen" : "schoology",
-    };
+    const primaryLms = carmen ? "carmen" : "schoology";
     setSwitchingLms(true);
     setError("");
-    const saving = persist(next);
-    apply(next);
+    apply({ ...stateRef.current, primaryLms });
     setSelected(undefined);
     setPeriod(undefined);
     try {
-      if (!(await saving)) apply({ ...stateRef.current, primaryLms: before });
+      if (!(await persist((current) => ({ ...current, primaryLms })))) {
+        apply({ ...stateRef.current, primaryLms: before });
+      }
+    } catch (e) {
+      apply({ ...stateRef.current, primaryLms: before });
+      throw e;
     } finally {
       setSwitchingLms(false);
     }
@@ -1630,14 +1968,21 @@ export default function App() {
           className={
             "app" +
             (tab === "profile" ? " settings-screen" : "") +
-            (tab === "grades" && selected && fresh ? " course-screen" : "")
+            (tab === "grades" && selected && gradesReady
+              ? " course-screen"
+              : "")
           }
         >
           <PullRefresh
             container={app}
             content={refreshContent}
+            active={tab === "grades" && gradesReady}
             enabled={
-              canRefresh && tab === "grades" && fresh && !modal && !install
+              canRefresh &&
+              tab === "grades" &&
+              gradesReady &&
+              !modal &&
+              !install
             }
             refresh={() => refresh(undefined, true)}
           />
@@ -1653,7 +1998,7 @@ export default function App() {
                       else setSelected(undefined);
                     }}
                   >
-                    <ChevronLeft />
+                    <ChevronLeft size={18} aria-hidden="true" />
                     {view === "detail" ? "My grades" : original?.title}
                   </button>
                 )}
@@ -1663,8 +2008,8 @@ export default function App() {
                     : selected
                       ? view === "detail"
                         ? original?.title
-                        : view === "assignments" || view === "categories"
-                          ? original?.title
+                        : view === "assignments"
+                          ? "Assignments"
                           : "Final grade"
                       : "My grades"}
                 </h1>
@@ -1675,7 +2020,7 @@ export default function App() {
                   aria-label="Close course"
                   onClick={() => setSelected(undefined)}
                 >
-                  <X />
+                  <X aria-hidden="true" />
                 </button>
               ) : (
                 <button
@@ -1720,16 +2065,23 @@ export default function App() {
             )}
             {(retryRunning || (refreshRetry && !usingCarmen)) && (
               <p className="notice" role="status" data-refresh-retry>
-                {retryRunning
-                  ? "Retrying Schoology now. Checking fresh grades…"
-                  : refreshRetry?.phase === "waiting"
-                    ? `Schoology is limiting requests. One automatic refresh in ${Math.max(0, Math.ceil((refreshRetry.due - tick) / 1000))}s, when this app is visible and online. Saved grades stay visible.`
-                    : refreshRetry?.phase === "attempted"
-                      ? "An automatic Schoology refresh already started. If it was interrupted, use Retry. No further automatic attempts are scheduled."
-                      : "The automatic refresh did not complete. Saved grades are retained. Automatic retries have stopped; use Retry after the cooldown."}
+                {retryRunning ? (
+                  "Retrying Schoology now. Checking fresh grades…"
+                ) : refreshRetry?.phase === "waiting" ? (
+                  <>
+                    Schoology is limiting requests. One automatic refresh in{" "}
+                    <CountdownSeconds until={refreshRetry.due} />
+                    s, when this app is visible and online. Saved grades stay
+                    visible.
+                  </>
+                ) : refreshRetry?.phase === "attempted" ? (
+                  "An automatic Schoology refresh already started. If it was interrupted, use Retry. No further automatic attempts are scheduled."
+                ) : (
+                  "The automatic refresh did not complete. Saved grades are retained. Automatic retries have stopped; use Retry after the cooldown."
+                )}
               </p>
             )}
-            {fresh && tab === "grades" && error && (
+            {gradesReady && tab === "grades" && error && (
               <div className="refresh-status" role="status">
                 Showing saved grades.{" "}
                 {!usingCarmen && schoologyHealth === "reconnect" ? (
@@ -1788,7 +2140,14 @@ export default function App() {
                               onUnlock={async (password) => {
                                 await api("login", { password });
                                 await repository.unlock();
-                                await refresh();
+                                invalidateRefresh();
+                                await refresh(
+                                  undefined,
+                                  false,
+                                  "active",
+                                  false,
+                                  true,
+                                );
                               }}
                             />
                           </div>
@@ -1806,7 +2165,7 @@ export default function App() {
                                 {schoologyConnected ? (
                                   <ConnectionDisclosure
                                     title="Schoology"
-                                    icon={<User size={20} />}
+                                    icon={<User size={20} aria-hidden="true" />}
                                     label={
                                       schoologyHealth === "reconnect"
                                         ? "Reconnect"
@@ -1836,7 +2195,7 @@ export default function App() {
                                   <>
                                     <div className="connection-heading">
                                       <span className="settings-icon">
-                                        <User size={20} />
+                                        <User size={20} aria-hidden="true" />
                                       </span>
                                       <strong>Schoology</strong>
                                       <span
@@ -1852,10 +2211,22 @@ export default function App() {
                                 )}
                                 <PortalConnection
                                   status={status?.portals?.campus}
+                                  saveSelection={saveCampusSelection}
                                   refreshStatus={refreshStatus}
                                   disabled={!schoologyConnected}
                                   open={openConnections.campus}
                                   onToggle={(open) => disclose("campus", open)}
+                                  signIn={portalSignIns.campus}
+                                  onSignInChange={(next) =>
+                                    setPortalSignIns((previous) => ({
+                                      ...previous,
+                                      campus:
+                                        typeof next === "function"
+                                          ? next(previous.campus)
+                                          : next,
+                                    }))
+                                  }
+                                  signInWindow={campusWindow}
                                   refresh={async () => {
                                     await flight.current?.catch(() => {});
                                     await refresh(undefined, true, "campus");
@@ -1870,6 +2241,17 @@ export default function App() {
                               disabled={!status?.authenticated || busy}
                               open={openConnections.carmen}
                               onToggle={(open) => disclose("carmen", open)}
+                              signIn={portalSignIns.carmen}
+                              onSignInChange={(next) =>
+                                setPortalSignIns((previous) => ({
+                                  ...previous,
+                                  carmen:
+                                    typeof next === "function"
+                                      ? next(previous.carmen)
+                                      : next,
+                                }))
+                              }
+                              signInWindow={carmenWindow}
                               refresh={async () => {
                                 await flight.current?.catch(() => {});
                                 await refresh(undefined, true, "carmen");
@@ -1959,27 +2341,27 @@ export default function App() {
                                 setChangingPassword(true);
                               }}
                             >
-                              <KeyRound size={18} /> Change app password
+                              <KeyRound size={18} aria-hidden="true" /> Change
+                              app password
                             </button>
                             {(status?.authenticated || cachedUnlocked) && (
                               <button
                                 className="secondary"
                                 onClick={async () => {
                                   try {
+                                    closePortalSignIns();
+                                    invalidateRefresh();
                                     await repository.lock();
                                     hideCache();
-                                    setStatus({
-                                      authenticated: false,
-                                      connected: false,
-                                    });
-                                    channel.current?.postMessage("locked");
+                                    broadcast("locked");
                                     await api("logout", {});
                                   } catch (e) {
                                     setError(errorMessage(e));
                                   }
                                 }}
                               >
-                                <LockKeyhole size={18} /> Lock app
+                                <LockKeyhole size={18} aria-hidden="true" />{" "}
+                                Lock app
                               </button>
                             )}
                           </div>
@@ -1995,12 +2377,12 @@ export default function App() {
                         <div className="settings-card site-card">
                           <div className="site-heading">
                             <span className="settings-icon">
-                              <Globe size={20} />
+                              <Globe size={20} aria-hidden="true" />
                             </span>
                             <strong>Your app address</strong>
                           </div>
                           <label>
-                            Website address
+                            <span className="sr-only">Website address</span>
                             <input
                               readOnly
                               value={location.origin}
@@ -2016,18 +2398,19 @@ export default function App() {
                                     location.origin,
                                   );
                                   setCopied(true);
+                                  setSiteCopyMessage("");
                                 } catch {
                                   setCopied(false);
-                                  setError(
+                                  setSiteCopyMessage(
                                     "Select the website address above and copy it.",
                                   );
                                 }
                               }}
                             >
                               {copied ? (
-                                <Check size={17} />
+                                <Check size={17} aria-hidden="true" />
                               ) : (
-                                <Copy size={17} />
+                                <Copy size={17} aria-hidden="true" />
                               )}{" "}
                               {copied ? "Copied" : "Copy address"}
                             </button>
@@ -2037,30 +2420,48 @@ export default function App() {
                               target="_blank"
                               rel="noopener noreferrer"
                             >
-                              Open <ExternalLink size={16} />
+                              <ExternalLink size={16} aria-hidden="true" /> Open
                             </a>
                           </div>
+                          {siteCopyMessage && (
+                            <p className="site-feedback muted" role="status">
+                              {siteCopyMessage}
+                            </p>
+                          )}
                           <button
-                            className="secondary full"
+                            className="settings-action"
                             onClick={() => setInstall(true)}
                           >
-                            <Download size={18} /> Add to Home Screen{" "}
-                            <ChevronRight size={17} />
+                            <Download size={18} aria-hidden="true" /> Add to
+                            Home Screen{" "}
+                            <ChevronRight size={17} aria-hidden="true" />
                           </button>
                         </div>
                       </section>
                       <section className="settings-group app-actions">
                         <h2>App</h2>
                         <div className="settings-card">
-                          <div className="app-update-row">
+                          <div
+                            className="app-update-row"
+                            data-feedback={
+                              Boolean(
+                                checkingUpdate ||
+                                applyingUpdate ||
+                                update ||
+                                updateMessage,
+                              )
+                                ? "true"
+                                : undefined
+                            }
+                          >
                             <span
                               className="app-update-icon"
                               aria-hidden="true"
                             >
                               {checkingUpdate || applyingUpdate ? (
-                                <LoadingIndicator size={20} />
+                                <LoadingIndicator size={18} />
                               ) : (
-                                <Download size={20} />
+                                <Download size={18} />
                               )}
                             </span>
                             <div className="app-update-copy">
@@ -2079,17 +2480,22 @@ export default function App() {
                             </div>
                             <button
                               className="update-action"
-                              disabled={
+                              aria-disabled={
                                 checkingUpdate ||
                                 applyingUpdate ||
                                 !!modal ||
                                 (!!update && busy)
                               }
-                              onClick={() =>
-                                update
-                                  ? void activateUpdate()
-                                  : void checkUpdates()
-                              }
+                              onClick={(event) => {
+                                if (
+                                  event.currentTarget.getAttribute(
+                                    "aria-disabled",
+                                  ) === "true"
+                                )
+                                  return;
+                                if (update) void activateUpdate();
+                                else void checkUpdates();
+                              }}
                               aria-busy={checkingUpdate || applyingUpdate}
                               aria-label={
                                 update ? "Update now" : "Check for updates"
@@ -2128,8 +2534,13 @@ export default function App() {
                     </p>
                   )}
                 </>
-              ) : !fresh ? (
-                !busy && (
+              ) : !gradesReady ? (
+                busy ? (
+                  <div className="gate" role="status">
+                    <LoadingIndicator size={28} />
+                    <span>Loading grades…</span>
+                  </div>
+                ) : (
                   <div className="gate">
                     <>
                       <h2>
@@ -2145,7 +2556,7 @@ export default function App() {
                       {deadline > Date.now() && (
                         <p>
                           Retry available in{" "}
-                          {Math.max(0, Math.ceil((deadline - tick) / 1000))}s
+                          <CountdownSeconds until={deadline} />s
                         </p>
                       )}
                       <button
@@ -2169,7 +2580,7 @@ export default function App() {
                       key={state.account}
                       courses={workspaceCourses}
                       settings={state.gpa}
-                      save={(gpa) => persist({ ...stateRef.current, gpa })}
+                      save={saveDublinGpa}
                     />
                   )}
                   {usingCarmen && (
@@ -2178,23 +2589,22 @@ export default function App() {
                       policy="osu"
                       courses={workspaceCourses}
                       settings={state.carmenGpa}
-                      save={(carmenGpa) =>
-                        persist({ ...stateRef.current, carmenGpa })
-                      }
+                      save={saveCarmenGpa}
                     />
                   )}
                   <div className="courses">
                     {!usingCarmen &&
                       hiddenSchoology.length > 0 &&
-                      visibleCourses(workspaceCourses).length === 0 && (
+                      displayedCourses.length === 0 && (
                         <p className="notice">
                           No courses shown. Restore Schoology courses in
                           Settings or choose classes under Infinite Campus.
                         </p>
                       )}
-                    {visibleCourses(workspaceCourses).map((c, index) => {
-                      const grade = overall(c, state.courses).grade,
-                        age = updateAge(latestGradeUpdate(c, state.courses));
+                    {displayedCourses.map((c, index) => {
+                      const meta = courseMeta.get(c.id),
+                        grade = meta?.overall.grade ?? c.grade,
+                        age = meta?.age;
                       return (
                         <button
                           className="course row"
@@ -2212,17 +2622,27 @@ export default function App() {
                                   age.fresh ? "updated fresh" : "updated"
                                 }
                               >
-                                <span>{age.text}</span>
-                                {age.fresh ? (
-                                  <CheckCircle2 size={14} />
-                                ) : (
-                                  <Clock size={14} />
-                                )}
+                                <span className="updated-inline">
+                                  {age.text}
+                                  {age.fresh ? (
+                                    <CheckCircle2
+                                      size={14}
+                                      className="updated-icon"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Clock
+                                      size={14}
+                                      className="updated-icon"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </span>
                               </small>
                             )}
                           </div>
                           <Grade {...grade} />
-                          <ChevronRight size={22} />
+                          <ChevronRight size={22} aria-hidden="true" />
                         </button>
                       );
                     })}
@@ -2249,8 +2669,11 @@ export default function App() {
                   )}
                 </>
               ) : view === "final" ? (
-                <FinalCalculator course={overall(course, state.courses)} />
-              ) : view === "assignments" || view === "categories" ? (
+                <FinalCalculator
+                  key={course.id}
+                  course={overall(course, state.courses)}
+                />
+              ) : view === "assignments" ? (
                 <>
                   <div className="pills" aria-label="Assignment periods">
                     {assignmentPeriods(original!, state.courses).map((c) => (
@@ -2296,7 +2719,8 @@ export default function App() {
                         setPeriod(course.id);
                       }}
                     >
-                      View All Assignments <ArrowRight size={20} />
+                      View All Assignments{" "}
+                      <ArrowRight size={20} aria-hidden="true" />
                     </button>
                   </section>
                 </>
@@ -2326,7 +2750,7 @@ export default function App() {
                 }}
               >
                 <span className="tab-grade">A+</span>
-                <span>grades</span>
+                <span>Grades</span>
               </button>
               <button
                 className={tab === "profile" ? "active" : ""}
@@ -2337,45 +2761,53 @@ export default function App() {
                   setSelected(undefined);
                 }}
               >
-                <Settings strokeWidth={1.4} />
-                <span>settings</span>
+                <Settings strokeWidth={1.4} aria-hidden="true" />
+                <span>Settings</span>
               </button>
             </nav>
-            <div className="sidebar-courses">
-              <span className="sidebar-label">Your courses</span>
-              {fresh &&
-                visibleCourses(workspaceCourses).map((c) => (
-                  <button
-                    key={c.id}
-                    aria-current={
-                      tab === "grades" && selected === c.id ? "page" : undefined
-                    }
-                    onClick={() => {
-                      setTab("grades");
-                      choose(c);
-                    }}
-                  >
-                    <span>{c.title}</span>
-                    <span className="sidebar-percent">
-                      {percentText(overall(c, state.courses).grade.percent)}
-                    </span>
-                  </button>
-                ))}
-            </div>
+            {gradesReady && displayedCourses.length > 0 && (
+              <div className="sidebar-courses">
+                <span className="sidebar-label">Your courses</span>
+                {displayedCourses.map((c) => {
+                  const grade = courseMeta.get(c.id)?.overall.grade ?? c.grade;
+                  return (
+                    <button
+                      key={c.id}
+                      aria-current={
+                        tab === "grades" && selected === c.id
+                          ? "page"
+                          : undefined
+                      }
+                      onClick={() => {
+                        setTab("grades");
+                        choose(c);
+                      }}
+                    >
+                      <span>{c.title}</span>
+                      <span className="sidebar-percent">
+                        {grade.percent !== undefined
+                          ? percentText(grade.percent)
+                          : (grade.letter ?? "—")}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </footer>
         </div>
       </div>
-      {modal && course && (
+      {gradesReady && modal && modalCourse && (
         <ScoreDialog
-          key={modal.kind === "edit" ? modal.assignment.id : modal.category?.id}
+          key={
+            modal.courseId +
+            ":" +
+            (modal.kind === "edit" ? modal.assignment.id : modal.category?.id)
+          }
           modal={modal}
-          scenario={scenario(course)}
-          close={() => setModal(undefined)}
-          save={(s) => {
-            saveScenario(course, s);
-            if (modal.kind === "add") modal.group.open = true;
-            setModal(undefined);
-          }}
+          scenario={scenario(modalCourse)}
+          close={dismissScoreDialog}
+          save={(edit) => saveScenario(modalCourse, edit, true)}
         />
       )}
       {changingPassword && !locked && (
@@ -2433,475 +2865,5 @@ export default function App() {
         </Dialog>
       )}
     </>
-  );
-}
-function PasswordChange({
-  close,
-  changed,
-}: {
-  close: () => void;
-  changed: (expires: number) => void;
-}) {
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  return (
-    <Dialog
-      title="Change app password"
-      dismissible={!busy}
-      close={() => {
-        if (!busy) close();
-      }}
-    >
-      <form
-        onSubmit={async (event) => {
-          event.preventDefault();
-          const form = new FormData(event.currentTarget);
-          const currentPassword = form.get("currentPassword");
-          const newPassword = form.get("newPassword");
-          if (newPassword !== form.get("confirmPassword")) {
-            setError("The new passwords don’t match.");
-            return;
-          }
-          setBusy(true);
-          setError("");
-          try {
-            const { sessionExpires } = await api<{ sessionExpires: number }>(
-              "password",
-              { currentPassword, newPassword },
-            );
-            changed(sessionExpires);
-          } catch (error) {
-            setError(errorMessage(error));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <p className="muted">
-          Your connections stay saved. Other browsers will need to unlock again.
-        </p>
-        <label>
-          Current password
-          <input
-            name="currentPassword"
-            autoComplete="current-password"
-            type="password"
-            required
-            disabled={busy}
-          />
-        </label>
-        <label>
-          New password
-          <input
-            name="newPassword"
-            autoComplete="new-password"
-            type="password"
-            minLength={12}
-            maxLength={256}
-            required
-            disabled={busy}
-          />
-        </label>
-        <label>
-          Confirm new password
-          <input
-            name="confirmPassword"
-            autoComplete="new-password"
-            type="password"
-            minLength={12}
-            maxLength={256}
-            required
-            disabled={busy}
-          />
-        </label>
-        {error && <p role="alert">{error}</p>}
-        <button className="primary full" disabled={busy}>
-          {busy ? "Saving…" : "Save password"}
-        </button>
-      </form>
-    </Dialog>
-  );
-}
-function Unlock({
-  onUnlock,
-}: {
-  onUnlock: (password: string) => Promise<void>;
-}) {
-  const [password, setPassword] = useState(""),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
-  return (
-    <form
-      onSubmit={async (e) => {
-        e.preventDefault();
-        setBusy(true);
-        setError("");
-        try {
-          await onUnlock(password);
-          setPassword("");
-        } catch (e) {
-          setError(errorMessage(e));
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      <p>Enter your GradeViewer password to see your grades.</p>
-      <label>
-        App password
-        <input
-          name="password"
-          autoComplete="current-password"
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-        />
-      </label>
-      {error && <p role="alert">{error}</p>}
-      <button className="primary full" disabled={busy || !password}>
-        {busy ? "Unlocking…" : "Unlock app"}
-      </button>
-      <details className="password-help">
-        <summary>Forgot your app password?</summary>
-        <ol>
-          <li>
-            In{" "}
-            <a
-              href="https://dash.cloudflare.com/?to=/:account/workers-and-pages"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Cloudflare
-            </a>
-            , open your Worker’s{" "}
-            <strong>Settings → Variables and Secrets</strong>.
-          </li>
-          <li>
-            Add a <strong>Secret</strong> named <code>APP_PASSWORD_RESET</code>.
-            Set its value to the new password you want (at least 12 characters)
-            and click <strong>Deploy</strong>.
-          </li>
-          <li>
-            Unlock GradeViewer with that password once. It automatically becomes
-            your regular app password.
-          </li>
-          <li>
-            Delete <code>APP_PASSWORD_RESET</code> in Cloudflare and click{" "}
-            <strong>Deploy</strong> to apply the deletion. Your new password
-            still works.
-          </li>
-        </ol>
-        <p>
-          To reset again, reuse the same <code>APP_PASSWORD_RESET</code> name
-          with a fresh password. Keep <code>APP_PASSWORD</code> in place so your
-          connections stay saved.
-        </p>
-      </details>
-    </form>
-  );
-}
-function Connection({
-  connected,
-  needsReconnect,
-  busy,
-  connect,
-  disconnect,
-  retainsCarmen = false,
-}: {
-  connected: boolean;
-  needsReconnect: boolean;
-  busy: boolean;
-  connect: (c: { key: string; secret: string }) => Promise<void>;
-  disconnect: () => Promise<void>;
-  retainsCarmen?: boolean;
-}) {
-  const [editing, setEditing] = useState(!connected || needsReconnect),
-    [key, setKey] = useState(""),
-    [secret, setSecret] = useState(""),
-    [error, setError] = useState(""),
-    [confirm, setConfirm] = useState(false);
-  useEffect(() => {
-    setEditing(!connected || needsReconnect);
-  }, [connected, needsReconnect]);
-  return (
-    <>
-      {editing ? (
-        <form
-          onSubmit={async (e: FormEvent) => {
-            e.preventDefault();
-            setError("");
-            const credentials = { key: key.trim(), secret: secret.trim() };
-            setKey("");
-            setSecret("");
-            try {
-              await connect(credentials);
-              setEditing(false);
-            } catch (e) {
-              setError(errorMessage(e));
-            }
-          }}
-        >
-          <a
-            className="help-link"
-            href="https://app.schoology.com/api"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Get my Schoology keys <ExternalLink size={16} />
-          </a>
-          <p>
-            Sign in on Schoology’s API page, generate a key if needed, then copy
-            the API key and secret below. These are not your school password.
-            Your school must allow API access.
-          </p>
-          <label>
-            Schoology API key
-            <input
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              type="password"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              required
-            />
-          </label>
-          <label>
-            Schoology API secret
-            <input
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              type="password"
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              required
-            />
-          </label>
-          {error && <p role="alert">{error}</p>}
-          <button
-            className="primary full"
-            disabled={busy || !key.trim() || !secret.trim()}
-          >
-            {busy
-              ? "Verifying grades…"
-              : needsReconnect
-                ? "Reconnect Schoology"
-                : "Connect Schoology"}
-          </button>
-          {connected && (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => {
-                setEditing(false);
-                setKey("");
-                setSecret("");
-              }}
-            >
-              Cancel
-            </button>
-          )}
-        </form>
-      ) : connected ? (
-        <>
-          <button
-            className="settings-action"
-            disabled={busy}
-            onClick={() => setEditing(true)}
-          >
-            {needsReconnect ? "Reconnect Schoology" : "Update connection"}{" "}
-            <ChevronRight size={17} />
-          </button>
-          <button
-            className="settings-action danger"
-            disabled={busy}
-            onClick={() => setConfirm(true)}
-          >
-            Disconnect
-          </button>
-        </>
-      ) : null}
-      {confirm && (
-        <Dialog title="Disconnect Schoology?" close={() => setConfirm(false)}>
-          <p>
-            {retainsCarmen
-              ? "This removes Schoology and IC grades, history and local changes. Your Carmen connection and data stay available."
-              : "This removes saved grades, history and local changes from this browser and revokes access on your other devices. It does not change Schoology."}
-          </p>
-          <button
-            className="primary full"
-            onClick={async () => {
-              await disconnect();
-              setConfirm(false);
-            }}
-          >
-            Disconnect and clear data
-          </button>
-        </Dialog>
-      )}
-    </>
-  );
-}
-function ScoreDialog({
-  modal,
-  scenario,
-  close,
-  save,
-}: {
-  modal: Modal;
-  scenario: Scenario;
-  close: () => void;
-  save: (s: Scenario) => void;
-}) {
-  const a = modal.kind === "edit" ? modal.assignment : undefined,
-    category = modal.kind === "add" ? modal.category : undefined,
-    score =
-      a &&
-      scenarioScore(
-        a.score,
-        scenario.scores[a.id],
-        scenario.possiblePoints?.[a.id],
-      ),
-    [title, setTitle] = useState(""),
-    [earned, setEarned] = useState(score?.earned?.toString() ?? ""),
-    [possible, setPossible] = useState(
-      a ? (score?.possible?.toString() ?? "") : "100",
-    ),
-    scoreField = useRef<HTMLInputElement>(null);
-  const n = scoreInput(earned),
-    p = scoreInput(possible),
-    valid =
-      n !== undefined &&
-      (a
-        ? (p !== undefined && p >= 0) ||
-          (a.score.possible === undefined && !possible.trim())
-        : !!title.trim() && p !== undefined && p > 0);
-  return (
-    <Dialog
-      title={
-        a
-          ? "Edit Assignment Grade"
-          : category
-            ? `Add Grade · ${category.name}`
-            : "Add Grade"
-      }
-      close={close}
-      initialInput={a ? scoreField : undefined}
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!valid || n === undefined) return;
-          if (a) {
-            const scores = { ...scenario.scores };
-            const possiblePoints = { ...scenario.possiblePoints };
-            if (n === a.score.earned) delete scores[a.id];
-            else scores[a.id] = n;
-            if (p === undefined || p === a.score.possible)
-              delete possiblePoints[a.id];
-            else possiblePoints[a.id] = p;
-            save({ ...scenario, scores, possiblePoints });
-          } else
-            save({
-              ...scenario,
-              added: [
-                ...scenario.added,
-                {
-                  id: "local:" + crypto.randomUUID(),
-                  title: title.trim(),
-                  categoryID: category?.id,
-                  score: { earned: n, possible: p, excused: false },
-                  multiplier: 1,
-                  excluded: false,
-                  fields: {},
-                },
-              ],
-            });
-        }}
-      >
-        {!a && (
-          <label>
-            Name
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              autoFocus
-              maxLength={200}
-              required
-            />
-          </label>
-        )}
-        <div className="score-fields">
-          <label>
-            Score
-            <input
-              ref={scoreField}
-              inputMode="decimal"
-              value={earned}
-              onChange={(e) => setEarned(e.target.value)}
-            />
-          </label>
-          <label>
-            Total points
-            <input
-              inputMode="decimal"
-              value={possible}
-              onChange={(e) => setPossible(e.target.value)}
-            />
-          </label>
-        </div>
-        <button className="primary full" disabled={!valid}>
-          {a ? "Save" : "Add"}
-        </button>
-      </form>
-    </Dialog>
-  );
-}
-function FinalCalculator({ course }: { course: Course }) {
-  const [current, setCurrent] = useState(
-      pointsText(course.grade.percent) === "—"
-        ? ""
-        : String(course.grade.percent),
-    ),
-    [target, setTarget] = useState("90"),
-    [weight, setWeight] = useState("20");
-  let value;
-  try {
-    const c = scoreInput(current),
-      t = scoreInput(target),
-      w = scoreInput(weight);
-    if (c !== undefined && t !== undefined && w !== undefined)
-      value = requiredFinal(c, t, w / 100);
-  } catch {}
-  return (
-    <section>
-      {[
-        ["Current grade (%)", current, setCurrent],
-        ["Target grade (%)", target, setTarget],
-        ["Final weight (%)", weight, setWeight],
-      ].map(([label, value, set]) => (
-        <label key={String(label)}>
-          {String(label)}
-          <input
-            inputMode="decimal"
-            value={String(value)}
-            onChange={(e) => (set as (v: string) => void)(e.target.value)}
-          />
-        </label>
-      ))}
-      <p className="muted">
-        Enter the final exam weight from your course syllabus.
-      </p>
-      <div className="row">
-        <strong>Needed on final</strong>
-        <Grade percent={value} parentheses={false} />
-      </div>
-      {value !== undefined && value > 100 && <p>Requires extra credit.</p>}
-      {value !== undefined && value < 0 && (
-        <p>A zero on the final still meets this target.</p>
-      )}
-    </section>
   );
 }

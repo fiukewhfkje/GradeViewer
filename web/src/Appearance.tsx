@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Accessibility, SunMoon } from "lucide-react";
 
 export const COMPACT_MOTION_QUERY = "(max-width: 760px)";
@@ -43,6 +43,10 @@ export function useAppearance() {
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.motion = reducedMotion ? "reduce" : "full";
+    const themeColor = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    );
+    if (themeColor) themeColor.content = dark ? "#1d1d1c" : "#fcf9f2";
     if (reducedMotion) {
       for (const animation of document.getAnimations()) animation.cancel();
     }
@@ -50,7 +54,7 @@ export function useAppearance() {
       localStorage.setItem("theme", theme);
       localStorage.setItem("motion", motion);
     } catch {}
-  }, [theme, motion, reducedMotion]);
+  }, [theme, dark, motion, reducedMotion]);
   return { theme, setTheme, dark, motion, setMotion, reducedMotion };
 }
 
@@ -61,11 +65,13 @@ export function AppearanceSettings({
 }) {
   const { theme, setTheme, dark, motion, setMotion, reducedMotion } =
     appearance;
+  const themeSwitch = useRef<HTMLButtonElement>(null);
+  const motionSwitch = useRef<HTMLInputElement>(null);
   return (
     <div className="settings-card appearance-card">
       <div className="settings-row">
         <span className="settings-icon">
-          <SunMoon size={20} />
+          <SunMoon size={20} aria-hidden="true" />
         </span>
         <span className="settings-label">
           Theme
@@ -75,6 +81,7 @@ export function AppearanceSettings({
           </small>
         </span>
         <button
+          ref={themeSwitch}
           type="button"
           className="theme-scene"
           role="switch"
@@ -136,7 +143,10 @@ export function AppearanceSettings({
           <button
             type="button"
             className="device-preference"
-            onClick={() => setTheme("system")}
+            onClick={() => {
+              setTheme("system");
+              themeSwitch.current?.focus({ preventScroll: true });
+            }}
           >
             Use device theme
           </button>
@@ -144,7 +154,7 @@ export function AppearanceSettings({
       </div>
       <label className="settings-row gpa-check motion-setting">
         <span className="settings-icon">
-          <Accessibility size={20} />
+          <Accessibility size={20} aria-hidden="true" />
         </span>
         <span className="settings-label">
           Reduce motion
@@ -157,6 +167,7 @@ export function AppearanceSettings({
           </small>
         </span>
         <input
+          ref={motionSwitch}
           type="checkbox"
           role="switch"
           aria-label="Reduce motion"
@@ -178,7 +189,10 @@ export function AppearanceSettings({
           <button
             type="button"
             className="device-preference"
-            onClick={() => setMotion("system")}
+            onClick={() => {
+              setMotion("system");
+              motionSwitch.current?.focus({ preventScroll: true });
+            }}
           >
             Use device motion setting
           </button>
