@@ -42,7 +42,7 @@ export function canvasChoices(summary: unknown) {
     if (seen.has(id) || !nonempty(c.name) || !Array.isArray(c.enrollments))
       return bad();
     seen.add(id);
-    // The endpoint is restricted to student enrollments. Never silently accept a teacher roster.
+
     if (
       !list(c.enrollments).some((e) =>
         ["student", "StudentEnrollment"].includes(String(e.type)),
@@ -89,7 +89,7 @@ export function parseCanvas(
       )
     )
       return bad();
-    // Multiple section enrollments are documented. Only identical course totals may share one presentation.
+
     const gradeKey = (e: Row) =>
       JSON.stringify([
         e.grades,
@@ -125,8 +125,7 @@ export function parseCanvas(
     let unknown =
       c.apply_assignment_group_weights !== true &&
       c.apply_assignment_group_weights !== false;
-    // Canvas drop rules rank by effect on the total, unlike Schoology's percent ordering.
-    // Period weighting, overrides and custom grading cannot safely use that calculator.
+
     unknown ||=
       enrollment.has_grading_periods === true ||
       list(c.enrollments).some((e) => e.has_grading_periods === true) ||

@@ -74,9 +74,6 @@ describe("complete snapshot and cache integration", () => {
           maximumActive = Math.max(maximumActive, active);
           let response: Response;
           try {
-            // Hold successful peers until the fixture's 429 has reached the
-            // transport. Otherwise crypto/timer scheduling can legitimately
-            // finish a peer and start another read before the cooldown arrives.
             if (
               limited &&
               /^\/v1\/sections\//.test(requestURL.pathname) &&
@@ -401,7 +398,7 @@ describe("complete snapshot and cache integration", () => {
     changedGrades = true;
     requests = 0;
     const next = await readSnapshot(cold, await status());
-    expect(requests).toBe(7); // identity + fresh roots + four required metadata reads
+    expect(requests).toBe(7);
     expect(next.metadata!["100"].fingerprint).not.toBe(
       cold.metadata!["100"].fingerprint,
     );
@@ -463,7 +460,7 @@ describe("complete snapshot and cache integration", () => {
         secret: "fixture-secret",
       }),
     ).rejects.toMatchObject({ code: "rateLimited" });
-    expect(requests).toBeLessThanOrEqual(8); // three roots, then at most five batch peers
+    expect(requests).toBeLessThanOrEqual(8);
     expect((await status()).connected).toBe(false);
   });
   it("omits blank enrollments while retaining normal gradebooks and metadata reuse", async () => {
@@ -481,7 +478,7 @@ describe("complete snapshot and cache integration", () => {
     const stamp = cold.metadata!["100"].fetched;
     requests = 0;
     const warm = await readSnapshot(cold, await status());
-    expect(requests).toBe(5); // identity, enrollment, bulk grades, two empty gradebooks
+    expect(requests).toBe(5);
     expect(warm.metadata!["100"].fetched).toBe(stamp);
     expect(visibleCourses(warm.courses, Date.parse("2026-11-04"))).toHaveLength(
       5,
@@ -494,7 +491,7 @@ describe("complete snapshot and cache integration", () => {
     });
     missingTitles = true;
     const previous = structuredClone(cold);
-    // Remove one unresolved name from both the saved snapshot and cached catalog.
+
     for (const c of previous.courses)
       for (const a of c.assignments) a.title = "Untitled assignment";
     for (const m of Object.values(previous.metadata!))
@@ -513,7 +510,7 @@ describe("complete snapshot and cache integration", () => {
     expect(optionalTitleReads).toBeGreaterThan(0);
     optionalTitleReads = 0;
     await readSnapshot(manual, await status(), undefined, true);
-    expect(optionalTitleReads).toBe(0); // Fresh full catalogs still run; failed optional lookups honor their backoff.
+    expect(optionalTitleReads).toBe(0);
   });
   it("retains the active account/snapshot after malformed credential replacement", async () => {
     const cold = await readSnapshot(emptyState(), await status(), {

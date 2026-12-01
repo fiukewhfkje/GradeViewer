@@ -19,11 +19,9 @@ assert.ok(Number.isInteger(port) && port >= 1024 && port <= 64535);
 assert.ok(["chromium", "webkit"].includes(engine));
 const profile = process.env.GRADEVIEWER_E2E_PROFILE ?? "full";
 assert.ok(["full", "platform"].includes(profile));
-// Shared business/provider paths run in the complete Chromium suite and unit
-// tests. Safari keeps forms, touch, cache, updates, sessions and cross-tab state.
-// Exact exclusions make new tests opt in to both engines automatically.
+
 const sharedChecks = new Set([
-  "private API and security headers", // Node fetch, independent of browser.
+  "private API and security headers",
   "direct Add Grade, extra credit and removal",
   "period scopes and named ungraded rows",
   "Settings update check reports current version and offline state",
@@ -34,8 +32,7 @@ const sharedChecks = new Set([
 ]);
 let omitted = 0;
 const bootstrap = "owner unlock and complete Schoology connection";
-// These contexts have their own browser storage and leave the functional
-// scenario untouched. CI runs them on a separate Worker and asset copy.
+
 const motionChecks = new Set([
   "appearance controls follow the device, persist overrides, and reduce motion",
   "connection disclosures slide and reverse without animating phone layout",
@@ -43,9 +40,7 @@ const motionChecks = new Set([
   "loading orbit follows real work and navigation surfaces honor reduced motion",
 ]);
 let omittedMotion = 0;
-// Secure host cookies must be tested over HTTPS: WebKit correctly rejects
-// __Host- cookies over plain HTTP, including the localhost exception in Chromium.
-// This CA is confined to this synthetic loopback test process and its children.
+
 if (!process.env.GRADEVIEWER_TEST_TLS_CERT) {
   const tls = resolve(".local-test/e2e-tls-" + group);
   await mkdir(tls, { recursive: true });
@@ -174,8 +169,6 @@ async function openAddGrade(page, category = "Practice") {
   await add.click();
 }
 async function settleMotion(page) {
-  // Closed disclosures can retain suspended color transitions. Only rendered
-  // finite motion affects the layout assertions and screenshots below.
   await page.waitForFunction(() =>
     document
       .querySelector("main")
@@ -271,8 +264,6 @@ function startsProvider(request, provider = "schoology") {
   );
 }
 async function captureLoadingPreview(page) {
-  // Export the actual SVG/CSS in an isolated synthetic context; no grade UI
-  // enters this small light/dark preview.
   const frames = directory + "/loading-preview";
   await mkdir(frames, { recursive: true });
   await page.evaluate(() => {
@@ -316,7 +307,7 @@ async function captureLoadingPreview(page) {
     document.querySelector("#loading-preview").remove(),
   );
 }
-// Gate in the synthetic Worker so service-worker requests are held too.
+
 async function holdFixture(client, kind) {
   const url = base + "/api/fixture/gate?kind=" + kind;
   await client.post(url, { data: { held: true } });
@@ -350,8 +341,6 @@ try {
     engine === "webkit"
       ? await webkit.launch()
       : await chromium.launch({
-          // Let Playwright choose its matching headless binary. An explicit
-          // system-browser override remains available for local environments.
           executablePath: process.env.CHROMIUM_PATH || undefined,
           args: [
             "--no-sandbox",
@@ -364,8 +353,7 @@ try {
       ignoreHTTPSErrors: true,
       isMobile: true,
       hasTouch: true,
-      // Functional flows need final states. Dedicated contexts above/below
-      // exercise full motion, interruption and device/user preference changes.
+
       reducedMotion: "reduce",
     }),
     page = await context.newPage(),
@@ -565,8 +553,7 @@ try {
                 requestAnimationFrame(() => requestAnimationFrame(r)),
               ),
           );
-          // Assertions cover every size. Keep representative artifacts rather
-          // than repeatedly encoding screenshots with the same layout.
+
           if ([320, 768, 1440, 3840].includes(width))
             await page.screenshot({
               path: `${directory}/settings-${width}-${theme}.png`,
@@ -879,7 +866,7 @@ try {
         await preview.waitForFunction(
           () => document.documentElement.dataset.motion === "full",
         );
-        await summary.press("Space"); // Close the section opened above.
+        await summary.press("Space");
         await settleMotion(preview);
         const phone = await summary.evaluate((node) => {
           const details = node.parentElement;
@@ -915,8 +902,7 @@ try {
             positions.push(following.getBoundingClientRect().top);
             const summary = following.querySelector("summary");
             const rect = summary.getBoundingClientRect();
-            // Check the full Carmen row, including its icon and lower edge,
-            // while the preceding panel is sliding into place.
+
             const points = [
               [rect.left + rect.width / 2, rect.top + 2],
               [rect.left + rect.width / 2, rect.bottom - 2],
@@ -1455,15 +1441,14 @@ try {
         await page.evaluate(() =>
           document.querySelector(".app-scroll").scrollTo(0, 0),
         );
-        // Begin on a course card, below any controls above the grid.
+
         pullY = Math.ceil(
           (await page.locator(".courses .course").first().boundingBox()).y + 20,
         );
         await send("touchStart");
         await send("touchMove", 30, 25);
         await send("touchEnd");
-        // Dispatch the horizontal case to the app directly: Chromium otherwise
-        // turns this into its browser-history navigation gesture.
+
         await page.evaluate(() => {
           const target = document.querySelector("main");
           for (const [type, x, y] of [
@@ -1486,7 +1471,7 @@ try {
         await send("touchCancel");
         await page.waitForTimeout(100);
         assert.equal(scans, 0);
-        // A second finger cancels the pull without leaving the content offset.
+
         await page.evaluate(() => {
           const target = document.querySelector(".app-scroll");
           for (const [type, y, count] of [
@@ -1526,7 +1511,7 @@ try {
         await send("touchEnd");
         assert.equal(scans, 0);
         await page.setViewportSize({ width: 390, height: 844 });
-        // Let the preceding native scroll/viewport change finish before the next gesture.
+
         await page.waitForTimeout(300);
         await page.evaluate(() =>
           document.querySelector(".app-scroll").scrollTo(0, 0),
@@ -1558,7 +1543,7 @@ try {
           () => !document.querySelector(".desktop-refresh")?.disabled,
         );
         await page.locator('.pull-refresh[data-phase="idle"]').waitFor();
-        // WebKit can publish the idle state one frame before the CSS transition finishes.
+
         await page.waitForFunction(
           () =>
             getComputedStyle(document.querySelector(".refresh-content"))
@@ -2446,8 +2431,7 @@ try {
         await navigator.serviceWorker.register("/sw.js");
         await navigator.serviceWorker.ready;
       });
-      // Saved cards now appear before background refresh finishes. This case
-      // tests an offline launch, not cutting a live scan's connection in WebKit.
+
       await page.waitForFunction(
         () => !document.querySelector(".desktop-refresh")?.disabled,
       );
@@ -2519,8 +2503,6 @@ try {
       });
       const freshPage = await firstVisit.newPage();
       try {
-        // This page mounts before its first worker claims it; it is never reloaded
-        // until Update now is clicked. A captured startup-controller flag fails here.
         await freshPage.goto(base);
         await freshPage
           .locator(".courses")
@@ -2571,7 +2553,7 @@ try {
           .locator(".courses")
           .getByRole("button", { name: /AP Biology/ })
           .waitFor();
-        // This page shares the original tab's worker and really changes its controller.
+
         await otherTab
           .getByRole("button", { name: "Settings", exact: true })
           .click();
@@ -2598,7 +2580,7 @@ try {
           await page.locator('meta[name="synthetic-update"]').count(),
           0,
         );
-        // Another tab activated the new worker. This tab must retain its form.
+
         assert.equal(
           await page
             .getByLabel("Schoology API key", { exact: true })
@@ -2671,14 +2653,11 @@ try {
         await otherTab.close();
         await firstVisit.close();
       }
-      // Keep the tested deployment stable for later cases. Restore only after shutdown.
     },
   );
   await check(
     "failure retains records and Settings/Retry remain usable",
     async () => {
-      // A server-side fixture works with service workers in both engines.
-      // Browser request interception does not cover WebKit service-worker fetches.
       await context.request.post(base + "/api/fixture/failure", {
         data: { enabled: true },
       });
@@ -2792,7 +2771,6 @@ try {
   await check(
     "emulated Home Screen refresh settles after success, cancellation and failure",
     async () => {
-      // Standalone flags are fixtures, not a physical iOS/Android install claim.
       const installed = await browser.newContext({
         viewport: { width: 390, height: 700 },
         isMobile: true,
@@ -2876,7 +2854,7 @@ try {
           await send("touchMove", 170);
         };
         await pull();
-        await send("touchMove", 10); // Reversing below the threshold disarms it.
+        await send("touchMove", 10);
         await send("touchEnd");
         await appPage.locator('.pull-refresh[data-phase="idle"]').waitFor();
         assert.equal(scans, 0);
@@ -2906,7 +2884,7 @@ try {
         await appPage.locator('.pull-refresh[data-phase="idle"]').waitFor();
         assert.equal(scans, 2);
         assert.equal(await appPage.locator(".course").count(), 5);
-        // The state timer can precede WebKit's final CSS animation frame.
+
         await appPage.waitForFunction(
           () =>
             getComputedStyle(document.querySelector(".refresh-content"))
@@ -2925,7 +2903,7 @@ try {
     "IC sign-in finishes automatically and selected courses survive expiry and reconnect",
     async () => {
       await page.getByRole("button", { name: "Settings", exact: true }).click();
-      // Model the external window without navigating a real popup to a synthetic sign-in page.
+
       await page.evaluate(() => {
         window.open = () => {
           document.body.dataset.campusPopup = "open";
@@ -3113,8 +3091,7 @@ try {
       await ic.click();
       assert.match(await page.locator(".summary").innerText(), /S1 overall/);
       assert.match(await page.locator(".summary .grade").innerText(), /90/);
-      // A first IC connection has no prior local observations. Provider-dated
-      // assignments still reconstruct the semester through both weight levels.
+
       const icChart = page.getByRole("slider", {
         name: "Explore grade history",
       });
@@ -3630,7 +3607,7 @@ try {
       await page
         .getByRole("button", { name: "Connect CarmenCanvas", exact: true })
         .waitFor();
-      // Return to the locked state before the desktop Schoology flow.
+
       assert.equal(
         (
           await context.request.post(base + "/api/disconnect", {
@@ -4098,7 +4075,7 @@ try {
             .isEnabled(),
           true,
         );
-        assert.equal(scans, 3); // The cooldown's extra safety buffer still applies.
+        assert.equal(scans, 3);
         const retryGate = await holdFixture(isolated.request, "scan");
         try {
           await quiet.clock.fastForward(5000);
@@ -4133,7 +4110,7 @@ try {
           .filter({ hasText: "Automatic retries have stopped" })
           .waitFor();
         await quiet.clock.fastForward("30:00");
-        assert.equal(scans, 5); // Fresh-on-open remains; reload does not replenish the retry.
+        assert.equal(scans, 5);
         assert.equal(await quiet.locator(".courses .course").count(), 5);
         await isolated.request.post(base + "/api/fixture/rate-limit", {
           data: { enabled: false },
@@ -4146,7 +4123,7 @@ try {
         await ready();
         assert.equal(scans, 6);
         assert.equal(await quiet.locator("[data-refresh-retry]").count(), 0);
-        await quiet.clock.fastForward(10); // The next open occurs after this saved snapshot.
+        await quiet.clock.fastForward(10);
         const reopened = quiet.waitForResponse(
           (r) => r.url().endsWith("/api/scan/commit") && r.ok(),
         );
@@ -4154,7 +4131,7 @@ try {
         await reopened;
         await ready();
         assert.equal(scans, 7);
-        // A later independent episode can recover automatically and remove its notice.
+
         await isolated.request.post(base + "/api/fixture/rate-limit", {
           data: { enabled: true },
         });
@@ -4176,7 +4153,7 @@ try {
           }),
         );
         await quiet.clock.fastForward(7000);
-        assert.equal(scans, 8); // A due timer must not read a provider while hidden.
+        assert.equal(scans, 8);
         await quiet.evaluate(() => {
           Object.defineProperty(document, "visibilityState", {
             configurable: true,
@@ -4200,7 +4177,7 @@ try {
         await ready();
         assert.equal(scans, 9);
         assert.equal(await quiet.locator("[data-refresh-retry]").count(), 0);
-        // Failure before status returns must also spend the one attempt.
+
         await isolated.request.post(base + "/api/fixture/rate-limit", {
           data: { enabled: true },
         });

@@ -3,13 +3,11 @@ import { PortalService } from "../worker/portal";
 import type { PortalBrowser } from "../worker/portal-browser";
 import { ApiError, type Fetcher } from "../worker/provider";
 import {
-  campusSummary,
-  campusDetail,
   campusState,
   campusPortal,
   campusBackfillFixture,
 } from "./campus-fixture";
-// Separate test entry point. Production imports neither this file nor its fixture provider.
+
 import worker, { CredentialVault, type Env } from "../worker/index";
 import { syntheticPayload, SYNTHETIC_ACCOUNT } from "./schoology-fixture";
 import { version } from "../package.json";
@@ -100,8 +98,6 @@ export class FixtureVault extends CredentialVault {
       const { enabled } = (await request.json()) as { enabled: boolean };
       await this.fixtureState.storage.put("synthetic-scan-limit", !!enabled);
       if (!enabled) {
-        // UI time is virtual; the Worker clock is real. Ending this fixture
-        // also ends its artificial cooldown. Worker tests verify real expiry.
         const vault = await this.fixtureState.storage.get<{ cooldown: number }>(
           "vault",
         );
@@ -217,8 +213,7 @@ export class FixtureVault extends CredentialVault {
             : "synthetic-campus-signed-in",
           value.signedIn,
         );
-        // Drive the same alarm path deterministically after the synthetic
-        // human sign-in, rather than waiting for its wall-clock wakeup.
+
         if (value.signedIn === true) await this.alarm();
       }
       return Response.json({ ok: true });
@@ -378,7 +373,7 @@ export class FixtureVault extends CredentialVault {
               is_override?: boolean;
             }[];
           };
-          // The unweighted section has assignment scores but no numeric Q2 total.
+
           if (row.section_id === "102") {
             row.final_grade.find((grade) => grade.period_id === "p2")!.grade =
               null;

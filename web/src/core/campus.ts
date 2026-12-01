@@ -23,8 +23,7 @@ const list = (v: unknown): Row[] => {
   if (!Array.isArray(v)) return bad();
   return collection(v);
 };
-// Calculation flags may be exposed by the task rather than repeated on every
-// category. Conflicting or unrecognized declarations do not establish a rule.
+
 function ruleFlag(values: unknown[]) {
   const declared = values.filter((v) => v !== undefined && v !== null);
   if (!declared.length) return;
@@ -75,7 +74,7 @@ export function campusChoices(summary: unknown): CampusChoice[] {
   if (choices.size > 100) return bad();
   return [...choices.values()];
 }
-// A portal roster must establish the student, never a teacher nested in a course.
+
 export function campusStudent(roster: unknown): string {
   const rows = Array.isArray(roster) ? list(roster) : [object(roster)];
   const identities = rows.map((r) =>
@@ -91,8 +90,7 @@ export function campusStudent(roster: unknown): string {
     throw new ProviderError("campusIdentityUnsupported");
   return id(identities[0]);
 }
-// IC can attach a semester Final to its last quarter. The detail's explicit
-// child links establish its span; the containing Q2/Q4 alone does not.
+
 function compositeSemester(
   parent: ReturnType<typeof campusRows>[number],
   entries: Row[],
@@ -408,8 +406,7 @@ export function parseCampus(
       },
     });
   }
-  // calculationWeight belongs to an edge in a composite, not to a quarter in
-  // isolation. Use it only when all links resolve to this unique semester.
+
   for (const [parentID, composite] of composites) {
     const parent = output.find((c) => c.id === parentID)!;
     const children = composite.components.map((component) => ({

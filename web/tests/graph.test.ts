@@ -39,7 +39,7 @@ describe("native GradeCurve geometry and event selection", () => {
     expect(curve.trace(0.75)).toBeCloseTo(44.2379032258);
     expect(curve.event(0.25)?.percent).toBe(100);
     expect(curve.event(0.25)?.date).toBe(1001);
-    // Intermediate samples stay within their own segment's extrema.
+
     for (let i = 0; i <= 100; i++) {
       const y = curve.trace(i / 100)!;
       expect(y).toBeGreaterThanOrEqual(24.5806451612);

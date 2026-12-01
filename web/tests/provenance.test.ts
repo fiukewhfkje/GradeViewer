@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-// @ts-expect-error Node release scripts are intentionally plain JavaScript.
+// @ts-expect-error
 import { verifyProvenance } from "../scripts/verify-provenance.mjs";
 const manifest = (change = {}) =>
   Buffer.from(

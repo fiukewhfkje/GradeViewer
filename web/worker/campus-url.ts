@@ -1,7 +1,6 @@
 import { ApiError } from "./provider";
 export const campusLogin = "https://www.infinitecampus.com/login";
 
-// Keep only a reusable Student destination; never retain SAML assertions or relay queries.
 export function campusURL(input: unknown, observed = false): URL {
   if (typeof input !== "string" || input.length > 8000)
     throw new ApiError(400, "invalidCampusURL");
@@ -61,7 +60,6 @@ export function observedCampusPortal(input: string): string | undefined {
   }
 }
 
-// A home URL permits verification. It is not evidence of authentication by itself.
 export function campusHome(input: string) {
   const portal = observedCampusPortal(input);
   return portal && new URL(portal).pathname.startsWith("/campus/nav-wrapper")

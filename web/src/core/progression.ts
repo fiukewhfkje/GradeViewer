@@ -69,9 +69,7 @@ export function calculatedPoints(
         percent: Math.abs(n - baseline) <= 1e-9 ? reported : n,
         calculated: true,
       });
-    } catch {
-      /* An unsupported prefix is not a provider observation. */
-    }
+    } catch {}
   }
   return result.concat(current);
 }
@@ -131,9 +129,6 @@ function sortedPoints(points: GraphPoint[]) {
     .filter((p) => !p.calculated || !observedDates.has(p.date));
 }
 
-/** Semester observations stay authoritative. Reconstructed events combine the
- * explicitly weighted components available at each real event date, only when
- * their complete baseline reproduces the reported semester total. */
 export function progression(c: Course, all: Course[]): GraphPoint[] {
   const basis = overall(c, all);
   if (descriptor(basis).kind !== "semester") {
@@ -207,8 +202,6 @@ export function progression(c: Course, all: Course[]): GraphPoint[] {
     let sum = 0,
       weight = 0;
     for (const p of children) {
-      // A completed component uses its complete baseline at a later event;
-      // a future component contributes nothing before its first dated event.
       const percent =
         (boundary(p, true) ?? Infinity) < point.date
           ? p.grade.percent
@@ -232,9 +225,7 @@ export function recentProgression(c: Course, all: Course[], now = Date.now()) {
   const start = now - 60 * 86400000;
   return progression(c, all).filter((p) => p.date >= start && p.date <= now);
 }
-/** Progression geometry: evenly spaced real events, monotone interpolation.
- * A tracing marker follows the curve; the tooltip always selects an actual event.
- */
+
 export function gradeCurve(input: GraphPoint[]) {
   const observed = new Set(
     input

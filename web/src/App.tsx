@@ -20,7 +20,6 @@ import {
 import {
   ChevronRight,
   ChevronLeft,
-  ChevronDown,
   User,
   Settings,
   MoreVertical,
@@ -436,8 +435,7 @@ export default function App() {
           repository.pending(),
           repository.access(),
         ]);
-        // Check local Lock and cross-tab coalescing before starting provider work.
-        // The one-shot cooldown retry must claim its allowance after status first.
+
         const mayCoalesce =
           !manual &&
           latest.courses.length > 0 &&
@@ -505,8 +503,6 @@ export default function App() {
           setRefreshRetry(retry && { ...retry, phase: "attempted" });
           setRetryRunning(true);
         } else if (manual && s.account) {
-          // A deliberate manual attempt may start a new episode; foreground
-          // events and reloads never replenish an already-spent allowance.
           await repository.finishRetry(s.account, true);
           setRefreshRetry(undefined);
         }
@@ -522,7 +518,7 @@ export default function App() {
         }
         if (latest.account === s.account) {
           apply(latest);
-          // Keep the last complete snapshot usable while Schoology refreshes.
+
           setFresh(latest.courses.length > 0);
           setCachedUnlocked(true);
           await repository.rememberAccess(s.account, s.sessionExpires);
@@ -593,8 +589,7 @@ export default function App() {
               schoology: true,
             }));
           }
-          // The combined request may have fetched IC successfully even when
-          // Schoology rejected its keys. Give it an account-matched workspace.
+
           if (next.account !== s.account)
             next = {
               ...emptyState(),
@@ -809,13 +804,12 @@ export default function App() {
         })
         .catch(() => {});
       navigator.serviceWorker.addEventListener("controllerchange", () => {
-        // Another tab can accept an update without interrupting this tab's forms.
         if (hadController && navigator.serviceWorker.controller)
           offer(navigator.serviceWorker.controller);
         hadController = true;
       });
     }
-    // This application root lives for the whole page; the setup guard also tolerates StrictMode.
+
     window.addEventListener(
       "pagehide",
       () => {
@@ -885,8 +879,7 @@ export default function App() {
         const current = stateRef.current;
         if (current.account !== before.account)
           throw new Error("storageFailed");
-        // A form can stay open during refresh. Apply only its local changes to
-        // the new snapshot instead of saving the older provider data over it.
+
         const scenarios = { ...current.scenarios };
         for (const [id, value] of Object.entries(next.scenarios))
           if (value !== before.scenarios[id]) scenarios[id] = value;
@@ -1537,8 +1530,7 @@ export default function App() {
       previous.period === period
     )
       return;
-    // Animate the existing screen so navigation never remounts open forms or
-    // replays on a background refresh, local edit, or chart pointer movement.
+
     const returning =
       previous &&
       ((previous.selected && !selected) ||
@@ -1551,8 +1543,7 @@ export default function App() {
     const from = horizontal
       ? `translateX(${returning ? -8 : 10}px)`
       : "translateY(6px)";
-    // On phones, slide one surface. Fading the whole screen while also
-    // animating individual cards makes the same content animate twice.
+
     const animation = content.current.animate(
       compact
         ? [{ transform: from }, { transform: "translate(0)" }]

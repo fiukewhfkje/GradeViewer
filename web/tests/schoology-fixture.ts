@@ -142,7 +142,7 @@ export function syntheticCourses(now = Date.now()) {
       const sectionID = String(100 + i),
         p = syntheticPayload(sectionID, now);
       const courses = parseSection({ ...p, owner: sectionID, fetched: now });
-      // Exercise a provider-reported semester override.
+
       const example =
         sectionID === "101" && courses.find((c) => c.term.id === "p3");
       if (example) {

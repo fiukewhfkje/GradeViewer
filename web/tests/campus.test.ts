@@ -141,7 +141,7 @@ describe("selected IC normalization", () => {
     expect(finals.map((c) => descriptor(c).label)).toEqual(["S1", "S2"]);
     expect(finals[0].term.start).toBe(Date.parse("2026-08-15"));
     expect(finals[0].term.end).toBe(Date.parse("2026-12-18"));
-    expect(finals[0].grade.percent).toBe(90); // provider total, not an average of the quarters
+    expect(finals[0].grade.percent).toBe(90);
     expect(finals[0].assignments).toEqual([]);
     expect(courses.every((c) => c.term.weight === undefined)).toBe(true);
     const current = visibleCourses(reconcile(courses), now)[0];
@@ -366,7 +366,6 @@ function harness(withBinding = false) {
     },
   } as unknown as DurableObjectStorage;
   const upstream = async function (this: unknown, req: Request) {
-    // Workerd's global fetch rejects a receiver other than the global object.
     if (this !== undefined) throw new TypeError("Illegal invocation");
     const u = new URL(req.url);
     calls.push(u.pathname);
@@ -531,7 +530,7 @@ describe("encrypted IC session and selected snapshots", () => {
           headers: { "Set-Cookie": "JSESSIONID=; Path=/campus; Max-Age=0" },
         }),
     );
-    // The saved alarm must advance even with no tab calling status or refresh.
+
     for (const [due, next] of [
       [20, 25],
       [25, 35],

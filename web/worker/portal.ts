@@ -43,7 +43,7 @@ export interface PortalConnection {
   portal: string;
   account?: string;
   subject?: string;
-  // Retains the existing schedule marker from versions with a user switch.
+
   keepConnected?: boolean;
   nextMaintenance?: number;
   maintenanceFailures?: number;
@@ -61,7 +61,7 @@ export interface PortalConnection {
   needsReconnect?: boolean;
   cooldown?: number;
   lastVerified?: number;
-  // Carmen's retry deadline or the timestamp of the one IC recovery attempt.
+
   renewalAfter?: number;
   profileAccount?: string;
   completed?: { attempt: string; firstConnection: boolean };
@@ -88,7 +88,7 @@ export function browserJar(state: BrowserState, origin: string) {
     if (c.name.length + c.value.length > 10000)
       throw new ApiError(502, "malformedCampus");
     const domain = c.domain.replace(/^\./, "");
-    // Only Campus cookies enter Campus HTTP requests. IdP cookies stay in encrypted browser state.
+
     if (
       new URL(origin).hostname !== domain &&
       !new URL(origin).hostname.endsWith("." + domain)
@@ -301,7 +301,6 @@ export class PortalService {
       >
     >("portal-browser-budget");
     if (!budget) {
-      // Migrate the existing IC allowance even when Carmen is the first route used after an upgrade.
       const legacy =
         this.kind === "carmen"
           ? await this.storage.get<Envelope>("portal-campus")
@@ -400,7 +399,6 @@ export class PortalService {
         (this.kind === "campus" ||
           (!c.keepConnected && (c.maintenanceFailures ?? 0) < 3))
       ) {
-        // Resume saved IC sessions whose older code stopped after an outage.
         this.startMaintenance(c);
         await this.save(s);
       } else if (
@@ -410,7 +408,6 @@ export class PortalService {
         !c.needsReconnect &&
         !c.maintenancePaused
       ) {
-        // Reconcile the saved deadline if the shared alarm was lost.
         await this.arm(Math.max(Date.now(), deadline));
       }
       return this.connectionStatus(c);
@@ -432,9 +429,7 @@ export class PortalService {
         const browser = await this.browser(undefined, p.id);
         await browser.close();
       }
-    } catch {
-      /* Browser may already have expired. */
-    }
+    } catch {}
     if (s.browserDay === new Date(p.started).toISOString().slice(0, 10))
       s.browserMs = Math.max(
         0,
@@ -457,7 +452,6 @@ export class PortalService {
     )
       return;
     if (this.kind === "campus") {
-      // One attempt for this saved sign-in, including across tabs and upgrades.
       if (!c.account || !c.jar || c.renewalAfter !== undefined) return;
     } else if ((c.renewalAfter ?? 0) > Date.now()) return;
     return { entry: c.entry, state: c.state };
@@ -474,8 +468,7 @@ export class PortalService {
     );
     const began = Date.now();
     if (this.kind === "campus") c.renewalAfter = began;
-    // Reserve the worst-case short lease before acquiring. Refund only after
-    // confirmed closure; a crashed/failed recovery cannot spend the budget twice.
+
     if (
       s.recoveryHistory.reduce((n, x) => n + x.ms, 0) + 60_000 > 120_000 ||
       s.browserMs + 60_000 > 540_000
@@ -574,7 +567,6 @@ export class PortalService {
             }),
           ]);
         } catch {
-          /* Classify only known steps; never persist browser errors/text. */
         } finally {
           clearTimeout(stop);
         }
@@ -659,9 +651,6 @@ export class PortalService {
       let jar = CookieJar.deserializeSync(c.jar);
       try {
         if (this.kind === "campus" && c.profileAccount) {
-          // The authenticated Student Profile bound this jar at sign-in. Some
-          // district rosters omit identity, so validate the existing grades
-          // collection without assignment details or changing local snapshots.
           this.diagnostics(c).profileChecks++;
           this.diagnostics(c).backgroundChecks++;
           campusChoices(await this.read(c, this.summaryPath, jar));
@@ -732,8 +721,6 @@ export class PortalService {
     }
     await this.arm(p.expires);
     if (p.attempt && !p.error) {
-      // The temporary browser is monitored only during an explicit sign-in.
-      // Keep the expiration alarm even if a check is interrupted.
       try {
         const result = await this.handle("finish", {}, true);
         if ("state" in result && result.state === "waiting")
@@ -812,7 +799,6 @@ export class PortalService {
       signal: AbortSignal.timeout(15_000),
     });
     try {
-      // Invoke a supplied global fetch without binding it to this service.
       const upstream = this.upstream;
       r = await upstream(request);
     } catch (error) {
@@ -840,7 +826,6 @@ export class PortalService {
       r.headers.get("Content-Type")?.includes("text/html") &&
       r.body
     ) {
-      // Only classify explicit headings. Provider page text stays out of diagnostics.
       const reader = r.body.getReader();
       const decoder = new TextDecoder();
       let heading = "";
@@ -855,7 +840,6 @@ export class PortalService {
           remaining -= value.length;
         }
       } catch {
-        // The HTTP status is still available if the response body fails.
       } finally {
         await reader.cancel().catch(() => {});
       }
@@ -868,7 +852,6 @@ export class PortalService {
       throw new ApiError(502, r.ok ? "malformedCampus" : "portalUnavailable");
     }
     if (this.kind === "campus" && r.status >= 500) {
-      // An outage response cannot replace cookies from a verified sign-in.
       await r.body?.cancel();
       throw new ApiError(502, "portalUnavailable");
     }
@@ -1007,8 +990,6 @@ export class PortalService {
       this.kind === "campus" && !!c.profileAccount && !!c.account;
     if (profileBound) this.diagnostics(c).profileChecks++;
     try {
-      // A profile-bound jar was created only after verifying the Student Profile
-      // and a successful grades read. It cannot be replaced by an HTTP refresh.
       const account =
         this.kind === "campus" && c.profileAccount && c.account
           ? c.account
@@ -1029,7 +1010,7 @@ export class PortalService {
         if (this.kind === "campus") c.maintenanceFailures = 0;
         this.startMaintenance(c);
       }
-      // Keep request and memory amplification bounded. Discovery does not request assignment details.
+
       return { account, summary, choices, details, jar };
     } finally {
       this.retainJar(c, jar);
@@ -1082,7 +1063,7 @@ export class PortalService {
       }
       return { state: "waiting" };
     }
-    // An older cached app shell can still send the retired toggle request.
+
     if (action === "maintenance")
       throw new ApiError(409, "portalMaintenanceAutomatic");
     try {
@@ -1121,8 +1102,7 @@ export class PortalService {
               "portalRateLimited",
               Math.ceil((c.cooldown - Date.now()) / 1000),
             );
-          // One reachability check for an explicit reconnect, before leasing a
-          // browser. Discard this jar so a failed check cannot replace the session.
+
           try {
             await this.read(
               c,
@@ -1140,7 +1120,6 @@ export class PortalService {
               ].includes(error.code)
             )
               throw error;
-            // An authentication response still means the service is reachable.
           }
         }
         this.stage = "browser";
@@ -1347,8 +1326,6 @@ export class PortalService {
             try {
               account = await this.verify(candidate, jar);
             } catch (error) {
-              // The schedule can omit a student ID. Only a new connection may
-              // fall back to the identity on the authenticated Student Profile.
               const noRosterIdentity =
                 error instanceof Error &&
                 error.message === "campusIdentityUnsupported";
@@ -1385,7 +1362,7 @@ export class PortalService {
           this.startMaintenance(c);
           this.event(c, "connected", { trigger: "manual", stage: "profile" });
           if (p.attempt) c.completed = { attempt: p.attempt, firstConnection };
-          // Persist the verified cookies before stopping the remote Chrome session.
+
           await this.save(s);
           await this.close(s);
           return {
@@ -1454,14 +1431,12 @@ export class PortalService {
         if (this.kind === "carmen") c.selected = fresh.choices.map((x) => x.id);
         const live = fresh.choices.filter((x) => c!.selected.includes(x.id));
         if (live.length > 20) throw new ApiError(400, "portalTooManyCourses");
-        // At most 20 detail reads plus identity/discovery, below a Worker subrequest budget.
+
         try {
           let aggregate = JSON.stringify(fresh.summary).length;
           let cursor = 0;
           let failure: { error: unknown } | undefined;
           const fail = (error: unknown) => {
-            // A peer may report throttling after another failure. Keep the
-            // longest delay rather than triggering authentication recovery.
             const limited =
               error instanceof ApiError && error.code === "portalRateLimited";
             const previous = failure?.error;
@@ -1475,8 +1450,6 @@ export class PortalService {
               failure = { error };
           };
           const run = async () => {
-            // Refill a free slot without waiting for its two peers. Stop
-            // scheduling on failure and drain in-flight reads before saving cookies.
             while (!failure && cursor < live.length) {
               const x = live[cursor++];
               try {
@@ -1554,8 +1527,6 @@ export class PortalService {
           c &&
           ["portalSignInRequired", "portalAccountChanged"].includes(error.code)
         ) {
-          // A fresh alarm confirms rejection before trying SSO, keeping
-          // foreground reads within their existing request and latency budgets.
           const queued =
             this.kind === "campus" &&
             error.code === "portalSignInRequired" &&

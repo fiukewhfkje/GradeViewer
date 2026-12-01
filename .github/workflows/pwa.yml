@@ -111,8 +111,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # Both browser jobs already built/type-checked this exact tagged source.
-      # The published artifact contains source, and packaging uses only Node.
       - run: npm run release:package
         working-directory: web
       - uses: actions/attest-build-provenance@v3

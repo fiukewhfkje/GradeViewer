@@ -1,7 +1,5 @@
 import { releaseVersion, upstream } from "../src/release";
 
-// This runs in the installation's own Worker. It has no credentials and never
-// forwards the visitor's headers or Schoology session to GitHub.
 export function releaseReader(
   upstreamFetch: typeof fetch = fetch,
   now = () => Date.now(),

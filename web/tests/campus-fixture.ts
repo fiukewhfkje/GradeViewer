@@ -1,4 +1,3 @@
-// Synthetic only; no real student records or district capture.
 import type { Row } from "../src/core/parser";
 export const campusPortal =
   "https://fixture.infinitecampus.org/campus/portal/students/fixture.jsp";
@@ -135,8 +134,7 @@ export function campusBackfillFixture(now = Date.parse("2026-11-04")) {
       (entry) => entry.task.termID === 501 + i && entry.task.taskID === 1,
     )!;
     entry.task = { ...entry.task, groupWeighted: true, usePercent: false };
-    // Portal task-level options govern these categories; the category itself
-    // need not repeat isWeighted/usePercent.
+
     const practice: Row = entry.categories[0];
     delete practice.isWeighted;
     practice.weight = 0.4;

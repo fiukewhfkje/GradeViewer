@@ -1,11 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { generateKeyPairSync, sign } from "node:crypto";
-import { createRequire } from "node:module";
-// @ts-expect-error Node release scripts are intentionally plain JavaScript.
-import { sha256, verifyRelease, parseJsonc } from "../scripts/release-lib.mjs";
-describe("signed update verification", () => {
-  const keys = generateKeyPairSync("ed25519"),
-    publicKey = keys.publicKey.export({ type: "spki", format: "pem" });
+// @ts-expect-error
+import { sha256, verifyArchive, parseJsonc } from "../scripts/release-lib.mjs";
+describe("release archive verification", () => {
   function release(path?: string) {
     const files = [
         "package.json",
@@ -20,40 +16,26 @@ describe("signed update verification", () => {
         content: Buffer.from("{}").toString("base64"),
         sha256: sha256(Buffer.from("{}")),
       })),
-      archive = Buffer.from(JSON.stringify({ version: "0.1.0", files })),
+      archive = Buffer.from(JSON.stringify({ version: "0.2.9", files })),
       manifest = Buffer.from(
         JSON.stringify({
-          schema: 1,
-          version: "0.1.0",
+          schema: 2,
+          verification: "github-attestation",
+          version: "0.2.9",
           localSchema: 1,
           archive: "gradeviewer-source.json",
           archiveSha256: sha256(archive),
         }),
-      ),
-      signature = sign(null, manifest, keys.privateKey).toString("base64");
-    return { archive, manifest, signature };
+      );
+    return { archive, manifest };
   }
-  it("accepts a signed complete release", () => {
+  it("accepts a complete attested release archive", () => {
     const r = release();
-    expect(
-      verifyRelease(r.manifest, r.signature, r.archive, publicKey).manifest
-        .version,
-    ).toBe("0.1.0");
+    expect(verifyArchive(r.manifest, r.archive).manifest.version).toBe("0.2.9");
   });
-  it("rejects altered archives and untrusted signing keys", () => {
+  it("rejects altered archives", () => {
     const r = release();
-    expect(() =>
-      verifyRelease(
-        r.manifest,
-        r.signature,
-        Buffer.from("tampered"),
-        publicKey,
-      ),
-    ).toThrow();
-    const other = generateKeyPairSync("ed25519");
-    expect(() =>
-      verifyRelease(r.manifest, r.signature, r.archive, other.publicKey),
-    ).toThrow();
+    expect(() => verifyArchive(r.manifest, Buffer.from("tampered"))).toThrow();
   });
   it("rejects unsafe archive paths", () => {
     for (const path of [
@@ -66,9 +48,7 @@ describe("signed update verification", () => {
       "src/.git/config",
     ]) {
       const r = release(path);
-      expect(() =>
-        verifyRelease(r.manifest, r.signature, r.archive, publicKey),
-      ).toThrow();
+      expect(() => verifyArchive(r.manifest, r.archive)).toThrow();
     }
   });
 });

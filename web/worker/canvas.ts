@@ -40,7 +40,7 @@ export async function canvasRejection(response: Response) {
     await response.body?.cancel();
     return { responseType, reason: "challenge" } as const;
   }
-  // Inspect a bounded error only in memory. Persist fixed enums, never the body.
+
   const reader = response.body?.getReader(),
     decoder = new TextDecoder();
   let text = "",
@@ -53,7 +53,6 @@ export async function canvasRejection(response: Response) {
       size += value.length;
     }
   } catch {
-    /* An unreadable rejection remains unknown, never an invented permission error. */
   } finally {
     await reader?.cancel().catch(() => {});
   }

@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-// @ts-expect-error Plain Node release tooling.
+// @ts-expect-error
 import * as readmeSetup from "../scripts/configure-copy-readme.mjs";
 const { configureCopyReadme, copyReadme } = readmeSetup;
 

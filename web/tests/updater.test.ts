@@ -11,18 +11,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-// @ts-expect-error Plain Node release tooling.
+// @ts-expect-error
 import * as updater from "../scripts/update.mjs";
 const { applyRelease, update, mergeConfiguration } = updater;
-// @ts-expect-error Plain Node release tooling.
+// @ts-expect-error
 import { sha256 } from "../scripts/release-lib.mjs";
-// @ts-expect-error Plain Node release tooling.
+// @ts-expect-error
 import { workflow } from "../scripts/updater-workflow.mjs";
-// @ts-expect-error Plain Node release tooling.
+// @ts-expect-error
 import { installationInfo } from "../scripts/installation.mjs";
-// @ts-expect-error Plain Node release tooling.
+// @ts-expect-error
 import { cloudflareBuildStatus } from "../scripts/deployment-status.mjs";
-// @ts-expect-error Plain Node release tooling.
+// @ts-expect-error
 import { releaseArguments } from "../scripts/publish-release.mjs";
 const directories: string[] = [];
 afterEach(async () => {
@@ -194,7 +194,7 @@ it("keeps the installed verifier through rollback and legacy releases", async ()
   ] as const) {
     const cwd = await checkout(),
       r = release({}, "0.1.2", protocol);
-    // Explicit undefined is represented by deleting the protocol field.
+
     const manifest = JSON.parse(r.manifest.toString());
     if (protocol === undefined) delete manifest.updaterProtocol;
     await applyRelease(Buffer.from(JSON.stringify(manifest)), r.archive, {

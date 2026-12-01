@@ -70,8 +70,6 @@ function semesterKey(c: SourceCourse) {
     : JSON.stringify([ordinal, c.term.id]);
 }
 
-// IC and Schoology can expose different first/last instructional days for the same semester.
-// Group their semester windows, never their course identities or assignment records.
 function campusSemesterMatches(a: SourceCourse, b: SourceCourse) {
   const providers = new Set([
     a.fields.provider ?? "schoology",

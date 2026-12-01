@@ -46,7 +46,7 @@ export async function installationInfo(cwd = process.cwd(), env = process.env) {
     branch: env.WORKERS_CI_BRANCH || git("branch", "--show-current") || "main",
     automation: installed ? "installed" : "missing",
     channel: receipt?.channel === "preview" ? "preview" : "stable",
-    // Source presence does not establish that GitHub Actions is enabled.
+
     checkedAt:
       typeof receipt?.checkedAt === "string" ? receipt.checkedAt : undefined,
   };

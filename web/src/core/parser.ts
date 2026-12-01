@@ -206,8 +206,6 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
     noCustomWeights = categories.every(
       (category) => category.weight === undefined || category.weight === 0,
     ),
-    // Student responses can use zero placeholders for every unweighted category.
-    // Keep the groups for display while calculating their assignment points together.
     pointsOnly =
       (weighting == null ||
         weighting === false ||

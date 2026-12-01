@@ -53,8 +53,7 @@ export async function configureCopyReadme({
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   const root = await realpath(git(cwd, "rev-parse", "--show-toplevel"));
-  // Only the full GitHub template copy has a separate, owner-editable README.
-  // cat-file retains real parent headers even in checkout's shallow clone.
+
   if (
     (await realpath(cwd)) !== join(root, "web") ||
     git(root, "rev-parse", "HEAD") !== env.GITHUB_SHA ||
@@ -73,8 +72,7 @@ export async function configureCopyReadme({
   const original = await readFile(path);
   try {
     await writeFile(path, copyReadme);
-    // push-update runs from web/. Stage this one parent file explicitly so its
-    // existing commit also includes it, without staging unrelated root files.
+
     git(root, "add", "--", "README.md");
   } catch (error) {
     await writeFile(path, original);

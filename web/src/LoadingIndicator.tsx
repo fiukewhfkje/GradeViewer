@@ -3,7 +3,6 @@ import { ReloadIcon } from "./ReloadIcon";
 
 type IconProps = SVGProps<SVGSVGElement> & { size?: number };
 
-/** Indeterminate while working; pull progress describes only the user's gesture. */
 export function LoadingIndicator({
   size = 20,
   active = true,

@@ -31,8 +31,7 @@ const db = () =>
   }));
 function restoreCourseList(s: SavedState): SavedState {
   if (s.schema !== 1) throw new Error("unsupportedLocalSchema");
-  // Retire the short-lived blank-enrollment/hide feature in cached snapshots
-  // too. Keep real grades, history, scenarios and GPA preferences intact.
+
   return {
     ...s,
     courses: s.courses
@@ -75,8 +74,7 @@ async function writeSnapshot(
 ) {
   const current = (await store.get("active")) as SavedState | undefined;
   const visibility = current?.schoologyVisibility;
-  // The authenticated preference is independently merged. An older grade
-  // refresh, prepared save or local form cannot replace it.
+
   if (!clearVisibility && current?.account === next.account && visibility) {
     next = {
       ...next,
@@ -87,8 +85,7 @@ async function writeSnapshot(
   await store.put(next, "active");
   return next;
 }
-// Merge only the preference into the newest local snapshot, never a stale
-// course/history/scenario copy captured before the network request.
+
 export async function mergeVisibility(
   account: string,
   remote: SchoologyVisibility,
@@ -186,8 +183,6 @@ export async function finishRetry(account: string, succeeded: boolean) {
   await tx.done;
 }
 
-// This receipt unlocks only this browser's existing local cache. Provider/API
-// access still requires the live HttpOnly session. Explicit Lock always wins.
 export interface BrowserAccess {
   locked: boolean;
   account?: string;

@@ -22,8 +22,7 @@ if (
 )
   throw new Error("Invalid update options.");
 const gh = (...args) => execFileSync("gh", args, { stdio: "inherit" });
-// Maintainer shortcut: use the already authenticated CLI, never ask app users
-// for a token or put a maintainer credential into their Worker or repository.
+
 gh("workflow", "enable", "gradeviewer-update.yml", "--repo", repo);
 const args = ["workflow", "run", "gradeviewer-update.yml", "--repo", repo];
 if (version) args.push("-f", "version=" + version);

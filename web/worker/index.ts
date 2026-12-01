@@ -424,9 +424,7 @@ export class CredentialVault {
           scan.fingerprints[id] = await hash(JSON.stringify(row));
         }
       }
-    // A recent, server-verified enrollment alias can use this scan's fresh
-    // bulk grade row. Never trust a browser-supplied owner, extend the link's
-    // expiry on reuse, or carry it across accounts/replacement/manual reads.
+
     if (resource === "grades" && !section && !scan.freshMetadata) {
       for (const enrollment of scan.sections) {
         if (scan.owners[enrollment]) continue;
@@ -479,8 +477,7 @@ export class CredentialVault {
     const credentials =
       verifiedCredentials ??
       (await unseal<Credentials>(scan.credentials, this.env.APP_PASSWORD));
-    // Identity was verified by scan/start. Fetch independent discovery reads
-    // together, then process enrollment before resolving the fresh grade owners.
+
     const [sectionResult, gradeResult] = await Promise.allSettled([
       readProvider(
         `users/${scan.account}/sections?limit=200`,
@@ -504,7 +501,7 @@ export class CredentialVault {
           Date.now() + (r.reason.retryAfter ?? 60) * 1000,
         );
     if (sectionResult.status === "rejected") throw sectionResult.reason;
-    // Completed reads may be processed even if the other root hit a cooldown.
+
     const sections = await this.read(
       scan,
       vault,
@@ -581,24 +578,20 @@ export class CredentialVault {
         ),
       ).size === jobs.length,
     );
-    // Decrypt once for this invocation. Identity, enrollment, scope and each
-    // signed GET are still verified normally; no plaintext survives the call.
+
     const credentials =
       now < vault.cooldown
         ? undefined
         : (verifiedCredentials ??
           (await unseal<Credentials>(scan.credentials, this.env.APP_PASSWORD)));
     const results: unknown[] = new Array(jobs.length);
-    // Optional scale reads must wait for all required data, including
-    // pagination and authoritative alias resolution. Keep their original
-    // result indices so the client can consume a single bounded batch.
+
     const required = jobs.flatMap((j, i) =>
         j.resource === "scales" ? [] : [i],
       ),
       optional = jobs.flatMap((j, i) => (j.resource === "scales" ? [i] : []));
     let scheduled = required;
-    // Keep a Free-plan invocation below 50 subrequests, including redirects.
-    // Retain the existing conservative five-read concurrency cap.
+
     let cursor = 0,
       subrequests = 0,
       responseBytes = 0;
@@ -666,8 +659,7 @@ export class CredentialVault {
     requestBudget = 44,
   ) {
     const { reuse, prefetch } = scanOptions(b);
-    // The initial identity, roots and any prefetched metadata share one
-    // invocation budget, including every redirect.
+
     let subrequests = 0;
     const upstream: Fetcher = (request) => {
       if (subrequests >= requestBudget)
@@ -737,8 +729,7 @@ export class CredentialVault {
       b.includeRoots === true
         ? await this.roots(scan, vault, Date.now(), credentials, upstream)
         : undefined;
-    // Fresh roots establish owners/fingerprints before the same fixed-expiry
-    // receipt checks used by scan/reuse. Browser metadata is never trusted.
+
     if (roots)
       for (const section of reuse)
         if (reusableMetadata(scan, vault, section, Date.now()))
@@ -756,8 +747,7 @@ export class CredentialVault {
         jobs.set(resource + ":" + section, { resource, section });
       for (const section of scan.sections)
         if (!scan.owners[section]) add("grades", section);
-      // Unique fresh bulk owners are exactly the client's selected scopes.
-      // Ambiguous aliases wait for the existing client selection/read path.
+
       for (const section of scan.sections)
         if (
           scan.owners[section] &&
@@ -812,8 +802,7 @@ export class CredentialVault {
       : undefined;
     if (carmen?.connected && !vault.workspace)
       vault.workspace = vault.account ?? "workspace:" + random();
-    // A preference record that cannot be opened should never block grades or
-    // erase the last confirmed choices on the browser.
+
     const visibility =
       authenticated && vault.account && vault.credentials
         ? await this.visibility(vault).catch(() => undefined)
@@ -901,7 +890,7 @@ export class CredentialVault {
         (b.previousAccount === undefined ||
           typeof b.previousAccount === "string"),
     );
-    scanOptions(b); // Validate the whole request before either provider can run.
+    scanOptions(b);
     const status = await this.status(vault, authenticated, session);
     if (
       !authenticated ||
@@ -944,8 +933,7 @@ export class CredentialVault {
       }
       return response;
     });
-    // Reserve one roster, one summary and at most one detail per IC selection
-    // so Schoology's redirect/prefetch work cannot starve the IC refresh.
+
     const campusBudget = campus
       ? 2 + Math.min(20, status.portals.campus!.selected.length)
       : 0;
@@ -1018,7 +1006,7 @@ export class CredentialVault {
           : undefined,
       ),
     ]);
-    // Return the saved post-check health without a second app round trip.
+
     status.cooldown = vault.cooldown;
     return {
       status,
@@ -1030,8 +1018,6 @@ export class CredentialVault {
   private async handle(request: Request) {
     let vault: Vault | undefined;
     try {
-      // Separate read-only operator capability: this route reads sanitized
-      // diagnostics only and cannot access sessions, cookies, grades or providers.
       if (
         ["/api/carmen/diagnostics", "/api/campus/diagnostics"].includes(
           new URL(request.url).pathname,

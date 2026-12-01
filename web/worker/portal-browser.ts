@@ -90,16 +90,14 @@ export async function portalBrowser(
         throw error;
       }
     }
-    // Cloudflare's default nonpersistent CDP connections isolate contexts. The
-    // sign-in window and finish request must attach to the same default context.
+
     const sdk = await import("@cloudflare/playwright");
     const endpoint = new URL(
       sdk.endpointURLString(binding, { sessionId: sessionID }),
     );
     endpoint.searchParams.set("persistent", "true");
     browser = await bounded(sdk.connect(endpoint));
-    // Each connection owns a separate Chrome process. Use its default context so a
-    // later CDP connection captures the exact context the human signed into.
+
     const context: BrowserContext =
       browser.contexts()[0] ??
       (await browser.newContext({ viewport: { width: 390, height: 844 } }));
@@ -134,14 +132,12 @@ export async function portalBrowser(
         if (!frame.parentFrame()) observe(frame.url());
       });
     };
-    // Requests also see a Student link that redirects before it commits a document.
+
     context.on("request", (request) => {
       if (!request.isNavigationRequest()) return;
       try {
         if (!request.frame().parentFrame()) observe(request.url());
-      } catch {
-        /* Popup navigation can precede creation of its frame. */
-      }
+      } catch {}
     });
     for (const open of context.pages()) watch(open);
     context.on("page", watch);
@@ -163,7 +159,6 @@ export async function portalBrowser(
               continue;
             const result = await bounded(
               frame.evaluate(() => {
-                // Read just the labeled number. The profile, name, and other content never leave the page.
                 const text = document.body?.innerText ?? "";
                 if (!/^\s*Student Profile\s*$/im.test(text)) return;
                 const numbers = [

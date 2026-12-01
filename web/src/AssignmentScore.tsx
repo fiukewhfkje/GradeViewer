@@ -5,8 +5,6 @@ import {
   scenarioScore,
 } from "./core/model";
 
-// Follow native AssignmentRow: numeric scores take precedence over a letter,
-// while excused work retains its status even when a local score is entered.
 export function AssignmentScore({
   score,
   override,

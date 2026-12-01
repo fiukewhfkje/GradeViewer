@@ -151,7 +151,7 @@ export async function authorization(
         a[0].localeCompare(b[0], "en", { sensitivity: "variant" }) ||
         a[1].localeCompare(b[1], "en", { sensitivity: "variant" }),
     );
-  // OAuth sorts encoded bytes, independently of the machine's locale.
+
   pairs.sort((a, b) =>
     a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0,
   );

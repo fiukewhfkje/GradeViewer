@@ -1,4 +1,4 @@
-import { createHash, verify } from "node:crypto";
+import { createHash } from "node:crypto";
 import { releaseVersion } from "../src/release.ts";
 export const sha256 = (value) =>
   createHash("sha256").update(value).digest("hex");
@@ -55,26 +55,6 @@ export function parseJsonc(input) {
     cleaned += c;
   }
   return JSON.parse(cleaned);
-}
-export function verifyRelease(
-  manifestBytes,
-  signature,
-  archiveBytes,
-  publicKey,
-) {
-  if (
-    !verify(
-      null,
-      manifestBytes,
-      publicKey,
-      Buffer.from(signature.trim(), "base64"),
-    )
-  )
-    throw new Error("Release signature is invalid.");
-  const result = verifyArchive(manifestBytes, archiveBytes);
-  if (result.manifest.schema !== 1)
-    throw new Error("Unsupported legacy signature.");
-  return result;
 }
 export function verifyArchive(manifestBytes, archiveBytes) {
   const manifest = JSON.parse(manifestBytes);

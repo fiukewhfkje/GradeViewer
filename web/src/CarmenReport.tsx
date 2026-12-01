@@ -23,7 +23,6 @@ export function CarmenReport({
     });
     async function write() {
       if (navigator.clipboard?.write && typeof ClipboardItem === "function") {
-        // Start the clipboard write in the click gesture, including in Safari.
         const blob = text.then(
           (value) => new Blob([value], { type: "text/plain" }),
         );

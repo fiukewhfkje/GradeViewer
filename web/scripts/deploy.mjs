@@ -35,8 +35,7 @@ export async function deploy(
   const childEnv = { ...environment };
   delete childEnv.APP_PASSWORD;
   if (!password) return run(["deploy", ...args], childEnv);
-  // Upload the password with this code version. Separate secret edits can fail
-  // after a rollback or accidentally deploy a different version first.
+
   const directory = await mkdtemp(join(tmpdir(), "gradeviewer-deploy-"));
   try {
     const secretsFile = join(directory, "secrets.json");

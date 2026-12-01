@@ -104,7 +104,7 @@ describe("bounded portal detail scheduling", () => {
   });
   it("stops queued work on 429, drains peers and honors the saved cooldown without retrying", async () => {
     const h = await fixture();
-    // Attach rejection handling before resolving a gated response.
+
     const snapshot = h.service
       .handle("snapshot")
       .catch((error: unknown) => error);
@@ -113,7 +113,7 @@ describe("bounded portal detail scheduling", () => {
       new Response(null, { status: 429, headers: { "Retry-After": "120" } }),
     );
     await expect.poll(() => h.active()).toBe(2);
-    // Give the transport's rejection to the scheduler before its peers finish.
+
     await new Promise((resolve) => setTimeout(resolve, 0));
     h.pending.get("101")!(Response.json(campusDetail));
     h.pending.get("102")!(Response.json(campusDetail));

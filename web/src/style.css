@@ -171,7 +171,7 @@ header > div {
   flex-shrink: 0;
   border-radius: 50%;
 }
-/* The document stays still; the app scroll view owns vertical movement. */
+
 html,
 body,
 #root {
@@ -295,8 +295,6 @@ main > section + section {
 .summary,
 .assignment-group,
 .gpa-card {
-  /* Keep the edge outside the card's animated hover shadow so changing
-     themes cannot briefly carry a light shadow into the dark surface. */
   outline: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
   outline-offset: -1px;
 }
@@ -572,7 +570,7 @@ select {
   vector-effect: non-scaling-stroke;
   stroke-linecap: round;
 }
-/* Move the clip and counter-move the bright stroke so the curve stays put. */
+
 .chart-highlight {
   position: absolute;
   inset: 0;
@@ -933,7 +931,6 @@ dialog p {
   padding-bottom: calc(24px + env(safe-area-inset-bottom));
 }
 
-/* Settings uses independent columns sized by available content, including split views. */
 .profile {
   width: 100%;
   max-width: 1040px;
@@ -1830,23 +1827,6 @@ dialog p {
     display: block;
   }
 }
-.portal-address {
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.portal-address input {
-  width: 100%;
-  min-width: 0;
-  font-weight: 400;
-  font-size: 14px;
-}
-.portal-address small {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-  font-weight: 400;
-}
 .portal-connect {
   width: 100%;
   margin-top: 16px;
@@ -2085,8 +2065,6 @@ dialog p {
   background: #bf574b;
 }
 
-/* Brief motion follows navigation and direct interaction, never grade updates.
-   Keep chart selection and pull-to-refresh geometry under their own control. */
 .course {
   animation: course-enter 280ms var(--motion-ease) backwards;
   transition:
@@ -2219,7 +2197,7 @@ dialog[open]::backdrop {
 .gpa-card[data-disclosure-open="false"] > summary::before {
   transform: rotate(0);
 }
-/* Loading follows actual work; a hidden pull indicator never loops. */
+
 .loading-indicator {
   display: block;
   flex-shrink: 0;
@@ -2287,8 +2265,6 @@ dialog[open]::backdrop {
   }
 }
 
-/* The selection surface follows navigation, horizontally on phone and
-   vertically in the desktop sidebar, without moving the focus targets. */
 .primary-nav {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2407,8 +2383,6 @@ dialog[data-closing="true"]::backdrop {
   }
 }
 
-/* Keep one screen slide and the moving tab indicator on compact screens.
-   The cards don't need separate layers, staggered fades or tap color tweens. */
 @media (max-width: 760px) {
   .course,
   .settings-column > .settings-group {

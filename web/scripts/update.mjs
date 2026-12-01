@@ -63,7 +63,7 @@ export function mergeConfiguration(current, next) {
     "assets",
   ])
     if (next[key] !== undefined) merged[key] = next[key];
-  // The existing namespace and migration history own the encrypted connection.
+
   merged.migrations = [...(current.migrations ?? [])];
   for (const migration of next.migrations ?? []) {
     const existing = merged.migrations.find((m) => m.tag === migration.tag);
@@ -121,8 +121,6 @@ export async function applyRelease(
   ]);
   const changes = [];
   for (const file of archive.files) {
-    // GITHUB_TOKEN cannot update workflows. The installed launcher is stable;
-    // future signed runtime scripts use it without changing its permissions.
     if (
       file.path.startsWith(".github/") ||
       ((rollback || !manifest.updaterProtocol) && kernel.has(file.path))
@@ -158,8 +156,7 @@ export async function applyRelease(
       mode: entry?.mode,
     });
   }
-  // Stage outside the checkout, using unpredictable names. Pre-existing .gv-update
-  // symlinks must never redirect writes into secrets or unrelated files.
+
   const staging = await mkdtemp(join(cwd, ".gradeviewer-stage-"));
   const applied = [];
   try {
@@ -269,8 +266,7 @@ export async function update(
     if (file) launcher = Buffer.from(file.content, "base64");
     applied = true;
   }
-  // A monthly heartbeat avoids an idle default branch without rebuilding daily.
-  // It cannot override owner/org suspension of Actions or account billing limits.
+
   if (
     applied ||
     retry ||

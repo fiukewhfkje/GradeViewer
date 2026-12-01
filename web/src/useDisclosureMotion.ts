@@ -8,8 +8,6 @@ const phoneSlide = {
 } as const;
 
 function* followingSettingsRows(details: HTMLDetailsElement, layout: Element) {
-  // Only following siblings move. Animating a parent would also shift the
-  // summary the user tapped, or animate descendants a second time.
   for (let node: Element | null = details; node; node = node.parentElement) {
     for (
       let next = node.nextElementSibling;
@@ -21,7 +19,6 @@ function* followingSettingsRows(details: HTMLDetailsElement, layout: Element) {
   }
 }
 
-/** Keep native details/summary behavior and let compact Settings slide without animating height. */
 export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const container = root.current;
@@ -76,9 +73,7 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
         delete details.dataset.disclosureOpen;
         return true;
       }
-      // Keep layout fixed and move separate layers. Opposite translations reveal
-      // stationary content without repainting a clipping mask over every row.
-      // The background scales independently so it cannot clip the Carmen row.
+
       const expandedHeight = card.getBoundingClientRect().height;
       card.dataset.disclosureSlide = "";
       body.inert = !open;
@@ -168,8 +163,7 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
         active.delete(details);
         previous.animation.cancel();
       }
-      // Open immediately; retain contents during a closing slide. Native toggle
-      // events continue to synchronize controlled connection disclosures.
+
       details.open = true;
       const style = getComputedStyle(details);
       const collapsed =

@@ -11,7 +11,6 @@ const phoneTouchQuery = "(max-width: 760px) and (pointer: coarse)";
 const threshold = 56;
 type Phase = "idle" | "pulling" | "refreshing" | "settling";
 
-/** Keep frame-by-frame gesture state out of the grade screen's render tree. */
 export function PullRefresh({
   container,
   content,
@@ -99,7 +98,7 @@ export function PullRefresh({
         )
       )
         return;
-      // A nested scroll view keeps its own gesture, even when the app is at top.
+
       for (
         let node = target;
         node && node !== element;
@@ -137,7 +136,7 @@ export function PullRefresh({
       if (!gesture.captured) {
         if (dy < -6 || dx > Math.max(8, dy)) return cancel();
         if (dy < 6) return;
-        // Never animate a pull after the browser has claimed the gesture.
+
         if (!event.cancelable) return cancel();
         gesture.captured = true;
       }
@@ -160,7 +159,7 @@ export function PullRefresh({
       if (!ready && phase !== "pulling") return;
       if (!ready) return settle();
       update(54, "refreshing");
-      // Retain the spinner and inset until the actual refresh completes.
+
       void Promise.resolve()
         .then(() => latest.current.refresh())
         .catch(() => {})

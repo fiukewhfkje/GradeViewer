@@ -17,8 +17,7 @@ export async function synchronizeVisibility(local: SavedState, status: Status) {
     local.schoologyVisibility.revision >= remote.revision
   )
     return local;
-  // Import old browser-only choices once. The Worker imports only untouched
-  // keys, so a late/stale browser cannot undo an explicit restore elsewhere.
+
   const legacy =
     !local.schoologyVisibility && local.hiddenSchoology?.length
       ? [

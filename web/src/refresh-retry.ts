@@ -1,4 +1,3 @@
-// One allowance per Schoology failure episode, persisted across tabs/reloads.
 export interface RefreshRetry {
   account: string;
   due: number;

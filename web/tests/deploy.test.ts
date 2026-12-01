@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { readFile, stat } from "node:fs/promises";
-// @ts-expect-error Deployment helper intentionally uses plain JavaScript.
+// @ts-expect-error
 import { deploy } from "../scripts/deploy.mjs";
 const password = "synthetic-owner-password-at-least-20";
 describe("no-terminal password setup", () => {
@@ -23,7 +23,7 @@ describe("no-terminal password setup", () => {
       { APP_PASSWORD: password, CLOUDFLARE_API_TOKEN: "synthetic-build-token" },
       async (args: string[], env: Record<string, string>, input?: string) => {
         count++;
-        // Model Cloudflare refusing a separate secret edit on an older active version.
+
         if (args[0] === "secret")
           throw new Error("Latest version is not deployed");
         expect(args.slice(0, 2)).toEqual(["deploy", "--secrets-file"]);

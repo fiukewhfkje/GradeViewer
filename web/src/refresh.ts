@@ -116,7 +116,6 @@ export async function beginRefresh(
       includeCampus: provider === "schoology" && scope !== "schoology-only",
     });
   } catch (error) {
-    // An older Worker has not performed any provider read for this route.
     if (
       !(error instanceof RequestError) ||
       (![404, 405].includes(error.status ?? 0) &&
@@ -200,9 +199,7 @@ export async function readSnapshot(
       );
       return !cached || (!cached.ok && cached.error === "batchDeferred");
     });
-    // Keep optional jobs after every required job before splitting at the
-    // invocation limit. Retry earlier deferrals together once required reads
-    // complete, rather than turning each scale into a separate round trip.
+
     jobs.sort(
       (a, b) =>
         Number(a.resource === "scales") - Number(b.resource === "scales"),
@@ -334,10 +331,7 @@ export async function readSnapshot(
             ),
         )
         .map((section) => ({ resource: "grades", section })),
-      // Expired metadata must be renewed even when fresh grades are unchanged.
-      // These already-enrolled sections can renew alongside alias discovery;
-      // neither read depends on the other's result. Only fresh server results
-      // decide the owner and which payload is ultimately committed.
+
       ...metadataJobs.filter((job) => enrollmentIDs.includes(job.section)),
     ]);
     for (const enrollment of sections) {
@@ -367,8 +361,7 @@ export async function readSnapshot(
         owners.has(failure.id)
       ))
         throw failure.error;
-    // Prefer the enrollment whose metadata was previously verified when several
-    // section aliases expose the same grade owner.
+
     batches.sort(
       (a, b) =>
         Number(!previous.metadata?.[a.id]) - Number(!previous.metadata?.[b.id]),
@@ -398,17 +391,14 @@ export async function readSnapshot(
     }
     for (const id of candidates)
       if (started.reused?.includes(id)) reused.add(id);
-    // Older Workers, paginated roots and section-specific grade reads still
-    // use the existing receipt endpoint after their fresh fingerprints arrive.
+
     const remaining = candidates.filter((id) => !reused.has(id));
     for (let offset = 0; offset < remaining.length; offset += 32) {
       const sections = remaining.slice(offset, offset + 32);
       try {
         await api("scan/reuse", { scan, sections });
         sections.forEach((id) => reused.add(id));
-      } catch {
-        /* Renew all affected metadata when a receipt expired or changed. */
-      }
+      } catch {}
     }
     await preload(
       selectedBatches
@@ -461,7 +451,7 @@ export async function readSnapshot(
       };
       payloads.push({ p, enrollment: id });
     }
-    // Required reads finish before optional scale/title recovery can encounter a cooldown.
+
     await preload(
       payloads
         .filter(
@@ -556,8 +546,7 @@ export async function readSnapshot(
           if (valid.length === 1) Object.assign(a, valid[0]);
         }
       };
-      // Returning opens prioritize complete grades. Expensive optional title
-      // discovery remains available on connect, a new browser or manual refresh.
+
       if (
         unresolved.length &&
         !optionalCooldown &&
@@ -581,7 +570,7 @@ export async function readSnapshot(
             })),
           ).catch(() => {});
           const queried = new Set<string>();
-          for (const { a, c } of unresolved.slice(0, 20)) {
+          for (const { a } of unresolved.slice(0, 20)) {
             if (!hasTitle(a) && !queried.has(a.fields.assignment_id)) {
               queried.add(a.fields.assignment_id);
               try {

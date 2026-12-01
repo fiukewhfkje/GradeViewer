@@ -108,8 +108,7 @@ function calculationRows(c: SourceCourse, h: Scenario) {
         h.scores[a.id],
         h.possiblePoints?.[a.id],
       );
-      // Most calculations (including every graph prefix) have no edited
-      // score. Keep those immutable inputs instead of cloning both objects.
+
       return score === a.score ? a : { ...a, score };
     });
   if (included.some((a) => graded(a) && a.score.earned === undefined))
@@ -161,8 +160,7 @@ export function calculate(
   if (weight <= 0) throw new CalculationError("noGradedAssignments");
   return sum / weight;
 }
-/** Prefixes of an already validated numeric course. Category/drop rules keep
- * the ordinary calculator path. Inclusion, validation and arithmetic are shared. */
+
 export function calculatePrefixes(c: SourceCourse, ordered: Assignment[]) {
   if (c.method !== "points" && c.method !== "percent") return undefined;
   const included = new Set(

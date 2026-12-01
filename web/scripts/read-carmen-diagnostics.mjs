@@ -1,4 +1,3 @@
-// Owner-only operator utility. The capability reads sanitized diagnostics only.
 import { readFile, lstat, realpath } from "node:fs/promises";
 import { resolve, relative, sep, isAbsolute } from "node:path";
 const [url, file, provider = "carmen"] = process.argv.slice(2);

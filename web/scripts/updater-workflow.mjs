@@ -1,5 +1,3 @@
-// This small permission boundary is installed once by the repository owner.
-// Runtime update logic can evolve only after the installed verifier accepts a release.
 export const workflow = `name: Update GradeViewer
 on:
   schedule:

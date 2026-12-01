@@ -1,14 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { createHmac } from "node:crypto";
-import { seal, unseal, authorization, encode, hash } from "../worker/crypto";
+import { seal, unseal, authorization, encode } from "../worker/crypto";
 import {
   safeURL,
   nextPage,
   readProvider,
   retryAfterSeconds,
-  ApiError,
 } from "../worker/provider";
-import worker, { CredentialVault, type Env } from "../worker/index";
+import { CredentialVault, type Env } from "../worker/index";
 const password = "synthetic-password-at-least-20-characters";
 describe("vault cryptography", () => {
   it("encrypts credentials, randomizes nonces and rejects tampering/wrong roots", async () => {

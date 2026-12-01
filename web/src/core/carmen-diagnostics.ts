@@ -80,8 +80,6 @@ export function carmenEvent(
   };
   d.events = [...d.events.slice(-31), record];
   if (event.type === "httpSuccess") {
-    // Sampled uptime ends at the last successful check, never at the current
-    // clock. Do not count a failed/recovery gap as a surviving connection.
     if (d.lastSuccessAt !== undefined && !d.currentFailure)
       d.verifiedUptimeMs =
         (d.verifiedUptimeMs ?? 0) +
@@ -106,7 +104,7 @@ export function carmenEvent(
   }
   return record;
 }
-// Never persist arbitrary exception messages, URLs, page text or provider data.
+
 export function carmenFailure(code: string, status?: number) {
   const categories: Record<string, string> = {
     portalSignInRequired: "authentication",

@@ -44,16 +44,12 @@ export function useAppearance() {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.motion = reducedMotion ? "reduce" : "full";
     if (reducedMotion) {
-      // Stop in-flight motion too, including transitions suspended inside a
-      // closed disclosure. CSS prevents new decorative motion in this mode.
       for (const animation of document.getAnimations()) animation.cancel();
     }
     try {
       localStorage.setItem("theme", theme);
       localStorage.setItem("motion", motion);
-    } catch {
-      // The controls still work for this visit when storage is unavailable.
-    }
+    } catch {}
   }, [theme, motion, reducedMotion]);
   return { theme, setTheme, dark, motion, setMotion, reducedMotion };
 }

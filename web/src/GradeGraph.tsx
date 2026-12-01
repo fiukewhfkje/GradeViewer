@@ -97,7 +97,7 @@ export const GradeGraph = memo(function GradeGraph({
               return;
             const target = e.currentTarget;
             pendingX.current = e.clientX;
-            // Update once per frame. Touch capture keeps its original plot bounds.
+
             if (frame.current === undefined)
               frame.current = requestAnimationFrame(() => {
                 frame.current = undefined;

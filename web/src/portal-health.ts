@@ -57,7 +57,7 @@ export function usePortalHealth(
       if (active && dueReads.current.count < 3)
         timer = setTimeout(checkSavedStatus, 60000);
     }
-    // Read the Worker’s saved status after the alarm, without probing a provider.
+
     if (dueReads.current.count < 3)
       timer = setTimeout(
         checkSavedStatus,

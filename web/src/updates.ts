@@ -92,8 +92,7 @@ export async function activateAppUpdate(
       worker.postMessage({ type: "ACTIVATE" });
       changed();
     });
-  // Activation can finish before clients.claim(). Reloading earlier can serve
-  // the previous cached page and leave the user looking at the same update.
+
   if (container && container.controller !== worker)
     await new Promise<void>((resolve, reject) => {
       const finish = (error?: Error) => {
@@ -113,7 +112,7 @@ export async function activateAppUpdate(
     });
   reload();
 }
-/** Compare content identity, including same-version deployments and rollbacks. */
+
 export async function isNewAppShell(worker: ServiceWorker) {
   if (!["installed", "activating", "activated"].includes(worker.state))
     return false;
@@ -137,7 +136,7 @@ export async function isNewAppShell(worker: ServiceWorker) {
     worker.postMessage({ type: "SHELL_INFO" }, [channel.port2]);
   });
 }
-/** Wait for the new app shell to finish caching before offering a reload. */
+
 export async function checkForAppUpdate(
   registration: ServiceWorkerRegistration,
 ) {

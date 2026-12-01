@@ -1,8 +1,5 @@
 import { spawn } from "node:child_process";
 
-// Separate origins, fixture Workers/storage, certificates, browser contexts and
-// motion assets keep the stateful functional suite and its SW update isolated.
-// Both processes must finish successfully; ordinary test:e2e stays sequential.
 const results = await Promise.all(
   ["functional", "motion"].map(
     (group, index) =>

@@ -3,8 +3,6 @@ type Resource = "profile" | "courses" | "assignmentGroups" | "enrollments";
 type ValueType =
   "missing" | "null" | "array" | "object" | "boolean" | "number" | "string";
 
-// Only fixed Canvas field names and JSON types may enter a shareable report.
-// Provider values, URLs, and arbitrary property names are never copied.
 const enrollment: Fields = {
   user_id: true,
   course_id: true,
@@ -119,7 +117,6 @@ export function observeCompatibility(
     if (!observed.includes(type)) observed.push(type);
     if (expected === true) return;
     if (Array.isArray(value)) {
-      // A nested malformed array must not create unbounded paths.
       if (!path.endsWith("[]"))
         for (const item of value.slice(0, 5))
           visit(item, path + "[]", expected);

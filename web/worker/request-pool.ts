@@ -1,7 +1,5 @@
 import type { Fetcher } from "./provider";
 
-// A combined refresh shares the existing five-read ceiling across providers.
-// Hold each slot through body consumption/cancellation, not just response headers.
 export function pooledFetcher(fetcher: Fetcher, limit = 5): Fetcher {
   let active = 0;
   const waiting: (() => void)[] = [];
