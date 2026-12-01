@@ -8,11 +8,23 @@ export function schoologyHidden(c: SourceCourse, keys: string[] = []) {
   );
 }
 
+export function campusSelected(
+  c: SourceCourse,
+  selected?: ReadonlySet<string>,
+) {
+  if (!selected) return true;
+  const prefix = "campus:" + c.fields.provider_account + ":";
+  const key = physicalKey(c);
+  return key.startsWith(prefix) && selected.has(key.slice(prefix.length));
+}
+
 export function workspaceCourses(state: SavedState) {
+  const selected = state.campusSelected && new Set(state.campusSelected);
   return state.courses.filter((c) =>
     state.primaryLms === "carmen"
       ? c.fields.provider === "carmen"
       : c.fields.provider !== "carmen" &&
+        (c.fields.provider !== "campus" || campusSelected(c, selected)) &&
         !schoologyHidden(c, state.hiddenSchoology),
   );
 }

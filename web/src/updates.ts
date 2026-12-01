@@ -9,6 +9,27 @@ export interface OfficialRelease {
   version: string;
   publishedAt?: string;
 }
+const releasePath = (installation?: Installation) =>
+  installation?.channel === "preview"
+    ? "releases/latest?channel=preview"
+    : "releases/latest";
+export async function readOfficialRelease(
+  cached: Installation | undefined,
+  deployment: Promise<Installation>,
+  read: (path: string) => Promise<OfficialRelease>,
+) {
+  const requested = releasePath(cached);
+  const [official, fresh] = await Promise.allSettled([
+    read(requested),
+    deployment,
+  ]);
+  if (fresh.status === "fulfilled") {
+    const confirmed = releasePath(fresh.value);
+    if (confirmed !== requested) return read(confirmed);
+  }
+  if (official.status === "rejected") throw official.reason;
+  return official.value;
+}
 export function updateMessage(
   current: string,
   deployed: Installation,
@@ -71,6 +92,7 @@ export async function activateAppUpdate(
   container = typeof navigator !== "undefined"
     ? navigator.serviceWorker
     : undefined,
+  canReload?: () => boolean,
 ) {
   if (worker.state !== "activated")
     await new Promise<void>((resolve, reject) => {
@@ -110,59 +132,100 @@ export async function activateAppUpdate(
       container.addEventListener("controllerchange", changed);
       changed();
     });
+  if (canReload && !canReload())
+    throw new Error("Update activation postponed.");
   reload();
 }
 
 export async function isNewAppShell(worker: ServiceWorker) {
   if (!["installed", "activating", "activated"].includes(worker.state))
     return false;
-  const current = document.querySelector<HTMLMetaElement>(
+  const current = pageBuild();
+  if (!current) return true;
+  const build = await shellBuild(worker);
+  return build !== undefined && build !== current;
+}
+
+function pageBuild() {
+  return document.querySelector<HTMLMetaElement>(
     'meta[name="gradeviewer-build"]',
   )?.content;
-  if (!current) return true;
-  return new Promise<boolean>((resolve) => {
+}
+
+function shellBuild(worker: ServiceWorker) {
+  return new Promise<string | undefined>((resolve) => {
     const channel = new MessageChannel();
-    const finish = (changed: boolean) => {
+    const finish = (build?: string) => {
       clearTimeout(timer);
       channel.port1.close();
       channel.port2.close();
-      resolve(changed);
+      resolve(build);
     };
-    const timer = setTimeout(() => finish(false), 3000);
+    const timer = setTimeout(finish, 3000);
     channel.port1.onmessage = (event) =>
       finish(
-        typeof event.data?.build === "string" && event.data.build !== current,
+        typeof event.data?.build === "string" ? event.data.build : undefined,
       );
-    worker.postMessage({ type: "SHELL_INFO" }, [channel.port2]);
+    try {
+      worker.postMessage({ type: "SHELL_INFO" }, [channel.port2]);
+    } catch {
+      finish();
+    }
   });
+}
+
+export async function cleanupAppCaches(
+  container: ServiceWorkerContainer,
+  build = pageBuild(),
+) {
+  const worker = container.controller;
+  if (
+    worker &&
+    build &&
+    (await shellBuild(worker)) === build &&
+    container.controller === worker
+  )
+    worker.postMessage({ type: "CLEANUP_CACHES", build });
 }
 
 export async function checkForAppUpdate(
   registration: ServiceWorkerRegistration,
+  container = typeof navigator !== "undefined"
+    ? navigator.serviceWorker
+    : undefined,
 ) {
   if (registration.waiting) return registration.waiting;
   await registration.update();
   if (registration.waiting) return registration.waiting;
   const worker = registration.installing;
-  if (!worker) return undefined;
-  await new Promise<void>((resolve, reject) => {
-    const finish = (error?: Error) => {
-      clearTimeout(timer);
-      worker.removeEventListener("statechange", changed);
-      error ? reject(error) : resolve();
-    };
-    const changed = () => {
-      if (worker.state === "installed" || worker.state === "activated")
-        finish();
-      else if (worker.state === "redundant")
-        finish(new Error("Update installation failed"));
-    };
-    const timer = setTimeout(
-      () => finish(new Error("Update check timed out")),
-      20000,
-    );
-    worker.addEventListener("statechange", changed);
-    changed();
-  });
-  return registration.waiting ?? undefined;
+  if (worker)
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        worker.removeEventListener("statechange", changed);
+        error ? reject(error) : resolve();
+      };
+      const changed = () => {
+        if (worker.state === "installed" || worker.state === "activated")
+          finish();
+        else if (worker.state === "redundant")
+          finish(new Error("Update installation failed"));
+      };
+      const timer = setTimeout(
+        () => finish(new Error("Update check timed out")),
+        20000,
+      );
+      worker.addEventListener("statechange", changed);
+      changed();
+    });
+  if (registration.waiting) return registration.waiting;
+  const controller = container?.controller;
+  if (
+    controller &&
+    pageBuild() &&
+    (await isNewAppShell(controller)) &&
+    container?.controller === controller
+  )
+    return controller;
+  return undefined;
 }

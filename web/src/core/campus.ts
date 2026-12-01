@@ -197,6 +197,7 @@ export function parseCampus(
     allowed = new Set(choices.map((c) => c.id));
   if (selected.length > 32 || new Set(selected).size !== selected.length)
     return bad();
+  const selectedIDs = new Set(selected);
   const output: SourceCourse[] = [],
     rows = campusRows(summary);
   const composites = new Map<
@@ -206,7 +207,7 @@ export function parseCampus(
   for (const row of rows) {
     const { school, term, course, task } = row;
     const physical = id(school.schoolID) + ":" + id(course.sectionID);
-    if (!selected.includes(physical) || !allowed.has(physical)) continue;
+    if (!selectedIDs.has(physical) || !allowed.has(physical)) continue;
     const tid = id(term.termID ?? term._id),
       taskID = id(task.taskID ?? task.gradingTaskID ?? task._id);
     const namespace =
@@ -215,6 +216,8 @@ export function parseCampus(
       entries = list(detail.details);
     const categories: Category[] = [],
       assignments: Assignment[] = [];
+    const categoryIDs = new Set<string>(),
+      assignmentIDs = new Set<string>();
     const weighted: boolean[] = [];
     const unsupported = (rules: Row) =>
       [
@@ -237,8 +240,8 @@ export function parseCampus(
           namespace +
           ":category:" +
           id(cat.categoryID ?? cat.groupID ?? cat._id);
-        if (!nonempty(cat.name) || categories.some((c) => c.id === cid))
-          return bad();
+        if (!nonempty(cat.name) || categoryIDs.has(cid)) return bad();
+        categoryIDs.add(cid);
         const weight = number(cat.weight);
         const weightFlags = [
           cat.isWeighted,
@@ -252,8 +255,10 @@ export function parseCampus(
             : ruleFlag(weightFlags);
         if (categoryWeighted === undefined) unknownRules = true;
         else weighted.push(categoryWeighted);
-        const drop = number(cat.dropLowest ?? cat.dropLowestScore) ?? 0;
-        if (!Number.isSafeInteger(drop) || drop < 0) return bad();
+        const dropRule = cat.dropLowest ?? cat.dropLowestScore;
+        const drop = dropRule == null ? 0 : number(dropRule);
+        if (drop === undefined || !Number.isSafeInteger(drop) || drop < 0)
+          return bad();
         const percentDeclarations = [
           cat.useScorePercent,
           cat.usePercent,
@@ -291,7 +296,8 @@ export function parseCampus(
             namespace +
             ":assignment:" +
             id(a.objectSectionID ?? a.assignmentID ?? a._id);
-          if (assignments.some((x) => x.id === aid)) return bad();
+          if (assignmentIDs.has(aid)) return bad();
+          assignmentIDs.add(aid);
           const earned = number(a.scorePoints),
             possible = number(a.totalPoints),
             multiplier = number(a.multiplier) ?? 1;
@@ -327,6 +333,7 @@ export function parseCampus(
     const progress =
       number(task.progressPercent) !== undefined ||
       nonempty(task.progressScore) !== undefined;
+    const gradeText = nonempty(progress ? task.progressScore : task.score);
     const taskName = nonempty(task.taskName ?? task.name) ?? "";
     const termName = nonempty(term.termName) ?? tid;
     const kind = /exam|midterm/i.test(taskName)
@@ -363,7 +370,10 @@ export function parseCampus(
       },
       grade: {
         percent: number(progress ? task.progressPercent : task.percent),
-        letter: nonempty(progress ? task.progressScore : task.score),
+        letter:
+          gradeText && number(gradeText.replace(/%$/, "")) === undefined
+            ? gradeText
+            : undefined,
       },
       categories,
       assignments,

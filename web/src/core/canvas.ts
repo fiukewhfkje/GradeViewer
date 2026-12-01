@@ -69,9 +69,9 @@ export function parseCanvas(
   subject: string,
   fetched = Date.now(),
 ): SourceCourse[] {
-  canvasChoices(summary);
-  return list(summary).map((c) => {
-    const cid = canvasID(c.id),
+  const choices = canvasChoices(summary);
+  return list(summary).map((c, index) => {
+    const { id: cid, title, teacher } = choices[index],
       ns = `carmen:${account}:${cid}`;
     const enrollments = list(details[cid + ":enrollments"]);
     const own = enrollments.filter(
@@ -90,13 +90,18 @@ export function parseCanvas(
     )
       return bad();
 
-    const gradeKey = (e: Row) =>
-      JSON.stringify([
-        e.grades,
-        e.override_score,
-        e.override_grade,
-        e.enrollment_state,
+    const gradeKey = (e: Row) => {
+      const grades = object(e.grades);
+      return JSON.stringify([
+        grades.current_score ?? null,
+        grades.current_grade ?? null,
+        grades.final_score ?? null,
+        grades.final_grade ?? null,
+        e.override_score ?? null,
+        e.override_grade ?? null,
+        e.enrollment_state ?? null,
       ]);
+    };
     if (new Set(own.map(gradeKey)).size !== 1) return bad();
     const enrollment = own[0],
       grades = object(enrollment.grades);
@@ -122,6 +127,8 @@ export function parseCanvas(
     );
     const categories: Category[] = [],
       assignments: Assignment[] = [];
+    const categoryIDs = new Set<string>(),
+      assignmentIDs = new Set<string>();
     let unknown =
       c.apply_assignment_group_weights !== true &&
       c.apply_assignment_group_weights !== false;
@@ -135,8 +142,8 @@ export function parseCanvas(
       const gid = canvasID(g.id),
         groupID = ns + ":group:" + gid,
         rules = object(g.rules ?? {});
-      if (categories.some((k) => k.id === groupID) || !nonempty(g.name))
-        return bad();
+      if (categoryIDs.has(groupID) || !nonempty(g.name)) return bad();
+      categoryIDs.add(groupID);
       unknown ||=
         (numeric(rules.drop_lowest) ?? 0) !== 0 ||
         (numeric(rules.drop_highest) ?? 0) !== 0 ||
@@ -155,11 +162,12 @@ export function parseCanvas(
         const aid = canvasID(a.id),
           id = ns + ":assignment:" + aid;
         if (
-          assignments.some((x) => x.id === id) ||
+          assignmentIDs.has(id) ||
           canvasID(a.assignment_group_id) !== gid ||
           !nonempty(a.name)
         )
           return bad();
+        assignmentIDs.add(id);
         const s = a.submission == null ? {} : object(a.submission);
         if (s.user_id !== undefined && canvasID(s.user_id) !== subject)
           return bad();
@@ -183,7 +191,15 @@ export function parseCanvas(
           categoryID: groupID,
           due: date(a.due_at),
           updated: hidden ? undefined : date(s.graded_at),
-          score: { earned, possible, excused: s.excused === true },
+          score: {
+            earned,
+            possible,
+            letter:
+              !hidden && earned === undefined && number(s.grade) === undefined
+                ? nonempty(s.grade)
+                : undefined,
+            excused: s.excused === true,
+          },
           multiplier: 1,
           excluded:
             a.omit_from_final_grade === true ||
@@ -212,8 +228,8 @@ export function parseCanvas(
       /autumn|fall|spring|summer|winter|semester/i.test(name);
     return {
       id: ns,
-      title: String(c.name),
-      teacher: canvasChoices([c])[0].teacher,
+      title,
+      teacher,
       term: {
         id: termID,
         name,

@@ -2,11 +2,19 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { FixtureVault } from "./fixture-worker";
 import type { Env } from "../worker/index";
-import { readSnapshot } from "../src/refresh";
-import { api, type Status } from "../src/api";
+import {
+  beginRefresh,
+  readSnapshot,
+  readSnapshotWithCooldown,
+} from "../src/refresh";
+import { api, errorMessage, RequestError, type Status } from "../src/api";
 import { emptyState } from "../src/core/model";
 import * as repository from "../src/repository";
 import { visibleCourses } from "../src/core/periods";
+import * as parser from "../src/core/parser";
+import { refreshCampus, validPortalStatus } from "../src/portal-refresh";
+import { campusDetail, campusSummary } from "./campus-fixture";
+import { parseCampus } from "../src/core/campus";
 describe("complete snapshot and cache integration", () => {
   let requests = 0,
     appRequests: string[] = [],
@@ -25,6 +33,8 @@ describe("complete snapshot and cache integration", () => {
     metadataCompleted = 0,
     scalesAfterMetadata: number[] = [];
   let missingTitles = false,
+    limitTitleReads = false,
+    scaledSection = false,
     optionalTitleReads = 0;
   let cooldownDelivered: Promise<void>, resumeCooldownPeers: () => void;
   beforeEach(async () => {
@@ -40,12 +50,14 @@ describe("complete snapshot and cache integration", () => {
     batches = [];
     metadataCompleted = 0;
     scalesAfterMetadata = [];
-    missingTitles = false;
+    missingTitles = scaledSection = false;
+    limitTitleReads = false;
     optionalTitleReads = 0;
     cooldownDelivered = new Promise((resolve) => {
       resumeCooldownPeers = resolve;
     });
     const data = new Map();
+    const redirectCounts = new Map<string, number>();
     class RecordingVault extends FixtureVault {
       constructor(ctx: DurableObjectState, env: Env) {
         super(ctx, env);
@@ -53,22 +65,26 @@ describe("complete snapshot and cache integration", () => {
         this.upstream = async (req) => {
           requests++;
           const requestURL = new URL(req.url);
-          if (/\/assignments(?:\/|$)|\/folder\//.test(requestURL.pathname))
+          if (/\/assignments(?:\/|$)|\/folder\//.test(requestURL.pathname)) {
             optionalTitleReads++;
+            if (limitTitleReads)
+              return new Response("synthetic cooldown", {
+                status: 429,
+                headers: { "Retry-After": "30" },
+              });
+          }
           if (requestURL.pathname.endsWith("/grading_scales"))
             scalesAfterMetadata.push(metadataCompleted);
-          if (
-            redirects &&
-            Number(requestURL.searchParams.get("offset") ?? 0) < 3
-          ) {
-            requestURL.searchParams.set(
-              "offset",
-              String(Number(requestURL.searchParams.get("offset") ?? 0) + 1),
-            );
-            return new Response(null, {
-              status: 302,
-              headers: { Location: requestURL.href },
-            });
+          if (redirects) {
+            const count = redirectCounts.get(req.url) ?? 0;
+            if (count < 3) {
+              redirectCounts.set(req.url, count + 1);
+              return new Response(null, {
+                status: 302,
+                headers: { Location: req.url },
+              });
+            }
+            redirectCounts.delete(req.url);
           }
           active++;
           maximumActive = Math.max(maximumActive, active);
@@ -100,6 +116,23 @@ describe("complete snapshot and cache integration", () => {
               metadataCompleted++;
           }
           const url = new URL(req.url);
+          if (scaledSection && url.pathname.endsWith("/grades")) {
+            const value = (await response.json()) as {
+              section: {
+                section_id: string;
+                final_grade: { scale_id: number }[];
+              }[];
+            };
+            const row = value.section.find(
+              (entry) => String(entry.section_id) === "100",
+            );
+            if (row?.final_grade[0]) row.final_grade[0].scale_id = 777;
+            return Response.json(value);
+          }
+          if (scaledSection && url.pathname.endsWith("/grading_scales"))
+            return Response.json({
+              grading_scale: [{ id: 777, type: 0, hide_numeric: 0 }],
+            });
           if (changedGrades && url.pathname.endsWith("/grades")) {
             const value = (await response.json()) as {
               section: Record<string, unknown>[];
@@ -512,6 +545,25 @@ describe("complete snapshot and cache integration", () => {
     await readSnapshot(manual, await status(), undefined, true);
     expect(optionalTitleReads).toBe(0);
   });
+  it("commits valid grades and returns the cooldown from an optional lookup", async () => {
+    missingTitles = true;
+    limitTitleReads = true;
+    const started = Date.now();
+    const result = await readSnapshotWithCooldown(
+      emptyState(),
+      await status(),
+      {
+        key: "fixture",
+        secret: "fixture-secret",
+      },
+    );
+    expect(result.state.courses.length).toBeGreaterThan(0);
+    expect(visibleCourses(result.state.courses)).toHaveLength(5);
+    expect(await repository.load()).toEqual(result.state);
+    expect(optionalTitleReads).toBeGreaterThan(0);
+    expect(result.cooldown).toBeGreaterThanOrEqual(started + 30_000);
+    expect(result.cooldown).toBeLessThanOrEqual(Date.now() + 30_000);
+  });
   it("retains the active account/snapshot after malformed credential replacement", async () => {
     const cold = await readSnapshot(emptyState(), await status(), {
         key: "fixture",
@@ -596,4 +648,390 @@ describe("complete snapshot and cache integration", () => {
     expect(next.courses).toEqual([]);
     expect((await status()).connected).toBe(true);
   });
+  it.each(["networkUnavailable", "invalidResponse", "scanExpired"])(
+    "handles commit failure %s without discarding a potentially committed scan",
+    async (code) => {
+      const fetcher = globalThis.fetch;
+      vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+        if (path !== "/api/scan/commit") return fetcher(path, init);
+        expect(await repository.pending()).toMatchObject({
+          scan: JSON.parse(String(init.body)).scan,
+        });
+        if (code === "scanExpired")
+          return Response.json({ error: code }, { status: 409 });
+        await fetcher(path, init);
+        if (code === "networkUnavailable")
+          throw new Error("synthetic dropped reply");
+        return new Response("synthetic invalid JSON", { status: 200 });
+      });
+      await expect(
+        readSnapshot(emptyState(), await status(), {
+          key: "fixture",
+          secret: "fixture-secret",
+        }),
+      ).rejects.toMatchObject({ code });
+      expect((await repository.load()).courses).toEqual([]);
+      const prepared = await repository.pending();
+      if (code === "scanExpired") {
+        expect(prepared).toBeUndefined();
+        expect(appRequests).toContain("/api/scan/cancel");
+      } else {
+        expect(prepared).toBeDefined();
+        expect((await status()).committedScan).toBe(prepared?.scan);
+        expect(appRequests).not.toContain("/api/scan/cancel");
+        expect((await repository.activate(prepared!.state)).courses).toEqual(
+          prepared!.state.courses,
+        );
+      }
+    },
+  );
+
+  it.each(["clear", "lock"] as const)(
+    "rejects a Schoology commit response after %s",
+    async (transition) => {
+      const fetcher = globalThis.fetch;
+      vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+        const response = await fetcher(path, init);
+        if (path === "/api/scan/commit") await repository[transition]();
+        return response;
+      });
+      await expect(
+        readSnapshot(emptyState(), await status(), {
+          key: "fixture",
+          secret: "fixture-secret",
+        }),
+      ).rejects.toThrow("accountChanged");
+      expect((await repository.load()).courses).toEqual([]);
+      expect(await repository.pending()).toBeUndefined();
+    },
+  );
+
+  it("carries the prefetch generation through combined refresh responses", async () => {
+    const current = await readSnapshot(emptyState(), await status(), {
+      key: "fixture",
+      secret: "fixture-secret",
+    });
+    const start = await beginRefresh(current);
+    expect(start.schoology?.ok).toBe(true);
+    await repository.clear();
+    await expect(
+      readSnapshot(current, start.status, undefined, false, start.schoology),
+    ).rejects.toThrow("accountChanged");
+    expect((await repository.load()).courses).toEqual([]);
+  });
+
+  it("preserves concurrent scenario, GPA, LMS, removal, and portal edits during the commit wait", async () => {
+    const cold = await readSnapshot(emptyState(), await status(), {
+      key: "fixture",
+      secret: "fixture-secret",
+    });
+    const id = cold.courses[0].id;
+    const carmen = {
+      ...cold.courses[0],
+      id: "carmen:synthetic",
+      fields: { provider: "carmen", grade_basis: "reportedPosted" },
+    };
+    const gpa = {
+      weighting: "equal" as const,
+      courses: { synthetic: { excluded: true } },
+    };
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+      if (path === "/api/scan/commit") {
+        await repository.update(cold.account!, (current) => ({
+          ...current,
+          primaryLms: "carmen",
+          gpa,
+          carmenGpa: gpa,
+          scenarios: {
+            [id]: { scores: {}, ignored: ["synthetic"], added: [] },
+          },
+          courses: current.courses.map((c) =>
+            c.id === id ? { ...c, order: -1, removed: ["synthetic"] } : c,
+          ),
+        }));
+        await repository.mergeProvider(cold.account!, "carmen", [carmen], {
+          connected: true,
+          expectedGeneration: await repository.generation(),
+        });
+      }
+      return fetcher(path, init);
+    });
+    const fresh = await readSnapshot(cold, await status());
+    expect(fresh.courses[0]).toMatchObject({
+      id,
+      order: -1,
+      removed: ["synthetic"],
+    });
+    expect(fresh.courses).toContainEqual(
+      expect.objectContaining({ id: carmen.id }),
+    );
+    expect(fresh).toMatchObject({
+      primaryLms: "carmen",
+      gpa,
+      carmenGpa: gpa,
+      scenarios: { [id]: { ignored: ["synthetic"] } },
+    });
+  });
+
+  it.each(["student-changed", "legacy"])(
+    "handles %s Schoology ownership with the same workspace ID",
+    async (mode) => {
+      const cold = await readSnapshot(emptyState(), await status(), {
+        key: "fixture",
+        secret: "fixture-secret",
+      });
+      const [original] = cold.courses;
+      const old = structuredClone(cold);
+      const student = original.fields.user_id;
+      for (const course of old.courses) {
+        if (mode === "student-changed")
+          course.fields.user_id = "former-student";
+        else delete course.fields.user_id;
+      }
+      old.courses[0].removed = ["personal-edit"];
+      old.courses[0].history.push({
+        id: "old-observation",
+        date: 1,
+        grade: { percent: 98 },
+        provider: "schoology",
+      });
+      const carmen = {
+        ...original,
+        id: "carmen:synthetic",
+        fields: { provider: "carmen" },
+      };
+      old.courses.push(carmen);
+      old.schoologyVisibility = {
+        account: mode === "student-changed" ? "former-student" : student,
+        scope: "fixture",
+        revision: 1,
+      };
+      old.hiddenSchoology = ["synthetic-hidden"];
+      const scenario = { scores: {}, ignored: ["synthetic"], added: [] };
+      old.scenarios = { [original.id]: scenario, [carmen.id]: scenario };
+      old.gpa = old.carmenGpa = { weighting: "equal", courses: {} };
+      await repository.save(old);
+      const next = await readSnapshot(old, await status());
+      const refreshed = next.courses.find((c) => c.id === original.id)!;
+      expect(refreshed.fields.user_id).toBe(student);
+      expect(next.courses).toContainEqual(carmen);
+      expect(next.scenarios[carmen.id]).toEqual(scenario);
+      expect(next.carmenGpa).toEqual(old.carmenGpa);
+      if (mode === "student-changed") {
+        expect(refreshed.removed).toEqual([]);
+        expect(refreshed.history.some((h) => h.id === "old-observation")).toBe(
+          false,
+        );
+        expect(next.scenarios[original.id]).toBeUndefined();
+        expect(next.gpa).toBeUndefined();
+        expect(next.hiddenSchoology).toBeUndefined();
+      } else {
+        expect(refreshed.removed).toEqual(["personal-edit"]);
+        expect(refreshed.history.some((h) => h.id === "old-observation")).toBe(
+          true,
+        );
+        expect(next.scenarios[original.id]).toEqual(scenario);
+        expect(next.gpa).toEqual(old.gpa);
+        expect(next.hiddenSchoology).toEqual(old.hiddenSchoology);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "parses only sections receiving a new grading scale twice (%s)",
+    async (needsScale) => {
+      scaledSection = needsScale;
+      const parse = vi.spyOn(parser, "parseSection");
+      try {
+        const result = await readSnapshot(emptyState(), await status(), {
+          key: "fixture",
+          secret: "fixture-secret",
+        });
+        const parsed = parse.mock.calls.filter(
+          ([payload]) => payload.fetched !== Date.parse("2026-10-16T12:00:00Z"),
+        );
+        const owners = [
+          ...new Set(result.courses.map((c) => c.fields.grade_section_id)),
+        ];
+        expect(parsed.map(([payload]) => payload.owner).sort()).toEqual(
+          (needsScale ? [...owners, "100"] : owners).sort(),
+        );
+        expect(
+          result.courses.some((c) => c.fields.overall_scale_type === "0"),
+        ).toBe(needsScale);
+      } finally {
+        parse.mockRestore();
+      }
+    },
+  );
+
+  it("rejects a portal response received after the workspace was cleared", async () => {
+    const previous = { ...emptyState(), account: "synthetic" };
+    await repository.save(previous);
+    vi.stubGlobal("fetch", async () => {
+      await repository.clear();
+      return Response.json({ account: "synthetic-portal", courses: [] });
+    });
+    await expect(
+      refreshCampus(previous, {
+        connected: true,
+        needsReconnect: false,
+        selected: [],
+      }),
+    ).rejects.toThrow("accountChanged");
+    expect(await repository.load()).toEqual(emptyState());
+  });
+
+  it("keeps the portal partition on missing, malformed, or mismatched provider data", async () => {
+    const state = { ...emptyState(), account: "workspace" };
+    const account = "synthetic-campus";
+    const courses = parseCampus(
+      campusSummary,
+      { 100: campusDetail },
+      ["1:100"],
+      account,
+    );
+    const connected = {
+      connected: true,
+      needsReconnect: false,
+      selected: ["1:100"],
+    };
+    const unavailable = {
+      connected: false,
+      needsReconnect: true,
+      selected: [],
+    };
+    const disconnected = {
+      connected: false,
+      needsReconnect: false,
+      selected: [],
+    };
+    await repository.save(state);
+    const saved = await refreshCampus(state, connected, "campus", {
+      ok: true,
+      value: { account, courses },
+    });
+    expect(saved.courses).toHaveLength(1);
+    expect(await refreshCampus(saved)).toBe(saved);
+    expect(await refreshCampus(saved, unavailable)).toBe(saved);
+    expect(validPortalStatus({ connected: false, needsReconnect: false })).toBe(
+      false,
+    );
+    expect(validPortalStatus({ ...disconnected, selected: [null] })).toBe(
+      false,
+    );
+    for (const value of [
+      { courses: [] },
+      { account, courses: null },
+      { account, courses: [{}] },
+      { account, courses: [{ ...courses[0], assignments: [null] }] },
+      { account: "different-student", courses },
+    ]) {
+      vi.stubGlobal("fetch", async () => Response.json(value));
+      await expect(refreshCampus(saved, connected)).rejects.toMatchObject({
+        code: "invalidResponse",
+      });
+      expect(await repository.load()).toEqual(saved);
+    }
+    await expect(
+      refreshCampus(saved, connected, "campus", {
+        ok: true,
+        value: { account: "different-student", courses: [] },
+      }),
+    ).rejects.toThrow("accountChanged");
+    expect(await repository.load()).toEqual(saved);
+    expect(
+      (
+        await refreshCampus(saved, connected, "campus", {
+          ok: true,
+          value: { account, courses: [] },
+        })
+      ).courses,
+    ).toEqual([]);
+    const restored = await refreshCampus(saved, connected, "campus", {
+      ok: true,
+      value: { account, courses },
+    });
+    expect((await refreshCampus(restored, disconnected)).courses).toEqual([]);
+  });
+
+  it("leaves the persisted retry available when eligibility changes before the claim", async () => {
+    const account = "synthetic-retry";
+    await repository.save({ ...emptyState(), account });
+    const generation = await repository.generation();
+    const retry = await repository.planRetry(account, 1);
+    await repository.rememberAccess(account, retry.due + 60_000);
+    let onlineAndVisible = true;
+    const options = {
+      generation,
+      due: retry.due,
+      eligible: () => onlineAndVisible,
+    };
+    const claim = repository.claimRetry(account, retry.due, options);
+    onlineAndVisible = false;
+    expect(await claim).toBe(false);
+    expect(await repository.refreshRetry()).toEqual(retry);
+    await repository.lock();
+    onlineAndVisible = true;
+    expect(await repository.claimRetry(account, retry.due, options)).toBe(
+      false,
+    );
+    expect(await repository.refreshRetry()).toEqual(retry);
+    await repository.unlock();
+    await repository.rememberAccess(account, retry.due + 60_000);
+    expect(await repository.claimRetry(account, retry.due, options)).toBe(
+      false,
+    );
+    const unlockedGeneration = await repository.generation();
+    expect(
+      await repository.claimRetry(account, retry.due, {
+        ...options,
+        generation: unlockedGeneration,
+      }),
+    ).toBe(true);
+    await repository.releaseRetry(account, retry.due, unlockedGeneration);
+    expect(await repository.refreshRetry()).toEqual(retry);
+  });
+});
+
+it("preserves HTTP status for non-JSON and primitive error replies", async () => {
+  try {
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response("not JSON", { status: 405 }),
+    );
+    await expect(api("refresh/start", {})).rejects.toMatchObject({
+      code: "invalidResponse",
+      status: 405,
+    });
+    for (const value of [null, 5, "bad"]) {
+      vi.stubGlobal("fetch", async () => Response.json(value, { status: 429 }));
+      await expect(api("carmen/snapshot", {})).rejects.toMatchObject({
+        code: "requestFailed",
+        status: 429,
+        provider: "carmen",
+      });
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("uses Carmen terminology when shared portal messages refer to Campus", () => {
+  expect(
+    errorMessage(
+      new RequestError("portalSessionUnverified", undefined, 400, "carmen"),
+    ),
+  ).toContain("CarmenCanvas opened");
+  const message = errorMessage(
+    new RequestError("portalVerificationUnavailable", undefined, 503, "carmen"),
+  );
+  expect(message).toContain("Carmen is temporarily unavailable");
+  expect(message).toContain("when Carmen is back");
+  expect(
+    errorMessage(
+      new RequestError("portalSessionUnverified", undefined, 400, "campus"),
+    ),
+  ).toContain("Campus Student opened");
 });

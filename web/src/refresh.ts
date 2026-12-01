@@ -11,6 +11,9 @@ import {
   type SavedState,
   hasTitle,
   graded,
+  courseOrder,
+  isSchoology,
+  emptyState,
 } from "./core/model";
 import {
   parseSection,
@@ -61,6 +64,11 @@ function snapshotRequest(
           .map(([id]) => id)
           .slice(0, 32)
       : [];
+  const sectionsWithScales = new Set(
+    previous.courses
+      .filter((c) => c.fields.reported_scale_id)
+      .map((c) => c.fields.section_id),
+  );
   const metadataJobs = Object.entries(previous.metadata ?? {})
     .filter(
       ([, cached]) =>
@@ -73,11 +81,7 @@ function snapshotRequest(
         "items",
         "categories",
         "periods",
-        ...(previous.courses.some(
-          (c) => c.fields.section_id === section && c.fields.reported_scale_id,
-        )
-          ? ["scales"]
-          : []),
+        ...(sectionsWithScales.has(section) ? ["scales"] : []),
       ].map((resource) => ({ resource, section })),
     );
   return {
@@ -97,6 +101,7 @@ export async function beginRefresh(
   previous: SavedState,
   manual = false,
   scope: RefreshScope = "active",
+  expectedGeneration?: number,
 ): Promise<RefreshStart> {
   const provider =
     scope === "campus" || scope === "carmen"
@@ -108,13 +113,17 @@ export async function beginRefresh(
     provider === "schoology"
       ? snapshotRequest(previous, previous.account, undefined, manual).body
       : {};
+  const generation = expectedGeneration ?? (await repository.generation());
   try {
-    return await api<RefreshStart>("refresh/start", {
+    const started = await api<RefreshStart>("refresh/start", {
       ...body,
       provider,
       previousAccount: previous.account,
       includeCampus: provider === "schoology" && scope !== "schoology-only",
     });
+    for (const result of [started.schoology, started.campus, started.carmen])
+      if (result?.ok) result.generation = generation;
+    return started;
   } catch (error) {
     if (
       !(error instanceof RequestError) ||
@@ -127,42 +136,43 @@ export async function beginRefresh(
 }
 
 export async function readSnapshot(
+  ...args: Parameters<typeof readSnapshotWithCooldown>
+) {
+  return (await readSnapshotWithCooldown(...args)).state;
+}
+
+export async function readSnapshotWithCooldown(
   previous: SavedState,
   status: Status,
   credentials?: { key: string; secret: string },
   refreshMetadata = false,
   initial?: ApiResult<SnapshotStart>,
-): Promise<SavedState> {
+  expectedGeneration?: number,
+): Promise<{ state: SavedState; cooldown?: number }> {
+  const startGeneration =
+    (initial?.ok ? initial.generation : undefined) ??
+    expectedGeneration ??
+    (await repository.generation());
   if (status.schoologyConnected === false && !credentials) {
-    const latest = await repository.load(),
-      base =
-        latest.account === status.account
-          ? latest
-          : previous.account === status.account
-            ? previous
-            : {
-                schema: 1 as const,
-                courses: [],
-                scenarios: {},
-                primaryLms: !previous.account ? previous.primaryLms : undefined,
-              };
-    const next = {
-      ...base,
-      account: status.account,
-      courses: base.courses.filter(
-        (c) => c.fields.provider && c.fields.provider !== "schoology",
-      ),
-      metadata: undefined,
-      gpa: undefined,
-      hiddenSchoology: undefined,
-      schoologyVisibility: undefined,
-      scenarios: Object.fromEntries(
-        Object.entries(base.scenarios).filter(
-          ([id]) => id.startsWith("carmen:") || id.startsWith("campus:"),
-        ),
-      ),
-    };
-    return repository.save(next, { clearVisibility: true });
+    const latest = await repository.load();
+    const base =
+      latest.account === status.account
+        ? latest
+        : previous.account === status.account
+          ? previous
+          : {
+              ...emptyState(),
+              primaryLms: !previous.account ? previous.primaryLms : undefined,
+            };
+    const state = await repository.activate(
+      { ...repository.schoologyState(base, null), account: status.account },
+      {
+        expectedGeneration: startGeneration,
+        provider: "schoology",
+        schoologyAccount: null,
+      },
+    );
+    return { state };
   }
   const { metadataJobs, body } = snapshotRequest(
     previous,
@@ -175,6 +185,21 @@ export async function readSnapshot(
     : await api<SnapshotStart>("scan/start", body);
   const { scan, account: schoologyAccount } = started;
   const account = status.account ?? schoologyAccount;
+  previous =
+    previous.account === account
+      ? repository.schoologyState(previous, schoologyAccount)
+      : emptyState();
+  const previousCourses = new Map(
+    previous.courses.filter(isSchoology).map((course) => [
+      course.id,
+      {
+        course,
+        removed: new Set(course.removed),
+        assignments: new Map(course.assignments.map((a) => [a.id, a])),
+      },
+    ]),
+  );
+  const startedReuse = new Set(started.reused);
   async function fingerprintGrade(row: Row) {
     return btoa(
       String.fromCharCode(
@@ -187,7 +212,7 @@ export async function readSnapshot(
       ),
     );
   }
-  let committed = false;
+  let preservePending = false;
   const gradeOwners: Record<string, string> = {};
   const prefetched = new Map<string, ReadResult>();
   async function preload(
@@ -317,31 +342,35 @@ export async function readSnapshot(
       sources: SourceCourse[] = [];
     const batches: { id: string; match?: Row }[] = [],
       gradeFailures: { id: string; error: unknown }[] = [];
-    const enrollmentIDs = sections.map((enrollment) => {
-      const id = nonempty(enrollment.id);
-      if (!id) throw new Error("malformed");
-      return id;
-    });
+    const enrollmentIDs = new Set(
+      sections.map((enrollment) => {
+        const id = nonempty(enrollment.id);
+        if (!id) throw new Error("malformed");
+        return id;
+      }),
+    );
+    const bulkByOwner = new Map<string, Row[]>();
+    for (const row of bulk ?? []) {
+      const owner = nonempty(row.section_id);
+      if (!owner) continue;
+      const rows = bulkByOwner.get(owner);
+      if (rows) rows.push(row);
+      else bulkByOwner.set(owner, [row]);
+    }
     await preload([
-      ...enrollmentIDs
-        .filter(
-          (id) =>
-            !bulk?.some(
-              (row) => nonempty(row.section_id) === (gradeOwners[id] ?? id),
-            ),
-        )
+      ...[...enrollmentIDs]
+        .filter((id) => !bulkByOwner.has(gradeOwners[id] ?? id))
         .map((section) => ({ resource: "grades", section })),
-
-      ...metadataJobs.filter((job) => enrollmentIDs.includes(job.section)),
+      ...metadataJobs.filter(
+        (job) =>
+          enrollmentIDs.has(job.section) && previous.metadata?.[job.section],
+      ),
     ]);
-    for (const enrollment of sections) {
-      const id = nonempty(enrollment.id);
-      if (!id) throw new Error("malformed");
+    for (const id of enrollmentIDs) {
       try {
-        let grades = bulk?.filter(
-          (r) => nonempty(r.section_id) === (gradeOwners[id] ?? id),
-        );
-        if (!grades?.length) grades = await read("grades", "section", id);
+        const grades =
+          bulkByOwner.get(gradeOwners[id] ?? id) ??
+          (await read("grades", "section", id));
         const match =
           grades.find((r) => nonempty(r.section_id) === id) ??
           (grades.length === 1 ? grades[0] : undefined);
@@ -389,8 +418,7 @@ export async function readSnapshot(
       )
         candidates.push(id);
     }
-    for (const id of candidates)
-      if (started.reused?.includes(id)) reused.add(id);
+    for (const id of candidates) if (startedReuse.has(id)) reused.add(id);
 
     const remaining = candidates.filter((id) => !reused.has(id));
     for (let offset = 0; offset < remaining.length; offset += 32) {
@@ -452,23 +480,29 @@ export async function readSnapshot(
       payloads.push({ p, enrollment: id });
     }
 
+    const parsedPayloads = payloads.map((entry) => {
+      const courses = parseSection(entry.p);
+      return {
+        ...entry,
+        courses,
+        needsScales:
+          !entry.p.scales && courses.some((c) => c.fields.reported_scale_id),
+      };
+    });
     await preload(
-      payloads
-        .filter(
-          ({ p }) =>
-            !p.scales &&
-            parseSection(p).some((c) => c.fields.reported_scale_id),
-        )
+      parsedPayloads
+        .filter(({ needsScales }) => needsScales)
         .map(({ enrollment }) => ({ resource: "scales", section: enrollment })),
     ).catch(() => {});
-    for (const { p, enrollment, cachedAt } of payloads) {
-      let parsed = parseSection(p);
+    for (const entry of parsedPayloads) {
+      const { p, enrollment, cachedAt, needsScales } = entry;
+      let parsed = entry.courses;
       if (p.scales && cachedAt) {
         for (const c of parsed)
           if (c.fields.overall_scale_verified_at)
             c.fields.overall_scale_verified_at = String(cachedAt);
       }
-      if (!p.scales && parsed.some((c) => c.fields.reported_scale_id)) {
+      if (needsScales) {
         try {
           p.scales = await read(
             "scales",
@@ -481,16 +515,12 @@ export async function readSnapshot(
           parsed = parseSection(p);
         } catch {
           for (const c of parsed) {
-            const old = previous.courses.find(
-                (x) =>
-                  x.id === c.id &&
-                  x.fields.user_id === schoologyAccount &&
-                  x.fields.reported_scale_id === c.fields.reported_scale_id &&
-                  x.fields.section_id === c.fields.section_id,
-              ),
+            const old = previousCourses.get(c.id)?.course,
               stamp = Number(old?.fields.overall_scale_verified_at);
             if (
               old?.fields.overall_scale_type &&
+              old.fields.reported_scale_id === c.fields.reported_scale_id &&
+              old.fields.section_id === c.fields.section_id &&
               Date.now() - stamp < 3600000 &&
               c.fields.reported_numeric_total
             ) {
@@ -502,37 +532,25 @@ export async function readSnapshot(
           }
         }
       }
+      entry.courses = parsed;
       sources.push(...parsed);
     }
-    let optionalCooldown = false;
+    let cooldown: number | undefined;
     const attemptedTitles = new Set<string>();
-    for (const { p, enrollment } of payloads) {
-      const courses = sources.filter(
-          (c) => c.fields.grade_section_id === p.owner,
-        ),
-        unresolved = courses.flatMap((c) =>
-          c.assignments
-            .filter(
-              (a) =>
-                !hasTitle(a) &&
-                graded(a) &&
-                !previous.courses
-                  .find((x) => x.id === c.id)
-                  ?.removed.includes(a.id) &&
-                !previous.courses
-                  .find((x) => x.id === c.id)
-                  ?.assignments.some(
-                    (old) => old.id === a.id && hasTitle(old),
-                  ) &&
-                Number(
-                  previous.courses
-                    .find((x) => x.id === c.id)
-                    ?.assignments.find((old) => old.id === a.id)?.fields
-                    .title_lookup_retry_after ?? 0,
-                ) <= Date.now(),
-            )
-            .map((a) => ({ a, c })),
-        );
+    for (const { courses, enrollment } of parsedPayloads) {
+      const unresolved = courses.flatMap((c) => {
+        const saved = previousCourses.get(c.id);
+        return c.assignments.flatMap((a) => {
+          const old = saved?.assignments.get(a.id);
+          return !hasTitle(a) &&
+            graded(a) &&
+            !saved?.removed.has(a.id) &&
+            !(old && hasTitle(old)) &&
+            Number(old?.fields.title_lookup_retry_after ?? 0) <= Date.now()
+            ? [{ a, c }]
+            : [];
+        });
+      });
       const apply = (items: Row[]) => {
         for (const { a, c } of unresolved) {
           const candidates = items.filter(
@@ -549,7 +567,7 @@ export async function readSnapshot(
 
       if (
         unresolved.length &&
-        !optionalCooldown &&
+        cooldown === undefined &&
         (credentials || refreshMetadata || !previous.courses.length)
       ) {
         for (const { a } of unresolved) attemptedTitles.add(a.id);
@@ -568,7 +586,10 @@ export async function readSnapshot(
               section: enrollment,
               extra,
             })),
-          ).catch(() => {});
+          ).catch((error) => {
+            if (error instanceof RequestError && error.code === "rateLimited")
+              throw error;
+          });
           const queried = new Set<string>();
           for (const { a } of unresolved.slice(0, 20)) {
             if (!hasTitle(a) && !queried.has(a.fields.assignment_id)) {
@@ -625,7 +646,7 @@ export async function readSnapshot(
           }
         } catch (e) {
           if (e instanceof RequestError && e.code === "rateLimited")
-            optionalCooldown = true;
+            cooldown = Date.now() + (e.retryAfter ?? 60) * 1000;
         }
       }
     }
@@ -633,9 +654,7 @@ export async function readSnapshot(
       c.fields.user_id = schoologyAccount;
       for (const a of c.assignments)
         if (!hasTitle(a)) {
-          const old = previous.courses
-            .find((x) => x.id === c.id)
-            ?.assignments.find((x) => x.id === a.id);
+          const old = previousCourses.get(c.id)?.assignments.get(a.id);
           if (attemptedTitles.has(a.id))
             a.fields.title_lookup_retry_after = String(Date.now() + 15 * 60000);
           else if (old?.fields.title_lookup_retry_after)
@@ -644,53 +663,50 @@ export async function readSnapshot(
         }
     }
     const latest = await repository.load();
-    const preserved = latest.account === account ? latest : previous;
+    const preserved =
+      latest.account === account
+        ? repository.schoologyState(latest, schoologyAccount)
+        : previous;
     const next: SavedState = {
-      schema: 1,
+      ...preserved,
+      primaryLms:
+        preserved.primaryLms ??
+        (!latest.account ? latest.primaryLms : undefined),
       account,
       metadata,
-      courses: reconcile(
-        [
-          ...sources,
-          ...(preserved.account === account
-            ? preserved.courses.filter(
-                (c) => c.fields.provider && c.fields.provider !== "schoology",
-              )
-            : []),
-        ],
-        preserved.account === account ? preserved.courses : [],
-      ),
-      carmenGpa:
-        preserved.account === account ? preserved.carmenGpa : undefined,
-      primaryLms:
-        preserved.account === account || !preserved.account
-          ? preserved.primaryLms
-          : undefined,
-      hiddenSchoology:
-        preserved.account === account ? preserved.hiddenSchoology : undefined,
-      schoologyVisibility:
-        preserved.account === account
-          ? preserved.schoologyVisibility
-          : undefined,
-      scenarios: preserved.account === account ? preserved.scenarios : {},
-      ...(preserved.account === account && preserved.gpa
-        ? { gpa: preserved.gpa }
-        : {}),
+      courses: [
+        ...reconcile(sources, preserved.courses.filter(isSchoology)),
+        ...preserved.courses.filter((c) => !isSchoology(c)),
+      ].sort(courseOrder),
     };
     await repository.prepare({
       state: next,
       account,
       previousRevision: started.revision ?? status.revision,
       scan,
+      generation: startGeneration,
+      schoologyAccount,
     });
-    await api("scan/commit", { scan });
-    committed = true;
-    const active = await repository.activate(next);
+    try {
+      await api("scan/commit", { scan });
+    } catch (error) {
+      preservePending =
+        error instanceof RequestError &&
+        ["networkUnavailable", "invalidResponse"].includes(error.code);
+      throw error;
+    }
+    preservePending = true;
+    const active = await repository.activate(next, {
+      expectedGeneration: startGeneration,
+      provider: "schoology",
+      schoologyAccount,
+      scan,
+    });
     void navigator.storage?.persist?.().catch(() => {});
-    return active;
+    return { state: active, cooldown };
   } catch (e) {
-    if (!committed) {
-      await repository.cancel();
+    if (!preservePending) {
+      await repository.cancel(scan);
       await api("scan/cancel", { scan }).catch(() => {});
     }
     throw e;

@@ -14,7 +14,7 @@ export class RequestError extends Error {
   }
 }
 export type ApiResult<T> =
-  | { ok: true; value: T }
+  | { ok: true; value: T; generation?: number }
   | { ok: false; error: string; status: number; retryAfter?: number };
 export function resultValue<T>(result: ApiResult<T>, provider?: string): T {
   if (!result.ok)
@@ -50,6 +50,7 @@ export interface Status {
   account?: string;
   sessionExpires?: number;
   revision?: string;
+  committedScan?: string;
   cooldown?: number;
 }
 export async function api<T>(path: string, data?: unknown): Promise<T> {
@@ -68,16 +69,26 @@ export async function api<T>(path: string, data?: unknown): Promise<T> {
   } catch {
     throw new RequestError("networkUnavailable");
   }
-  let value;
+  let value: unknown;
   try {
     value = await response.json();
   } catch {
-    throw new RequestError("invalidResponse");
+    throw new RequestError("invalidResponse", undefined, response.status);
   }
   if (!response.ok)
     throw new RequestError(
-      (value as { error?: string }).error ?? "requestFailed",
-      (value as { retryAfter?: number }).retryAfter,
+      value &&
+        typeof value === "object" &&
+        "error" in value &&
+        typeof value.error === "string"
+        ? value.error
+        : "requestFailed",
+      value &&
+        typeof value === "object" &&
+        "retryAfter" in value &&
+        typeof value.retryAfter === "number"
+        ? value.retryAfter
+        : undefined,
       response.status,
       path.startsWith("carmen/") ? "carmen" : undefined,
     );
@@ -173,6 +184,9 @@ export const errorMessage = (error: unknown): string => {
         "Unable to complete this request. Your saved data is retained.")
       : "Unable to complete this request.";
   return error instanceof RequestError && error.provider === "carmen"
-    ? message.replaceAll("Infinite Campus", "Carmen")
+    ? message
+        .replaceAll("Campus Student", "CarmenCanvas")
+        .replaceAll("when Campus is back", "when Carmen is back")
+        .replaceAll("Infinite Campus", "Carmen")
     : message;
 };

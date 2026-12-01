@@ -73,6 +73,7 @@ export interface SavedState {
   primaryLms?: "schoology" | "carmen";
   account?: string;
   courses: Course[];
+  campusSelected?: string[];
   hiddenSchoology?: string[];
   schoologyVisibility?: Omit<SchoologyVisibility, "hidden">;
   scenarios: Record<string, Scenario>;
@@ -110,6 +111,21 @@ export const emptyState = (): SavedState => ({
   courses: [],
   scenarios: {},
 });
+export const isSchoology = (c: SourceCourse) =>
+  (c.fields.provider ?? "schoology") === "schoology";
+export function sameCourseScope(a: SourceCourse, b: SourceCourse) {
+  return (
+    a.id === b.id &&
+    a.term.id === b.term.id &&
+    (a.fields.provider ?? "schoology") === (b.fields.provider ?? "schoology") &&
+    a.fields.provider_account === b.fields.provider_account &&
+    a.fields.user_id === b.fields.user_id
+  );
+}
+export const isPortalCourseID = (id: string) =>
+  id.startsWith("campus:") || id.startsWith("carmen:");
+export const courseOrder = (a: Course, b: Course) =>
+  a.order - b.order || a.id.localeCompare(b.id);
 export const hasTitle = (a: Assignment) =>
   !!a.title.trim() &&
   !/^(untitled assignment|assignment(?: \d+)?)$/i.test(a.title.trim());

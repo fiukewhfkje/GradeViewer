@@ -4,10 +4,17 @@ import {
   normalize,
   graded,
   hasTitle,
+  courseOrder,
 } from "./model";
 export type PeriodKind = "quarter" | "semester" | "exam" | "year" | "other";
 export function titleDates(s: string): [number?, number?] {
-  const dates = s.match(/\d{4}-\d{2}-\d{2}/g)?.map((x) => Date.parse(x));
+  const dates = s.match(/\d{4}-\d{2}-\d{2}/g)?.map((x) => {
+    const date = new Date(x + "T00:00:00Z");
+    return Number.isFinite(date.getTime()) &&
+      date.toISOString().slice(0, 10) === x
+      ? date.getTime()
+      : NaN;
+  });
   return dates?.length === 2 &&
     dates.every(Number.isFinite) &&
     dates[0] <= dates[1]
@@ -60,14 +67,17 @@ export const day = (n: number) => Math.floor(n / 86400000);
 function dateOnly(c: SourceCourse, end: boolean) {
   const field =
     c.fields[end ? "period_end_date_only" : "period_start_date_only"];
-  return field !== undefined
-    ? field === "true"
-    : end
-      ? titleDates(c.term.name)[1] === c.term.end
-      : titleDates(c.term.name)[0] === c.term.start;
+  if (field !== undefined) return field === "true";
+  const titleDate = titleDates(c.term.name)[end ? 1 : 0];
+  const explicit = end ? c.term.end : c.term.start;
+  return (
+    titleDate !== undefined &&
+    (explicit === undefined || titleDate === explicit)
+  );
 }
 export function boundary(c: SourceCourse, end: boolean) {
-  const v = end ? c.term.end : c.term.start;
+  const explicit = end ? c.term.end : c.term.start;
+  const v = explicit ?? titleDates(c.term.name)[end ? 1 : 0];
   if (v === undefined) return undefined;
   if (!dateOnly(c, end)) return v;
   const d = new Date(v);
@@ -111,23 +121,35 @@ export function ordered<T extends SourceCourse>(all: T[]): T[] {
     );
   });
 }
+function containsPeriod(outer: SourceCourse, inner: SourceCourse) {
+  const start = descriptor(outer),
+    end = descriptor(inner);
+  if (
+    start.start === undefined ||
+    start.end === undefined ||
+    end.start === undefined ||
+    end.end === undefined
+  )
+    return false;
+  const startFits =
+    dateOnly(outer, false) && dateOnly(inner, false)
+      ? day(start.start) <= day(end.start)
+      : boundary(outer, false)! <= boundary(inner, false)!;
+  if (!startFits) return false;
+  if (dateOnly(outer, true) && dateOnly(inner, true))
+    return day(start.end) >= day(end.end);
+  const cutoff = boundary(outer, true)!,
+    innerEnd = boundary(inner, true)!;
+  return dateOnly(outer, true) ? innerEnd < cutoff : innerEnd <= cutoff;
+}
 export function semester<T extends SourceCourse>(
   c: T,
   all: T[],
 ): T | undefined {
-  const d = descriptor(c);
-  if (d.kind === "semester") return c;
-  if (d.start === undefined || d.end === undefined) return;
-  const matches = related(c, all).filter((x) => {
-    const s = descriptor(x);
-    return (
-      s.kind === "semester" &&
-      s.start !== undefined &&
-      s.end !== undefined &&
-      day(s.start) <= day(d.start!) &&
-      day(s.end) >= day(d.end!)
-    );
-  });
+  if (descriptor(c).kind === "semester") return c;
+  const matches = related(c, all).filter(
+    (x) => descriptor(x).kind === "semester" && containsPeriod(x, c),
+  );
   return matches.length === 1 ? matches[0] : undefined;
 }
 export const overall = <T extends SourceCourse>(c: T, all: T[]) =>
@@ -135,8 +157,9 @@ export const overall = <T extends SourceCourse>(c: T, all: T[]) =>
 export function latestGradeUpdate(c: SourceCourse, all: SourceCourse[]) {
   const summary = overall(c, all);
   let latest: number | undefined;
-  for (const period of all)
-    if (overall(period, all).id === summary.id)
+  const siblings = related(summary, all);
+  for (const period of siblings)
+    if (overall(period, siblings).id === summary.id)
       for (const assignment of period.assignments) {
         if (
           graded(assignment) &&
@@ -168,46 +191,64 @@ export function exams<T extends SourceCourse>(c: T, all: T[]): T[] {
   const siblings = related(c, all);
   return ordered(
     siblings.filter((x) => {
-      const d = descriptor(x);
-      if (d.kind !== "exam" || d.start === undefined || d.end === undefined)
-        return false;
-      const containers = siblings.filter((q) => {
-        const s = descriptor(q);
-        return (
-          s.kind === "quarter" &&
-          s.start !== undefined &&
-          s.end !== undefined &&
-          day(s.start) <= day(d.start!) &&
-          day(s.end) >= day(d.end!)
-        );
-      });
+      if (descriptor(x).kind !== "exam") return false;
+      const containers = siblings.filter(
+        (q) => descriptor(q).kind === "quarter" && containsPeriod(q, x),
+      );
       return containers.length === 1 && containers[0].id === c.id;
     }),
   );
+}
+function blankExam(c: SourceCourse) {
+  return (
+    descriptor(c).kind === "exam" &&
+    c.grade.percent === undefined &&
+    !c.grade.letter &&
+    c.fields.unsupported_overall_scale !== "true" &&
+    c.fields.overall_override !== "true" &&
+    !c.assignments.some((a) => graded(a) && !a.excluded && !a.score.excused)
+  );
+}
+export function semesterComponents<T extends SourceCourse>(s: T, all: T[]) {
+  const siblings = related(s, all);
+  return siblings.filter(
+    (x) =>
+      ["quarter", "exam"].includes(descriptor(x).kind) &&
+      x.term.weight !== 0 &&
+      !blankExam(x) &&
+      semester(x, siblings)?.id === s.id,
+  );
+}
+function validPeriodWeight(weight: number | undefined): weight is number {
+  return weight !== undefined && Number.isFinite(weight) && weight >= 0;
 }
 export function semesterScale(
   c: SourceCourse,
   s: SourceCourse,
   all: SourceCourse[],
 ) {
-  const children = related(s, all).filter(
-    (x) =>
-      ["quarter", "exam"].includes(descriptor(x).kind) &&
-      semester(x, all)?.id === s.id &&
-      x.grade.percent !== undefined,
-  );
+  if (!Number.isFinite(s.grade.percent)) return;
+  const overridden = s.fields.overall_override === "true";
+  const children = semesterComponents(s, all);
   if (
     children.some(
       (x) =>
-        x.term.weight === undefined ||
-        !Number.isFinite(x.term.weight) ||
-        x.term.weight < 0,
+        !validPeriodWeight(x.term.weight) ||
+        !Number.isFinite(x.grade.percent) ||
+        (!overridden && x.fields.overall_override === "true"),
     )
   )
     return;
   const own = children.find((x) => x.id === c.id)?.term.weight;
   const total = children.reduce((n, x) => n + x.term.weight!, 0);
-  if (own !== undefined && total > 0) return own / total;
+  if (own === undefined || total <= 0) return;
+  if (overridden) return own / total;
+  const weighted = children.reduce(
+    (n, x) => n + x.term.weight! * x.grade.percent!,
+    0,
+  );
+  if (Math.abs(weighted / total - s.grade.percent!) <= 0.15 + 1e-9)
+    return own / total;
 }
 export function estimateQuarter(c: SourceCourse, all: SourceCourse[]) {
   if (
@@ -240,12 +281,7 @@ export function estimateQuarter(c: SourceCourse, all: SourceCourse[]) {
     quarters.length !== 2 ||
     !quarters.some((x) => x.id === c.id) ||
     new Set(quarters.map((x) => descriptor(x).ordinal)).size !== 2 ||
-    children.some(
-      (x) =>
-        x.term.weight === undefined ||
-        !Number.isFinite(x.term.weight) ||
-        x.term.weight < 0,
-    ) ||
+    children.some((x) => !blankExam(x) && !validPeriodWeight(x.term.weight)) ||
     (c.term.weight ?? 0) <= 0
   )
     return;
@@ -264,8 +300,12 @@ export function estimateQuarter(c: SourceCourse, all: SourceCourse[]) {
   let total = c.term.weight!,
     knownWeight = 0,
     sum = 0,
-    blankExam = false;
+    hasBlankExam = false;
   for (const child of children.filter((x) => x.id !== c.id)) {
+    if (blankExam(child)) {
+      if (child.term.weight !== 0) hasBlankExam = true;
+      continue;
+    }
     const w = child.term.weight!;
     if (w === 0) continue;
     if (
@@ -276,18 +316,7 @@ export function estimateQuarter(c: SourceCourse, all: SourceCourse[]) {
       total += w;
       knownWeight += w;
       sum += w * child.grade.percent;
-    } else if (
-      descriptor(child).kind === "exam" &&
-      child.grade.percent === undefined &&
-      !child.grade.letter &&
-      child.fields.unsupported_overall_scale !== "true" &&
-      child.fields.overall_override !== "true" &&
-      !child.assignments.some(
-        (a) => graded(a) && !a.excluded && !a.score.excused,
-      )
-    )
-      blankExam = true;
-    else return;
+    } else return;
   }
   if (
     knownWeight <= 0 ||
@@ -306,7 +335,7 @@ export function estimateQuarter(c: SourceCourse, all: SourceCourse[]) {
   return {
     percent: value,
     digits: uncertainty < 0.05 ? 1 : 0,
-    blankExam,
+    blankExam: hasBlankExam,
     semester: descriptor(s).label,
   };
 }
@@ -321,44 +350,34 @@ export function visibleCourses(all: Course[], now = Date.now()): Course[] {
         now,
       ),
     )
-    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    .sort(courseOrder);
 }
 function visibleProviderCourses(all: Course[], now = Date.now()) {
-  const terms = [...new Set(all.map((c) => c.term.name))].sort(
+  const terms = new Map(all.map((c) => [c.id, descriptor(c)]));
+  const rows = [...all].sort(
     (a, b) =>
-      (all.find((c) => c.term.name === b)?.term.start ?? -Infinity) -
-        (all.find((c) => c.term.name === a)?.term.start ?? -Infinity) ||
-      b.localeCompare(a),
+      (terms.get(b.id)?.start ?? -Infinity) -
+        (terms.get(a.id)?.start ?? -Infinity) ||
+      b.term.name.localeCompare(a.term.name) ||
+      courseOrder(a, b),
   );
-  const ranked = [...terms].sort(
-    (a, b) =>
-      Number(
-        all.some((c) => c.term.name === b && descriptor(c).kind === "quarter"),
-      ) -
-      Number(
-        all.some((c) => c.term.name === a && descriptor(c).kind === "quarter"),
-      ),
-  );
-  const term =
-    ranked.find((n) =>
-      all.some((c) => c.term.name === n && contains(c, now)),
+  const active = rows.filter((c) => contains(c, now));
+  const anchor =
+    active.find((c) => terms.get(c.id)?.kind === "quarter") ??
+    active[0] ??
+    rows.find(
+      (c) =>
+        (boundary(c, false) ?? -Infinity) <= now &&
+        (c.grade.percent !== undefined || !!c.grade.letter),
     ) ??
-    terms.find((n) =>
-      all.some(
-        (c) =>
-          c.term.name === n &&
-          (boundary(c, false) ?? -Infinity) <= now &&
-          (c.grade.percent !== undefined || !!c.grade.letter),
-      ),
-    ) ??
-    terms[0];
-  const anchor = all.find((c) => c.term.name === term),
-    selected = anchor && descriptor(anchor);
+    rows[0];
+  if (!anchor) return [];
+  const selected = terms.get(anchor.id)!;
   const groups = new Map<string, Course[]>();
-  for (const c of all.filter((c) => !c.hidden)) {
-    const d = descriptor(c);
+  for (const c of all) {
+    if (c.hidden) continue;
+    const d = terms.get(c.id)!;
     if (
-      selected &&
       selected.start !== undefined &&
       selected.end !== undefined &&
       d.start !== undefined &&
@@ -367,27 +386,35 @@ function visibleProviderCourses(all: Course[], now = Date.now()) {
     )
       continue;
     if (
-      c.term.name !== term &&
-      (!selected ||
-        d.kind !== selected.kind ||
+      c.term.name !== anchor.term.name &&
+      (d.kind !== selected.kind ||
         d.ordinal !== selected.ordinal ||
         d.kind === "other")
     )
       continue;
     const key = physicalKey(c);
-    groups.set(key, [...(groups.get(key) ?? []), c]);
+    const group = groups.get(key);
+    if (group) group.push(c);
+    else groups.set(key, [c]);
   }
   const rank = (c: Course) =>
-    (["exam", "year", "semester"].includes(descriptor(c).kind) ? 0 : 8) +
+    (["exam", "year", "semester"].includes(terms.get(c.id)!.kind) ? 0 : 8) +
     (c.grade.percent !== undefined || c.grade.letter ? 4 : 0) +
     (c.assignments.some(graded) ? 2 : 0);
   return [...groups.values()]
-    .map(
-      (group) =>
-        group.sort(
-          (a, b) =>
-            rank(b) - rank(a) || a.order - b.order || a.id.localeCompare(b.id),
-        )[0],
-    )
-    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    .map((group) => {
+      const dated = group.filter((c) => contains(c, now));
+      const matching = (dated.length ? dated : group).filter(
+        (c) => c.term.id === anchor.term.id,
+      );
+      const candidates = matching.length
+        ? matching
+        : dated.length
+          ? dated
+          : group;
+      return candidates.sort(
+        (a, b) => rank(b) - rank(a) || courseOrder(a, b),
+      )[0];
+    })
+    .sort(courseOrder);
 }

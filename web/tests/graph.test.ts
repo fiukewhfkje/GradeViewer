@@ -7,6 +7,9 @@ import {
 } from "../src/core/progression";
 import type { Course } from "../src/core/model";
 import { reconcile } from "../src/core/reconcile";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { GradeGraph } from "../src/GradeGraph";
 
 const points = (values: number[]): GraphPoint[] =>
   values.map((percent, i) => ({
@@ -238,6 +241,20 @@ describe("semester progression", () => {
     s.history[0].grade.percent = 70;
     expect(progression(q2, all).map((p) => p.percent)).toEqual([70]);
   });
+  it("suppresses reconstructed history when a weighted exam has an unusable reported grade", () => {
+    const { q2, all } = semesterFixture();
+    const exam = period("exam", "Exam", "2026-12-18", "2026-12-20", 0, 10);
+    exam.grade = {};
+    exam.fields.unsupported_overall_scale = "true";
+    expect(progression(q2, [...all, exam]).map((p) => p.id)).toEqual([
+      "semester-observed",
+    ]);
+    exam.term.weight = 0;
+    exam.grade = { letter: "P" };
+    expect(progression(q2, [...all, exam]).map((p) => p.percent)).toEqual([
+      80, 90, 90,
+    ]);
+  });
   it("does not mix semesters, estimate a missing quarter or rewrite observations", () => {
     const { q2, s, all } = semesterFixture();
     const other = period("q3", "Quarter 3", "2027-01-01", "2027-03-31", 12, 45);
@@ -257,4 +274,110 @@ describe("semester progression", () => {
       s.grade.percent,
     ]);
   });
+});
+
+it("presents the latest grade and date on the keyboard history slider", () => {
+  const current = Date.now();
+  const c = period("current", "Q1", "2026-08-01", "2026-12-31", 86, 1);
+  c.fetched = current;
+  c.history = [
+    {
+      id: "earlier",
+      date: current - 86400000,
+      grade: { percent: 75 },
+      provider: "schoology",
+    },
+    {
+      id: "current",
+      date: current,
+      grade: { percent: 86 },
+      provider: "schoology",
+    },
+  ];
+  const markup = renderToStaticMarkup(
+    createElement(GradeGraph, { course: c, all: [c] }),
+  );
+  expect(markup).toContain('role="slider"');
+  expect(markup).toContain('aria-label="Explore grade history"');
+  expect(markup).toContain('aria-valuemin="0"');
+  expect(markup).toContain('aria-valuemax="1"');
+  expect(markup).toContain('aria-valuenow="1"');
+  expect(markup).toContain(
+    'aria-valuetext="86.00% on ' + new Date(current).toLocaleDateString() + '"',
+  );
+});
+
+it("uses only dated contributing assignments in calculated graph prefixes", async () => {
+  const { calculatedPoints } = await import("../src/core/progression");
+  const c = period("weighted", "Q1", "2026-08-01", "2026-09-30", 85, 1);
+  c.method = "weightedCategories";
+  c.categories = [
+    {
+      id: "a",
+      name: "A",
+      method: "points",
+      weight: 50,
+      dropLowest: 0,
+      excluded: false,
+    },
+    {
+      id: "b",
+      name: "B",
+      method: "points",
+      weight: 50,
+      dropLowest: 0,
+      excluded: false,
+    },
+    {
+      id: "zero",
+      name: "Zero",
+      method: "points",
+      weight: 0,
+      dropLowest: 2,
+      excluded: false,
+    },
+    {
+      id: "excluded",
+      name: "Excluded",
+      method: "points",
+      weight: 10,
+      dropLowest: 0,
+      excluded: true,
+    },
+  ];
+  const row = (
+    id: string,
+    earned: number,
+    categoryID: string,
+    updated?: number,
+  ) => ({
+    id,
+    categoryID,
+    updated,
+    title: id,
+    multiplier: 1,
+    excluded: false,
+    fields: {},
+    score: { earned, possible: 100, excused: false },
+  });
+  const dated = row("dated", 90, "a", 2);
+  c.assignments = [
+    row("first", 80, "b", 1),
+    dated,
+    row("zero-weight", 50, "zero"),
+    row("excluded-category", 45, "excluded", c.fetched + 1),
+    { ...row("excluded", 60, "a"), excluded: true },
+    {
+      ...row("excused", 70, "a"),
+      score: { earned: 70, possible: 100, excused: true },
+    },
+  ];
+  expect(
+    calculatedPoints(c).map(({ date, percent }) => [date, percent]),
+  ).toEqual([
+    [1, 80],
+    [2, 85],
+  ]);
+  dated.updated = undefined;
+  expect(calculatedPoints(c)).toEqual([]);
 });

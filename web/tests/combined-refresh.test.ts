@@ -6,6 +6,7 @@ import { api, type Status } from "../src/api";
 import { beginRefresh, readSnapshot } from "../src/refresh";
 import { refreshCampus } from "../src/portal-refresh";
 import { emptyState, type SavedState } from "../src/core/model";
+import { workspaceCourses } from "../src/core/visibility";
 import { browserJar } from "../worker/portal";
 import { hash, seal } from "../worker/crypto";
 import {
@@ -20,6 +21,7 @@ const password = "synthetic-combined-refresh-password";
 describe("verified combined refresh", () => {
   let values: Map<string, unknown>, previous: SavedState;
   let calls: string[], appCalls: string[], active: number, peak: number;
+  let campusLoads: number;
   let failSchoology: number,
     failCampus: number,
     malformedCampus: boolean,
@@ -28,7 +30,11 @@ describe("verified combined refresh", () => {
     legacy: boolean;
   let cookie: string, vault: FixtureVault;
   let dropResponse: boolean;
+  const redirectAttempts = new Map<string, number>();
   let rootRateLimits: boolean | "reverse",
+    sectionFailure: boolean,
+    oversizedRoots: boolean,
+    oversizedItems: boolean,
     itemRateLimit: boolean,
     throttled: boolean,
     readsAfterThrottle: number;
@@ -37,19 +43,40 @@ describe("verified combined refresh", () => {
     values = new Map();
     calls = [];
     appCalls = [];
+    campusLoads = 0;
     active = peak = 0;
     failSchoology = failCampus = 0;
     malformedCampus = emptyCampus = redirects = legacy = false;
+    redirectAttempts.clear();
     cookie = "";
     dropResponse = false;
-    rootRateLimits = itemRateLimit = throttled = false;
+    rootRateLimits =
+      sectionFailure =
+      oversizedRoots =
+      oversizedItems =
+      itemRateLimit =
+      throttled =
+        false;
     readsAfterThrottle = 0;
     const storage = {
-      get: async (key: string) => structuredClone(values.get(key)),
-      put: async (key: string, value: unknown) => {
-        values.set(key, structuredClone(value));
+      get: async (key: string) => {
+        if (key === "portal-campus") campusLoads++;
+        return structuredClone(values.get(key));
       },
-      delete: async (key: string) => values.delete(key),
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string"
+          ? ([[key, value]] as const)
+          : Object.entries(key))
+          values.set(k, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => {
+        for (const key of [keys].flat()) values.delete(key);
+      },
+      async transaction(
+        fn: (storage: DurableObjectTransaction) => Promise<unknown>,
+      ) {
+        return fn(this as unknown as DurableObjectTransaction);
+      },
       getAlarm: async () => undefined,
       setAlarm: async () => {},
     } as unknown as DurableObjectStorage;
@@ -90,6 +117,8 @@ describe("verified combined refresh", () => {
                 status: failSchoology,
                 headers: { "Retry-After": "120" },
               });
+            if (sectionFailure && url.pathname.endsWith("/sections"))
+              return new Response(null, { status: 503 });
             if (rootRateLimits && /\/(sections|grades)$/.test(url.pathname))
               return new Response(null, {
                 status: 429,
@@ -108,11 +137,19 @@ describe("verified combined refresh", () => {
                 headers: { "Retry-After": "120" },
               });
             }
-            if (redirects && Number(url.searchParams.get("offset") ?? 0) < 3) {
-              url.searchParams.set(
-                "offset",
-                String(Number(url.searchParams.get("offset") ?? 0) + 1),
-              );
+            if (oversizedItems && url.pathname.endsWith("/grade_items"))
+              return Response.json({
+                assignment: [],
+                padding: "x".repeat(2_100_000),
+              });
+            if (oversizedRoots && /\/(sections|grades)$/.test(url.pathname))
+              return Response.json({
+                section: [],
+                padding: "x".repeat(2_100_000),
+              });
+            const attempt = redirectAttempts.get(url.href) ?? 0;
+            if (redirects && attempt < 3) {
+              redirectAttempts.set(url.href, attempt + 1);
               return new Response(null, {
                 status: 302,
                 headers: { Location: url.href },
@@ -175,6 +212,7 @@ describe("verified combined refresh", () => {
     });
     calls = [];
     appCalls = [];
+    campusLoads = 0;
     peak = 0;
   });
   afterEach(async () => {
@@ -201,6 +239,7 @@ describe("verified combined refresh", () => {
     expect(appCalls).toEqual(["/api/refresh/start", "/api/scan/commit"]);
     expect(calls.filter((x) => x === "schoology")).toHaveLength(23);
     expect(calls.filter((x) => x === "campus")).toHaveLength(3);
+    expect(campusLoads).toBe(1);
     expect(peak).toBeLessThanOrEqual(5);
     expect(next.courses.map((c) => [c.id, c.grade])).toEqual(
       previous.courses.map((c) => [c.id, c.grade]),
@@ -266,6 +305,65 @@ describe("verified combined refresh", () => {
       expect(calls).toHaveLength(3);
     },
   );
+  it("surfaces a grades root 429 ahead of a sections outage", async () => {
+    sectionFailure = true;
+    rootRateLimits = "reverse";
+    const start = await beginRefresh(previous, true, "schoology-only");
+    expect(start.schoology).toMatchObject({
+      ok: false,
+      error: "rateLimited",
+      status: 429,
+      retryAfter: 120,
+    });
+    expect(start.status.cooldown).toBeGreaterThan(Date.now() + 119000);
+    expect(calls).toHaveLength(3);
+  });
+  it("rejects Schoology roots that exceed the combined response limit", async () => {
+    oversizedRoots = true;
+    const start = await beginRefresh(previous, true, "schoology-only");
+    expect(start.schoology).toMatchObject({
+      ok: false,
+      error: "providerTooLarge",
+      status: 502,
+    });
+  });
+  it("cannot commit a batch item omitted for response size until it is delivered", async () => {
+    const { scan } = await api<{ scan: string }>("scan/start", {
+      includeRoots: true,
+    });
+    const jobs = Array.from({ length: 5 }, (_, i) =>
+      ["section", "items", "categories", "periods"].map((resource) => ({
+        resource,
+        section: String(100 + i),
+      })),
+    ).flat();
+    oversizedItems = true;
+    const batch = await api<{ results: { ok: boolean; error?: string }[] }>(
+      "scan/read-batch",
+      { scan, jobs },
+    );
+    const deferred = jobs.filter((_, i) => !batch.results[i].ok);
+    expect(deferred).toHaveLength(4);
+    expect(deferred.every((job) => job.resource === "items")).toBe(true);
+    expect(
+      batch.results.filter((r) => r.error === "batchDeferred"),
+    ).toHaveLength(4);
+    await expect(api("scan/commit", { scan })).rejects.toMatchObject({
+      code: "incompleteSnapshot",
+    });
+    oversizedItems = false;
+    const retry = await api<{ results: { ok: boolean }[] }>("scan/read-batch", {
+      scan,
+      jobs: deferred,
+    });
+    expect(retry.results.every((r) => r.ok)).toBe(true);
+    await expect(api("scan/commit", { scan })).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(api("status")).resolves.toMatchObject({
+      committedScan: scan,
+    });
+  });
   it("stops queued Schoology HTTP work as soon as a 429 arrives while allowing IC to finish", async () => {
     itemRateLimit = true;
     const start = await beginRefresh(previous, true);
@@ -338,6 +436,51 @@ describe("verified combined refresh", () => {
     ).toHaveLength(
       previous.courses.filter((c) => c.fields.provider !== "campus").length,
     );
+  });
+  it("hides deselected IC classes even when refresh fails and restores their saved history when selected again", async () => {
+    const campus = previous.courses.find(
+      (c) => c.fields.provider === "campus",
+    )!;
+    expect(workspaceCourses(previous)).toContainEqual(campus);
+    await api("campus/select", { selected: [] });
+    failCampus = 503;
+    const start = await beginRefresh(previous, true, "campus");
+    const selected = start.status.portals?.campus?.selected;
+    expect(selected).toEqual([]);
+    await repository.confirmAccess(
+      previous.account,
+      start.status.sessionExpires,
+      await repository.generation(),
+      () => true,
+      true,
+      selected,
+    );
+    const hidden = await repository.load();
+    expect(workspaceCourses(hidden)).not.toContainEqual(campus);
+    expect(hidden.courses).toContainEqual(campus);
+    await expect(
+      refreshCampus(
+        hidden,
+        start.status.portals?.campus,
+        "campus",
+        start.campus,
+      ),
+    ).rejects.toBeInstanceOf(Error);
+    failCampus = 0;
+    const empty = await refreshCampus(hidden, start.status.portals?.campus);
+    expect(empty.courses).toContainEqual(campus);
+    expect(workspaceCourses(empty)).not.toContainEqual(campus);
+    await api("campus/select", { selected: ["1:100"] });
+    const remote = await api<Status>("status");
+    const restored = await repository.confirmAccess(
+      previous.account,
+      remote.sessionExpires,
+      await repository.generation(),
+      () => true,
+      true,
+      remote.portals?.campus?.selected,
+    );
+    expect(workspaceCourses(restored!)).toContainEqual(campus);
   });
   it("validates both providers before reading and refuses an account mismatch", async () => {
     for (const body of [

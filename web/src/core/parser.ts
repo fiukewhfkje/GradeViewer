@@ -6,6 +6,7 @@ import {
 } from "./model";
 import { descriptor, titleDates } from "./periods";
 import { reportedGradeSupportsTotalPoints } from "./calculator";
+import { deduplicateAssignments } from "./reconcile";
 export type Row = Record<string, unknown>;
 export class ProviderError extends Error {
   constructor(
@@ -76,6 +77,17 @@ export function itemID(r: Row) {
 const kind = (r: Row) => nonempty(r.type) ?? "assignment";
 export const itemKey = (r: Row) =>
   itemID(r) ? `${kind(r)}:${itemID(r)}` : undefined;
+function matchedItemFields(item: Row, includeAlias = true): Record<string, string> {
+  const key = itemKey(item);
+  if (!key) return {};
+  const alias = nonempty(item.id);
+  return {
+    matched_item: key,
+    ...(includeAlias && alias && alias !== itemID(item)
+      ? { matched_item_alias: `${kind(item)}:${alias}` }
+      : {}),
+  };
+}
 function raw(r: Row, keys: string[]) {
   return Object.fromEntries(
     keys.flatMap((k) => (text(r[k]) === undefined ? [] : [[k, text(r[k])!]])),
@@ -145,8 +157,14 @@ export function assignmentMetadata(
     return;
   const result = {
     ...row,
+    fields: row.fields.matched_item
+      ? row.fields
+      : { ...row.fields, ...matchedItemFields(item, id !== itemID(item)) },
     title,
     due: row.due ?? date(item.due),
+    multiplier: number(item.factor) ?? row.multiplier,
+    excluded:
+      item.count_in_grade != null ? !flag(item.count_in_grade) : row.excluded,
     score: {
       ...row.score,
       possible: row.score.possible ?? number(item.max_points),
@@ -203,69 +221,116 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
     ),
     options = p.section.options ? object(p.section.options) : {},
     weighting = options.weighted_grading_categories,
+    weighted = flag(
+      typeof weighting === "string" ? weighting.trim() : weighting,
+    ),
+    knownWeighting =
+      weighting == null ||
+      typeof weighting === "boolean" ||
+      /^(0|1|true|false)$/i.test(nonempty(weighting) ?? ""),
     noCustomWeights = categories.every(
       (category) => category.weight === undefined || category.weight === 0,
     ),
     pointsOnly =
-      (weighting == null ||
-        weighting === false ||
-        ["0", "false"].includes(nonempty(weighting)?.toLowerCase() ?? "")) &&
+      !weighted &&
       noCustomWeights &&
       categories.every(
         (category) => category.method === "points" && category.dropLowest === 0,
       ),
     method =
-      !known || (weighting == null && !noCustomWeights)
+      !known || !knownWeighting || (weighting == null && !noCustomWeights)
         ? "unknown"
-        : weighting === true || flag(weighting)
+        : weighted
           ? "weightedCategories"
           : pointsOnly
             ? "points"
             : "equalCategories";
+  const byItemKey = new Map<string, Row>();
+  const byItemID = new Map<string, Row | null>();
+  const byAliasKey = new Map<
+    string,
+    {
+      item: Row;
+      ambiguous: boolean;
+      points: Set<number>;
+      categories: Set<string>;
+      periods: Set<string>;
+    }
+  >();
+  const itemsByPeriod = new Map<string, Row[]>();
+  for (const item of p.items) {
+    const id = itemID(item)!;
+    const alias = nonempty(item.id);
+    byItemKey.set(itemKey(item)!, item);
+    byItemID.set(id, byItemID.has(id) ? null : item);
+    if (alias !== undefined && id !== alias) {
+      const key = `${kind(item)}:${alias}`;
+      const match = byAliasKey.get(key) ?? {
+        item,
+        ambiguous: false,
+        points: new Set<number>(),
+        categories: new Set<string>(),
+        periods: new Set<string>(),
+      };
+      match.ambiguous ||= itemID(match.item) !== id;
+      match.item = item;
+      const points = number(item.max_points);
+      const category = nonempty(item.grading_category);
+      const period = nonempty(item.grading_period);
+      if (points !== undefined) match.points.add(points);
+      if (category !== undefined) match.categories.add(category);
+      if (period !== undefined) match.periods.add(period);
+      byAliasKey.set(key, match);
+    }
+    const period = text(item.grading_period);
+    if (period !== undefined) {
+      const matches = itemsByPeriod.get(period);
+      if (matches) matches.push(item);
+      else itemsByPeriod.set(period, [item]);
+    }
+  }
+  function agrees<T>(evidence: Set<T>, value: T | undefined) {
+    return (
+      value === undefined ||
+      !evidence.size ||
+      (evidence.size === 1 && evidence.has(value))
+    );
+  }
+  const matchFields = (item: Row) => {
+    const fields = matchedItemFields(item);
+    const alias = fields.matched_item_alias;
+    if (alias && (byItemKey.has(alias) || byAliasKey.get(alias)?.ambiguous))
+      delete fields.matched_item_alias;
+    return fields;
+  };
   const metadata = (r: Row, period: string): Row => {
     const id = nonempty(r.assignment_id)!,
       key = `${kind(r)}:${id}`,
-      ok = (x: Row) =>
-        compatible(
-          x,
-          id,
-          kind(r),
-          number(r.max_points),
-          nonempty(r.category_id),
-          period,
-        );
-    const primary = p.items.filter((x) => itemKey(x) === key).at(-1);
+      points = number(r.max_points),
+      category = nonempty(r.category_id),
+      ok = (x: Row) => compatible(x, id, kind(r), points, category, period);
+    const primary = byItemKey.get(key);
     if (primary) return ok(primary) ? primary : {};
-    const nodes = p.items.filter((x) => itemID(x) === id);
+    const node = byItemID.get(id);
     if (
-      nodes.length === 1 &&
-      !["assignment", "discussion", "assessment"].includes(kind(nodes[0])) &&
-      ok(nodes[0])
+      node &&
+      !["assignment", "discussion", "assessment"].includes(kind(node)) &&
+      ok(node)
     )
-      return nodes[0];
-    const aliases = p.items.filter(
-      (x) =>
-        itemID(x) !== nonempty(x.id) && `${kind(x)}:${nonempty(x.id)}` === key,
-    );
-    return aliases.length &&
-      new Set(aliases.map(itemKey)).size === 1 &&
-      aliases.every(ok)
-      ? aliases.at(-1)!
+      return node;
+    const alias = byAliasKey.get(key);
+    return alias &&
+      !alias.ambiguous &&
+      ok(alias.item) &&
+      agrees(alias.points, points) &&
+      agrees(alias.categories, category) &&
+      agrees(alias.periods, period.replace(/^p/, ""))
+      ? alias.item
       : {};
   };
-  const catalog = p.items.map((item) => ({
-    id: `schoology:${p.owner}:catalog:${kind(item)}:${itemID(item)}`,
-    title: nonempty(item.title) ?? "Untitled assignment",
-    categoryID: categoryID(item.grading_category),
-    due: date(item.due),
-    score: { possible: number(item.max_points), excused: false },
-    multiplier: number(item.factor) ?? 1,
-    excluded: item.count_in_grade != null && !flag(item.count_in_grade),
-    fields: raw(item, ["id", "grade_item_id", "type", "grading_period"]),
-  }));
   const finals =
       grades.final_grade == null ? [] : collection(grades.final_grade),
-    periods = collection(grades.period),
+    periods = [...collection(grades.period)],
     ids = new Set(periods.map((r) => nonempty(r.period_id)));
   for (const final of finals) {
     const id = nonempty(final.period_id);
@@ -337,7 +402,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
       const v = nonempty(meta[key] ?? period[key]);
       if (v)
         fields[`period_${key}_date_only`] = String(
-          /^\d{4}-\d{2}-\d{2}(?: 00:00:00)?$/.test(v),
+          /^\d{4}-\d{2}-\d{2}(?:[ T]00:00:00(?:\.0+)?)?$/.test(v),
         );
     }
     if (
@@ -357,9 +422,10 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
       rows = collection(wrapped);
     if (rows.some((r) => !nonempty(r.assignment_id)))
       throw new ProviderError("malformed");
-    const assignments: Assignment[] = rows.map((r) => {
+    const items = rows.map((r) => metadata(r, id));
+    const assignments: Assignment[] = rows.map((r, index) => {
       const node = nonempty(r.assignment_id)!,
-        item = metadata(r, id),
+        item = items[index],
         exception = number(r.exception) ?? 0;
       return {
         id: `schoology:${p.owner}:${id}:${kind(r)}:${node}`,
@@ -381,25 +447,26 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
         },
         multiplier: number(item.factor) ?? 1,
         excluded: item.count_in_grade != null && !flag(item.count_in_grade),
-        fields: raw(r, [
-          "assignment_id",
-          "type",
-          "category_id",
-          "exception",
-          "grade",
-          "scale_id",
-          "scale_type",
-          "timestamp",
-        ]),
+        fields: {
+          ...raw(r, [
+            "assignment_id",
+            "type",
+            "category_id",
+            "exception",
+            "grade",
+            "scale_id",
+            "scale_type",
+            "timestamp",
+          ]),
+          ...matchFields(item),
+        },
       };
     });
     const existing = new Set(
         rows.map((r) => `${kind(r)}:${nonempty(r.assignment_id)}`),
       ),
-      represented = new Set(rows.map((r) => itemKey(metadata(r, id))));
-    for (const item of p.items.filter(
-      (x) => text(x.grading_period) === id.replace(/^p/, ""),
-    )) {
+      represented = new Set(items.map(itemKey));
+    for (const item of itemsByPeriod.get(id.replace(/^p/, "")) ?? []) {
       if (
         !itemID(item) ||
         existing.has(itemKey(item)!) ||
@@ -414,7 +481,11 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
         score: { possible: number(item.max_points), excused: false },
         multiplier: number(item.factor) ?? 1,
         excluded: item.count_in_grade != null && !flag(item.count_in_grade),
-        fields: { assignment_id: itemID(item)!, type: kind(item) },
+        fields: {
+          assignment_id: itemID(item)!,
+          type: kind(item),
+          ...matchFields(item),
+        },
       });
     }
     const course: SourceCourse = {
@@ -428,18 +499,19 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
         start: date(meta.start ?? period.start) ?? dates[0],
         end: date(meta.end ?? period.end) ?? dates[1],
         weight:
-          number(final?.weight) ?? number(meta.weight) ?? number(period.weight),
+          number(final?.weight) ??
+          number(meta.weight) ??
+          number(period.weight),
       },
       grade: {
         percent,
         letter: gradeText && numeric === undefined ? gradeText : undefined,
       },
       categories,
-      assignments,
+      assignments: deduplicateAssignments(assignments, true),
       method,
       fetched: p.fetched ?? Date.now(),
       fields,
-      catalog,
     };
     if (
       descriptor(course).kind === "quarter" &&
