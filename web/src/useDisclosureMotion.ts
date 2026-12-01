@@ -2,20 +2,20 @@ import { useEffect, type RefObject } from "react";
 import { COMPACT_MOTION_QUERY } from "./Appearance";
 
 const phoneSlide = {
-  duration: 100,
-  easing: "cubic-bezier(0.3, 0.15, 0.7, 0.85)",
+  duration: 210,
+  easing: "cubic-bezier(0.25, 0.9, 0.35, 1)",
   fill: "both",
 } as const;
 
-function* followingSettingsRows(details: HTMLDetailsElement, layout: Element) {
-  for (let node: Element | null = details; node; node = node.parentElement) {
+function* followingRows(start: Element, boundary: Element) {
+  for (let node: Element | null = start; node; node = node.parentElement) {
+    if (node === boundary) break;
     for (
       let next = node.nextElementSibling;
       next;
       next = next.nextElementSibling
     )
       yield next;
-    if (node === layout) break;
   }
 }
 
@@ -24,7 +24,7 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
     const container = root.current;
     if (!container) return;
     const compact = matchMedia(COMPACT_MOTION_QUERY);
-    let settingsSlide:
+    let phoneActive:
       | {
           details: HTMLDetailsElement;
           open: boolean;
@@ -32,26 +32,30 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
           finish: () => void;
         }
       | undefined;
-    function slideSettings(details: HTMLDetailsElement, summary: HTMLElement) {
-      const card = details.parentElement;
-      const body = details.querySelector<HTMLElement>(
-        ":scope > .connection-content",
-      );
-      const layout = details.closest(".settings-layout");
-      const surface = card?.querySelector(":scope > .connection-card-surface");
-      const reveal = body?.querySelector(":scope > .connection-reveal");
-      const content = reveal?.querySelector(":scope > .connection-body");
+    function slidePhone(details: HTMLDetailsElement, summary: HTMLElement) {
+      const settings = details.matches(".settings-provider");
+      const card = settings ? details.parentElement : details;
+      const boundary = details.closest("main");
+      const clip = settings
+        ? details.querySelector<HTMLElement>(":scope > .connection-content")
+        : details.querySelector<HTMLElement>(":scope > .disclosure-clip");
+      const content = settings
+        ? clip?.querySelector<HTMLElement>(".connection-body")
+        : clip?.querySelector<HTMLElement>(":scope > .disclosure-body");
+      const surface = settings
+        ? card?.querySelector<HTMLElement>(":scope > .connection-card-surface")
+        : details.querySelector<HTMLElement>(":scope > .disclosure-surface");
       if (
-        !card?.matches(".settings-card") ||
-        !body ||
-        !layout ||
-        !surface ||
-        !reveal ||
-        !content
+        !card ||
+        (settings && !card.matches(".settings-card")) ||
+        !boundary ||
+        !clip ||
+        !content ||
+        !surface
       )
         return false;
 
-      const previous = settingsSlide;
+      const previous = phoneActive;
       const open = !(previous?.details === details
         ? previous.open
         : details.open);
@@ -60,14 +64,14 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
       if (previous?.details === details) {
         previous.open = open;
         details.dataset.disclosureOpen = String(open);
-        body.inert = !open;
+        clip.inert = !open;
         for (const animation of previous.animations) animation.reverse();
         return true;
       }
       previous?.finish();
       details.dataset.disclosureOpen = String(open);
       details.open = true;
-      const height = body.getBoundingClientRect().height;
+      const height = clip.getBoundingClientRect().height;
       if (!height) {
         details.open = open;
         delete details.dataset.disclosureOpen;
@@ -75,50 +79,73 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
       }
 
       const expandedHeight = card.getBoundingClientRect().height;
+      const collapsedRatio = Math.max(
+        0.05,
+        (expandedHeight - height) / expandedHeight,
+      );
+      const followStart = settings
+        ? details
+        : (details.closest(".assignment-category") ?? details);
+      const followers = Array.from(followingRows(followStart, boundary)).filter(
+        (node): node is HTMLElement => node instanceof HTMLElement,
+      );
       card.dataset.disclosureSlide = "";
-      body.inert = !open;
-      const animate = (target: Element, frames: Keyframe[]) => {
-        const animation = target.animate(frames, phoneSlide);
-        if (!open) animation.reverse();
-        return animation;
-      };
+      clip.inert = !open;
+      surface.style.willChange = "transform";
+      content.style.willChange = "transform, opacity";
+      for (const row of followers) row.style.willChange = "transform";
+      void card.offsetHeight;
+
+      const pair = (closed: Keyframe, expanded: Keyframe) =>
+        open ? [closed, expanded] : [expanded, closed];
       const animations = [
-        animate(surface, [
-          {
-            transform: `scaleY(${(expandedHeight - height) / expandedHeight})`,
-          },
-          { transform: "scaleY(1)" },
-        ]),
-        animate(reveal, [
-          { transform: `translateY(-${height}px)` },
-          { transform: "translateY(0)" },
-        ]),
-        animate(content, [
-          { transform: `translateY(${height}px)` },
-          { transform: "translateY(0)" },
-        ]),
-        ...Array.from(followingSettingsRows(details, layout), (row) =>
-          animate(row, [
-            { transform: `translateY(-${height}px)` },
-            { transform: "translateY(0)" },
-          ]),
+        surface.animate(
+          pair(
+            { transform: `scale3d(1, ${collapsedRatio}, 1)` },
+            { transform: "scale3d(1, 1, 1)" },
+          ),
+          phoneSlide,
+        ),
+        content.animate(
+          pair(
+            { transform: `translate3d(0, -${height}px, 0)`, opacity: 0.25 },
+            { transform: "translate3d(0, 0, 0)", opacity: 1 },
+          ),
+          phoneSlide,
+        ),
+        ...followers.map((row) =>
+          row.animate(
+            pair(
+              { transform: `translate3d(0, -${height}px, 0)` },
+              { transform: "translate3d(0, 0, 0)" },
+            ),
+            phoneSlide,
+          ),
         ),
       ];
+      const startTime = animations[0]?.startTime;
+      if (startTime !== null && startTime !== undefined) {
+        for (let i = 1; i < animations.length; i++)
+          animations[i].startTime = startTime;
+      }
       const slide = {
         details,
         open,
         animations,
         finish: () => {
-          if (settingsSlide !== slide) return;
-          settingsSlide = undefined;
+          if (phoneActive !== slide) return;
+          phoneActive = undefined;
           details.open = slide.open;
-          body.inert = false;
+          clip.inert = false;
           delete details.dataset.disclosureOpen;
           delete card.dataset.disclosureSlide;
+          surface.style.willChange = "";
+          content.style.willChange = "";
+          for (const row of followers) row.style.willChange = "";
           for (const animation of animations) animation.cancel();
         },
       };
-      settingsSlide = slide;
+      phoneActive = slide;
       void animations[0].finished.then(slide.finish, slide.finish);
       return true;
     }
@@ -150,7 +177,7 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
         return;
       if (event.target.closest("a, button, input, select, textarea")) return;
       if (compact.matches) {
-        if (slideSettings(details, summary!)) event.preventDefault();
+        if (slidePhone(details, summary!)) event.preventDefault();
         else if (details.open && details.contains(document.activeElement))
           summary!.focus({ preventScroll: true });
         return;
@@ -166,7 +193,9 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
 
       const body = Array.from(details.children).filter(
         (child): child is HTMLElement =>
-          child instanceof HTMLElement && child !== summary,
+          child instanceof HTMLElement &&
+          child !== summary &&
+          !child.matches(".disclosure-surface"),
       );
       details.open = true;
       const style = getComputedStyle(details);
@@ -198,7 +227,7 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
       void animation.finished.then(finish, finish);
     };
     const finishActive = () => {
-      settingsSlide?.finish();
+      phoneActive?.finish();
       for (const entry of [...active.values()]) {
         entry.finish();
         entry.animation.cancel();

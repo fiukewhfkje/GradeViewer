@@ -39,17 +39,9 @@ export function Menu({
   label: string;
   children: ReactNode;
 }) {
-  const pressing = useRef(false);
-  const cleanup = useRef<(() => void) | undefined>(undefined);
   const stopPositioning = useRef<(() => void) | undefined>(undefined);
   const itemsRef = useRef<HTMLDivElement>(null);
-  useEffect(
-    () => () => {
-      cleanup.current?.();
-      stopPositioning.current?.();
-    },
-    [],
-  );
+  useEffect(() => () => stopPositioning.current?.(), []);
   function positionMenu(details: HTMLDetailsElement, items: HTMLDivElement) {
     const summaryRect = details
       .querySelector("summary")
@@ -115,26 +107,6 @@ export function Menu({
           window.removeEventListener("resize", position);
         };
       }}
-      onPointerDown={() => {
-        pressing.current = true;
-        cleanup.current?.();
-        const clear = () => {
-          pressing.current = false;
-          window.removeEventListener("pointerup", clear);
-          window.removeEventListener("pointercancel", clear);
-          cleanup.current = undefined;
-        };
-        cleanup.current = clear;
-        window.addEventListener("pointerup", clear);
-        window.addEventListener("pointercancel", clear);
-      }}
-      onBlur={(e) => {
-        if (
-          !pressing.current &&
-          !e.currentTarget.contains(e.relatedTarget as Node | null)
-        )
-          e.currentTarget.open = false;
-      }}
     >
       <summary aria-label={label}>
         <MoreVertical size={20} aria-hidden="true" />
@@ -143,7 +115,7 @@ export function Menu({
         ref={itemsRef}
         className="menu-items"
         onClick={(e) => {
-          if ((e.target as Element).closest("button")) {
+          if ((e.target as Element).closest("button:not(:disabled)")) {
             const menu = e.currentTarget.parentElement;
             menu?.removeAttribute("open");
             menu?.querySelector("summary")?.focus({ preventScroll: true });

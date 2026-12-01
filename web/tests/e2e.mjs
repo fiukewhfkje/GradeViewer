@@ -971,7 +971,7 @@ try {
           layoutMotion: false,
           rowVisible: true,
           slidDown: true,
-          duration: 100,
+          duration: 210,
         });
         await settleMotion(preview);
         const connect = preview.getByRole("button", {

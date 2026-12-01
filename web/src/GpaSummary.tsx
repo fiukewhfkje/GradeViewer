@@ -218,8 +218,10 @@ export const GpaSummary = memo(function GpaSummary({
               : "Set up"}
         </span>
       </summary>
-      <div className="gpa-content">
-        {result?.weighted !== undefined && (
+      <div className="disclosure-surface" aria-hidden="true" />
+      <div className="disclosure-clip">
+        <div className="gpa-content disclosure-body">
+          {result?.weighted !== undefined && (
           <p className="muted">
             {osu
               ? "Estimate · enter credits from your schedule"
@@ -522,6 +524,7 @@ export const GpaSummary = memo(function GpaSummary({
             </p>
           </>
         )}
+        </div>
       </div>
     </details>
   );

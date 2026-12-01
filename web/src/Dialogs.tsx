@@ -75,10 +75,10 @@ export function Dialog({
     dialog.dataset.closing = "true";
     const animation = dialog.animate(
       [
-        { opacity: 1, transform: "translateY(0) scale(1)" },
-        { opacity: 0, transform: "translateY(6px) scale(0.985)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+        { opacity: 0, transform: "translate3d(0, 8px, 0) scale(0.985)" },
       ],
-      { duration: 120, easing: "ease-out" },
+      { duration: 150, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
     );
     closing.current = animation;
     void animation.finished.then(finish, finish);

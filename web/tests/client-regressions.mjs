@@ -18,10 +18,15 @@ await server.listen();
 const base = "http://127.0.0.1:" + server.httpServer.address().port;
 let browser;
 
-async function check(name, run, routeApi = async () => false) {
+async function check(
+  name,
+  run,
+  routeApi = async () => false,
+  { viewport = { width: 1280, height: 720 }, reducedMotion = "reduce" } = {},
+) {
   const context = await browser.newContext({
-    viewport: { width: 1280, height: 720 },
-    reducedMotion: "reduce",
+    viewport,
+    reducedMotion,
     serviceWorkers: "block",
   });
   try {
@@ -323,6 +328,188 @@ try {
       } else return false;
       return true;
     },
+  );
+
+  await check(
+    "iOS Safari menu touch sequence runs menu items, outside pointerdown closes, and Tab focusin closes",
+    async (page) => {
+      await openBiology(page);
+      const trigger = page.getByLabel("Course options", { exact: true });
+      await trigger.click();
+      await page.locator(".menu[open]").waitFor();
+      await page
+        .getByRole("button", { name: "Final Grade Calculator", exact: true })
+        .evaluate((button) => {
+          const summary = button.closest(".menu").querySelector("summary");
+          button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+          summary.dispatchEvent(
+            new FocusEvent("blur", { bubbles: true, relatedTarget: null }),
+          );
+          button.click();
+        });
+      await page
+        .getByRole("heading", { name: "Final grade", exact: true })
+        .waitFor();
+      await page.getByRole("button", { name: "Back", exact: true }).click();
+      const rowTrigger = page.locator(".assignment .menu summary").first();
+      await rowTrigger.click();
+      await page.locator(".assignment .menu[open]").waitFor();
+      await page
+        .getByRole("button", { name: "Edit Grade", exact: true })
+        .evaluate((button) => {
+          const summary = button.closest(".menu").querySelector("summary");
+          button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+          summary.dispatchEvent(
+            new FocusEvent("blur", { bubbles: true, relatedTarget: null }),
+          );
+          button.click();
+        });
+      await page.getByRole("dialog").waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+
+      await trigger.click();
+      await page.locator(".menu[open]").waitFor();
+      await page.locator(".summary strong").evaluate((el) => {
+        el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      });
+      assert.equal(await page.locator(".menu[open]").count(), 0);
+
+      await trigger.click();
+      await page.locator(".menu[open]").waitFor();
+      await page.locator(".view-all").focus();
+      assert.equal(await page.locator(".menu[open]").count(), 0);
+    },
+    async () => false,
+    { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" },
+  );
+
+  await check(
+    "phone GPU disclosure slides GPA and category cards cleanly without layout animation",
+    async (page) => {
+      const gpaResult = await page.evaluate(async () => {
+        const card = document.querySelector(".gpa-card");
+        const summary = card.querySelector("summary");
+        const surface = card.querySelector(":scope > .disclosure-surface");
+        const clip = card.querySelector(":scope > .disclosure-clip");
+        const body = clip.querySelector(":scope > .disclosure-body");
+        const courses = document.querySelector(".courses");
+        const start = courses.getBoundingClientRect().top;
+        summary.click();
+        const animations = document
+          .querySelector("main")
+          .getAnimations({ subtree: true });
+        const slide = courses
+          .getAnimations()
+          .find((a) => "transform" in a.effect.getKeyframes()[0]);
+        const layoutMotion = animations.some((animation) =>
+          animation.effect
+            .getKeyframes()
+            .some(
+              (frame) =>
+                "height" in frame ||
+                "maxHeight" in frame ||
+                "clipPath" in frame,
+            ),
+        );
+        const sliding = card.hasAttribute("data-disclosure-slide");
+        const positions = [];
+        for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
+          for (const animation of animations) {
+            animation.pause();
+            animation.currentTime =
+              Number(animation.effect.getTiming().duration) * progress;
+          }
+          positions.push(courses.getBoundingClientRect().top);
+        }
+        for (const animation of animations) animation.finish();
+        await Promise.allSettled(animations.map((a) => a.finished));
+        return {
+          open: card.open,
+          sliding,
+          layoutMotion,
+          slidDown:
+            Math.abs(start - positions[0]) < 1 &&
+            positions.every((top, i) => !i || top > positions[i - 1]),
+          duration: slide?.effect.getTiming().duration,
+          settled: !card.hasAttribute("data-disclosure-slide"),
+          willChangeCleared:
+            surface.style.willChange === "" &&
+            body.style.willChange === "" &&
+            courses.style.willChange === "",
+        };
+      });
+      assert.deepEqual(gpaResult, {
+        open: true,
+        sliding: true,
+        layoutMotion: false,
+        slidDown: true,
+        duration: 210,
+        settled: true,
+        willChangeCleared: true,
+      });
+
+      await openBiology(page);
+      await page.locator(".view-all").click();
+      await page.locator(".assignment-group").first().waitFor();
+      const catResult = await page.evaluate(async () => {
+        const cats = document.querySelectorAll(".assignment-category");
+        const card = cats[0].querySelector(".assignment-group");
+        const summary = card.querySelector("summary");
+        const nextCat = cats[1];
+        const start = nextCat.getBoundingClientRect().top;
+        summary.click();
+        const animations = document
+          .querySelector("main")
+          .getAnimations({ subtree: true });
+        const slide = nextCat
+          .getAnimations()
+          .find((a) => "transform" in a.effect.getKeyframes()[0]);
+        const layoutMotion = animations.some((animation) =>
+          animation.effect
+            .getKeyframes()
+            .some(
+              (frame) =>
+                "height" in frame ||
+                "maxHeight" in frame ||
+                "clipPath" in frame,
+            ),
+        );
+        const positions = [];
+        for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
+          for (const animation of animations) {
+            animation.pause();
+            animation.currentTime =
+              Number(animation.effect.getTiming().duration) * progress;
+          }
+          positions.push(nextCat.getBoundingClientRect().top);
+        }
+        for (const animation of animations) animation.finish();
+        await Promise.allSettled(animations.map((a) => a.finished));
+        return {
+          open: card.open,
+          layoutMotion,
+          slidDown:
+            Math.abs(start - positions[0]) < 1 &&
+            positions.every((top, i) => !i || top > positions[i - 1]),
+          duration: slide?.effect.getTiming().duration,
+          clipOverflow: getComputedStyle(
+            card.querySelector(":scope > .disclosure-clip"),
+          ).overflow,
+        };
+      });
+      assert.deepEqual(catResult, {
+        open: true,
+        layoutMotion: false,
+        slidDown: true,
+        duration: 210,
+        clipOverflow: "visible",
+      });
+    },
+    async () => false,
+    { viewport: { width: 390, height: 844 }, reducedMotion: "no-preference" },
   );
 } finally {
   await browser?.close();

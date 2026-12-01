@@ -252,7 +252,7 @@ export function Connection({
             Schoology API key
             <input
               ref={keyInput}
-              autoComplete="off"
+              autoComplete="one-time-code"
               autoCapitalize="none"
               spellCheck={false}
               type="password"
@@ -264,7 +264,7 @@ export function Connection({
           <label>
             Schoology API secret
             <input
-              autoComplete="off"
+              autoComplete="one-time-code"
               autoCapitalize="none"
               spellCheck={false}
               type="password"

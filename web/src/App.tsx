@@ -208,23 +208,40 @@ export default function App() {
   >(undefined);
   useDisclosureMotion(app);
   useEffect(() => {
-    function dismissOutside(event: MouseEvent) {
-      const menu =
-        app.current?.querySelector<HTMLDetailsElement>(".menu[open]");
-      if (menu && !menu.contains(event.target as Node)) menu.open = false;
+    function openMenu() {
+      return app.current?.querySelector<HTMLDetailsElement>(".menu[open]");
+    }
+    function dismissOutside(event: PointerEvent) {
+      const menu = openMenu();
+      if (
+        menu &&
+        event.target instanceof Node &&
+        !menu.contains(event.target)
+      )
+        menu.open = false;
+    }
+    function dismissOnFocusIn(event: FocusEvent) {
+      const menu = openMenu();
+      if (
+        menu &&
+        event.target instanceof Node &&
+        !menu.contains(event.target)
+      )
+        menu.open = false;
     }
     function dismissWithEscape(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      const menu =
-        app.current?.querySelector<HTMLDetailsElement>(".menu[open]");
+      const menu = openMenu();
       if (!menu) return;
       menu.open = false;
       menu.querySelector("summary")?.focus({ preventScroll: true });
     }
-    document.addEventListener("click", dismissOutside);
+    document.addEventListener("pointerdown", dismissOutside, true);
+    document.addEventListener("focusin", dismissOnFocusIn);
     document.addEventListener("keydown", dismissWithEscape);
     return () => {
-      document.removeEventListener("click", dismissOutside);
+      document.removeEventListener("pointerdown", dismissOutside, true);
+      document.removeEventListener("focusin", dismissOnFocusIn);
       document.removeEventListener("keydown", dismissWithEscape);
     };
   }, []);
@@ -1495,7 +1512,12 @@ export default function App() {
               </span>
               {group.id === "total" && <Grade {...c.grade} />}
             </summary>
-            {list(c, true, false, group.rows)}
+            <div className="disclosure-surface" aria-hidden="true" />
+            <div className="disclosure-clip">
+              <div className="disclosure-body">
+                {list(c, true, false, group.rows)}
+              </div>
+            </div>
           </details>
         </div>
       ))
@@ -1805,13 +1827,18 @@ export default function App() {
       setError(errorMessage(e));
     }
   }
-  useEffect(() => {
-    app.current?.scrollTo({ top: 0, behavior: "instant" });
-  }, [tab, selected, view]);
   useLayoutEffect(() => {
     const previous = previousNavigation.current;
     previousNavigation.current = { tab, selected, view, period };
-    if (!content.current?.animate || appearance.reducedMotion) return;
+    if (
+      !previous ||
+      previous.tab !== tab ||
+      previous.selected !== selected ||
+      previous.view !== view
+    )
+      app.current?.scrollTo({ top: 0, behavior: "instant" });
+    const element = content.current;
+    if (!element?.animate || appearance.reducedMotion) return;
     if (
       previous &&
       previous.tab === tab &&
@@ -1831,21 +1858,29 @@ export default function App() {
       (previous.selected !== selected || previous.view !== view);
     const compact = matchMedia(COMPACT_MOTION_QUERY).matches;
     const from = horizontal
-      ? `translateX(${returning ? -8 : 10}px)`
-      : "translateY(6px)";
+      ? `translate3d(${returning ? -18 : 22}px, 0, 0)`
+      : `translate3d(0, ${compact ? 10 : 8}px, 0)`;
 
-    const animation = content.current.animate(
+    element.style.willChange = compact ? "transform" : "transform, opacity";
+    const animation = element.animate(
       compact
-        ? [{ transform: from }, { transform: "translate(0)" }]
+        ? [{ transform: from }, { transform: "translate3d(0, 0, 0)" }]
         : [
             { opacity: 0.55, transform: from },
-            { opacity: 1, transform: "translate(0)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" },
           ],
       compact
-        ? { duration: 170, easing: "cubic-bezier(0.25, 0.65, 0.35, 1)" }
+        ? { duration: 190, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
         : { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
     );
-    return () => animation.cancel();
+    const cleanup = () => {
+      element.style.willChange = "";
+    };
+    void animation.finished.then(cleanup, cleanup);
+    return () => {
+      animation.cancel();
+      cleanup();
+    };
   }, [tab, selected, view, period, appearance.reducedMotion]);
   const locked = !status?.authenticated && !cachedUnlocked;
   const gradesReady =
@@ -2353,6 +2388,10 @@ export default function App() {
                                     invalidateRefresh();
                                     await repository.lock();
                                     hideCache();
+                                    app.current?.scrollTo({
+                                      top: 0,
+                                      behavior: "instant",
+                                    });
                                     broadcast("locked");
                                     await api("logout", {});
                                   } catch (e) {

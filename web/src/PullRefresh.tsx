@@ -34,7 +34,9 @@ export function PullRefresh({
     if (!element) return;
     element.dataset.pulling = String(!active || state.phase === "pulling");
     element.style.transform =
-      active && state.distance ? `translateY(${state.distance}px)` : "";
+      active && state.distance
+        ? `translate3d(0, ${state.distance}px, 0)`
+        : "";
   }, [active, content, state]);
   useEffect(() => {
     const element = container.current;
@@ -220,7 +222,7 @@ export function PullRefresh({
       aria-live="polite"
       data-visible={distance > 0}
       data-phase={phase}
-      style={{ transform: `translateY(${distance - 50}px)` }}
+      style={{ transform: `translate3d(0, ${distance - 50}px, 0)` }}
     >
       <LoadingIndicator
         size={22}
