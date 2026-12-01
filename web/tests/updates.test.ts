@@ -4,6 +4,8 @@ import {
   activateAppUpdate,
   updateMessage,
   isNewAppShell,
+  cleanupAppCaches,
+  readOfficialRelease,
 } from "../src/updates";
 
 function fixture() {
@@ -61,6 +63,55 @@ it("compares shell content identity without offering the running build again", a
   } finally {
     vi.unstubAllGlobals();
   }
+});
+it.each([
+  ["preview", "stable", "releases/latest?channel=preview", "releases/latest"],
+  ["stable", "preview", "releases/latest", "releases/latest?channel=preview"],
+] as const)(
+  "refetches official releases after a deployment switches from %s to %s",
+  async (previous, channel, first, second) => {
+    const cached = {
+      version: "0.2.9",
+      automation: "installed" as const,
+      channel: previous,
+    };
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("old channel unavailable"))
+      .mockResolvedValueOnce({ version: "0.2.9" });
+    await expect(
+      readOfficialRelease(
+        cached,
+        Promise.resolve({ ...cached, channel }),
+        read,
+      ),
+    ).resolves.toEqual({ version: "0.2.9" });
+    expect(read.mock.calls).toEqual([[first], [second]]);
+  },
+);
+
+it("cleans shell caches only after the active controller confirms the running page build", async () => {
+  const worker = (build: string) => ({
+    postMessage: vi.fn((message: { type: string }, ports?: MessagePort[]) => {
+      if (message.type === "SHELL_INFO") ports?.[0].postMessage({ build });
+    }),
+  });
+  const original = worker("v1");
+  const replacement = worker("v2");
+  const container = { controller: original };
+  const cleanup = (build: string) =>
+    cleanupAppCaches(container as unknown as ServiceWorkerContainer, build);
+  await cleanup("v2");
+  expect(original.postMessage).toHaveBeenCalledTimes(1);
+  const oldRequest = cleanup("v1");
+  container.controller = replacement;
+  await oldRequest;
+  expect(original.postMessage).toHaveBeenCalledTimes(2);
+  await cleanup("v2");
+  expect(replacement.postMessage).toHaveBeenLastCalledWith({
+    type: "CLEANUP_CACHES",
+    build: "v2",
+  });
 });
 it("distinguishes official releases, pending deployments, ready shells, missing automation and stalls", () => {
   const installed = { version: "0.1.3", automation: "installed" as const };
@@ -130,6 +181,28 @@ it("reports no update only after checking the server", async () => {
   expect(await checkForAppUpdate(registration)).toBeUndefined();
   expect(reg.update).toHaveBeenCalledOnce();
 });
+it("offers the active controller when its cached shell differs from the open page", async () => {
+  const { registration } = fixture();
+  vi.stubGlobal("document", {
+    querySelector: () => ({ content: "open-build" }),
+  });
+  try {
+    let build = "newer-build";
+    const worker = {
+      state: "activated",
+      postMessage: (message: unknown, ports: MessagePort[]) => {
+        expect(message).toEqual({ type: "SHELL_INFO" });
+        ports[0].postMessage({ build });
+      },
+    } as unknown as ServiceWorker;
+    const container = { controller: worker } as ServiceWorkerContainer;
+    expect(await checkForAppUpdate(registration, container)).toBe(worker);
+    build = "open-build";
+    expect(await checkForAppUpdate(registration, container)).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 it("waits for installation and caching to finish", async () => {
   const { worker, reg, registration } = fixture();
   Object.assign(reg, { installing: worker });
@@ -163,4 +236,34 @@ it("propagates network failures and bounds a stalled installation", async () => 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("rechecks whether reload is safe after the service worker takes control", async () => {
+  const worker = Object.assign(new EventTarget(), { state: "activated" });
+  const container = Object.assign(new EventTarget(), {
+    controller: null as unknown,
+  });
+  const reload = vi.fn();
+  let clean = true;
+  const canReload = vi.fn(() => clean);
+  const result = activateAppUpdate(
+    worker as ServiceWorker,
+    reload,
+    container as ServiceWorkerContainer,
+    canReload,
+  );
+  expect(canReload).not.toHaveBeenCalled();
+  clean = false;
+  container.controller = worker;
+  container.dispatchEvent(new Event("controllerchange"));
+  await expect(result).rejects.toThrow("Update activation postponed.");
+  expect(reload).not.toHaveBeenCalled();
+  clean = true;
+  await activateAppUpdate(
+    worker as ServiceWorker,
+    reload,
+    container as ServiceWorkerContainer,
+    canReload,
+  );
+  expect(reload).toHaveBeenCalledOnce();
 });

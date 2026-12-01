@@ -66,3 +66,9 @@ export function campusHome(input: string) {
     ? portal
     : undefined;
 }
+
+export function campusCaptureHome(input: string) {
+  const portal = observedCampusPortal(input);
+  if (portal && !new URL(input).pathname.startsWith("/campus/SSO/"))
+    return portal;
+}

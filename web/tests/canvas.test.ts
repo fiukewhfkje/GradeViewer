@@ -11,7 +11,8 @@ import {
 import { calculate } from "../src/core/calculator";
 import { estimateGpa, gpaSemesters } from "../src/core/gpa";
 import { PortalService, browserJar } from "../worker/portal";
-import type { PortalBrowser } from "../worker/portal-browser";
+import type { PortalBinding, PortalBrowser } from "../worker/portal-browser";
+import { CredentialVault, type Env } from "../worker/index";
 import { unseal, type Envelope } from "../worker/crypto";
 import { canvasCourses, canvasDetails, canvasState } from "./canvas-fixture";
 import {
@@ -199,17 +200,29 @@ function harness() {
     signedIn = false,
     blocked: CarmenRecoveryStep = "unknown",
     hanging = false,
+    failClose = false,
     networkError: string | undefined,
     rejection: Response | undefined,
+    rotatedCookie = "synthetic-rotated",
     groupOverride: unknown,
     empty = false,
     nextLink: string | undefined;
   const storage = {
     get: async (k: string) => structuredClone(data.get(k)),
-    put: async (k: string, v: unknown) => {
-      data.set(k, structuredClone(v));
+    put: async (key: string | Record<string, unknown>, value?: unknown) => {
+      for (const [k, v] of typeof key === "string"
+        ? ([[key, value]] as const)
+        : Object.entries(key))
+        data.set(k, structuredClone(v));
     },
-    delete: async (k: string) => data.delete(k),
+    delete: async (keys: string | string[]) => {
+      for (const key of [keys].flat()) data.delete(key);
+    },
+    async transaction(
+      fn: (storage: DurableObjectTransaction) => Promise<unknown>,
+    ) {
+      return fn(this as unknown as DurableObjectTransaction);
+    },
     getAlarm: async () => alarm,
     setAlarm: async (n: number) => {
       alarm = n;
@@ -235,6 +248,7 @@ function harness() {
         },
         recoveryStep: async () => blocked,
         close: async () => {
+          if (failClose) throw new Error("synthetic close failure");
           closed++;
         },
       };
@@ -281,7 +295,9 @@ function harness() {
           headers: [
             [
               "Set-Cookie",
-              "_normandy_session=synthetic-rotated; Path=/; Secure; HttpOnly",
+              "_normandy_session=" +
+                rotatedCookie +
+                "; Path=/; Secure; HttpOnly",
             ],
             [
               "Set-Cookie",
@@ -318,6 +334,8 @@ function harness() {
   );
   return {
     service,
+    storage,
+    upstream,
     data,
     calls,
     get browsers() {
@@ -341,6 +359,9 @@ function harness() {
     hang: () => {
       hanging = true;
     },
+    failClose: (value: boolean) => {
+      failClose = value;
+    },
     network: (name: string) => {
       networkError = name;
     },
@@ -349,6 +370,9 @@ function harness() {
     },
     reject: (response: Response) => {
       rejection = response;
+    },
+    rotateCookie: (value: string) => {
+      rotatedCookie = value;
     },
     overrideGroups: (value: unknown) => {
       groupOverride = value;
@@ -372,6 +396,39 @@ async function connect(h: ReturnType<typeof harness>) {
   await h.service.handle("finish");
 }
 describe("encrypted Carmen session and HTTP maintenance", () => {
+  it.each(["server", "network", "json", "profile schema", "detail schema"])(
+    "keeps the saved Carmen session on %s failure",
+    async (failure) => {
+      const h = harness();
+      await connect(h);
+      const saved = async () => {
+        const { connection } = await unseal<{
+          connection: { jar: unknown; state: unknown };
+        }>(
+          h.data.get("portal-carmen") as Envelope,
+          "synthetic-app-password-12345",
+        );
+        return { jar: connection.jar, state: connection.state };
+      };
+      const prior = await saved();
+      const headers = {
+        "Content-Type": "application/json",
+        "Set-Cookie": "_normandy_session=; Path=/; Max-Age=0",
+      };
+      if (failure === "server")
+        h.reject(new Response(null, { status: 503, headers }));
+      if (failure === "network") h.network("TypeError");
+      if (failure === "json") h.reject(new Response("{", { headers }));
+      if (failure === "profile schema")
+        h.reject(Response.json({}, { headers }));
+      if (failure === "detail schema") {
+        h.rotateCookie("synthetic-new-session");
+        h.overrideGroups({});
+      }
+      await expect(h.service.handle("snapshot")).rejects.toThrow();
+      expect(await saved()).toEqual(prior);
+    },
+  );
   it("records an initial HTML verification rejection without inventing a permission error or opening recovery", async () => {
     const h = harness();
     await h.service.handle("start");
@@ -690,6 +747,145 @@ describe("encrypted Carmen session and HTTP maintenance", () => {
     await h.service.expire();
     expect(h.browsers).toBe(4);
   });
+  it("retries closing a silent recovery session from the alarm", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    const h = harness();
+    await connect(h);
+    h.fail(401);
+    h.failClose(true);
+    vi.setSystemTime(now + 90 * 60_000);
+    h.alarm();
+    await h.service.expire();
+    expect(h.closed).toBe(1);
+    expect(h.scheduledAlarm).toBe(Date.now() + 30_000);
+    expect((await h.service.status()).diagnostics?.currentFailure?.code).toBe(
+      "recoveryCleanupFailed",
+    );
+    h.failClose(false);
+    vi.setSystemTime(Date.now() + 30_000);
+    h.alarm();
+    await h.service.expire();
+    expect(h.closed).toBe(2);
+    expect(h.scheduledAlarm).toBeNull();
+  });
+  it.each([
+    { action: "start", outcome: "closing" },
+    { action: "recovery", outcome: "closing" },
+    { action: "recovery", outcome: "rejected" },
+  ])("accounts for late $action acquisition with outcome $outcome", async ({
+    action, outcome,
+  }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const h = harness();
+    const password = "synthetic-app-password-12345";
+    const recovery = action === "recovery";
+    const reserve = recovery ? 60_000 : 240_000;
+    if (recovery) {
+      await connect(h);
+      h.fail(401);
+      vi.setSystemTime(now + 90 * 60_000);
+      h.alarm();
+    }
+    const budget = () => h.data.get("portal-browser-budget") as {
+      browserMs: number;
+      renewalMs?: number;
+      recoveryHistory?: { at: number; ms: number }[];
+    };
+    const before = budget()?.browserMs ?? 0;
+    const background: Promise<unknown>[] = [];
+    let resolveAcquisition!: (session: BrowserRunAcquireResult) => void;
+    let rejectAcquisition!: (error: Error) => void;
+    const late = new Promise<BrowserRunAcquireResult>((resolve, reject) => {
+      resolveAcquisition = resolve;
+      rejectAcquisition = reject;
+    });
+    const acquire = vi.fn(() => late);
+    const closeSession = vi.fn<PortalBinding["closeSession"]>()
+      .mockResolvedValueOnce({ status: "closing" })
+      .mockResolvedValue({ status: "closed" });
+    class Vault extends CredentialVault {
+      protected upstream = h.upstream;
+    }
+    const vault = new Vault({
+      storage: h.storage,
+      waitUntil: (task: Promise<unknown>) => background.push(task),
+    } as unknown as DurableObjectState, {
+      APP_PASSWORD: password,
+      BROWSER: { acquire, closeSession } as unknown as PortalBinding,
+    } as Env);
+    let cookie = "";
+    const send = (route: string, data: unknown = {}) => vault.fetch(
+      new Request("https://fixture.test/api/" + route, {
+        method: "POST",
+        headers: {
+          Origin: "https://fixture.test",
+          "Content-Type": "application/json",
+          Cookie: cookie,
+        },
+        body: JSON.stringify(data),
+      }),
+    );
+    const login = await send("login", { password });
+    cookie = login.headers.get("Set-Cookie")!.split(";")[0];
+    const attempt = recovery ? vault.alarm() : send("carmen/start");
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(15_000);
+    const response = await attempt;
+    if (response) {
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ error: "browserUnavailable" });
+    }
+    expect(budget().browserMs).toBe(before + reserve);
+    if (recovery) {
+      expect(budget().renewalMs).toBe(reserve);
+      expect(budget().recoveryHistory).toEqual([{ at: expect.any(Number), ms: reserve }]);
+    }
+    expect(background).toHaveLength(1);
+    expect((await send("carmen/start")).status).toBe(503);
+    expect(acquire).toHaveBeenCalledOnce();
+    if (outcome === "rejected") {
+      rejectAcquisition(new Error("synthetic acquisition rejection"));
+      await Promise.all(background);
+      expect(budget()).toMatchObject({
+        browserMs: before, renewalMs: 0, recoveryHistory: [{ ms: 0 }],
+      });
+      expect(closeSession).not.toHaveBeenCalled();
+      return;
+    }
+    const id = "synthetic-late";
+    resolveAcquisition({ sessionId: id });
+    await Promise.all(background);
+    const saved = async () => (await unseal<{
+      connection: { closing?: { started: number } };
+    }>(h.data.get("portal-carmen") as Envelope, password)).connection;
+    expect(closeSession.mock.calls).toEqual([[id]]);
+    expect(budget().browserMs).toBe(before + reserve);
+    const connection = await saved();
+    expect(connection.closing).toMatchObject({
+      id, attempts: 1, ...(recovery && { recovery: true }),
+    });
+    if (recovery) {
+      expect(connection).toHaveProperty("maintenancePaused", true);
+      expect(connection).not.toHaveProperty("nextMaintenance");
+    }
+    const cleanupDeadline = (recovery ? connection.closing!.started : Date.now()) + 30_000;
+    expect(h.scheduledAlarm).toBe(cleanupDeadline);
+    vi.setSystemTime(h.scheduledAlarm!);
+    h.alarm();
+    await vault.alarm();
+    expect(closeSession.mock.calls).toEqual([[id], [id]]);
+    expect(await saved()).not.toHaveProperty("closing");
+    const used = Date.now() - connection.closing!.started;
+    expect(budget().browserMs).toBe(before + used);
+    if (recovery) {
+      expect(budget().renewalMs).toBe(used);
+      expect(budget().recoveryHistory).toEqual([
+        { at: connection.closing!.started, ms: used },
+      ]);
+    }
+  });
   it("retains bounded diagnostics and distinguishes a scheduled check from a failure", () => {
     const d = newCarmenDiagnostics(now);
     for (let i = 0; i < 100; i++)
@@ -889,4 +1085,34 @@ it("clears disconnected Schoology preferences in another browser while retaining
   } finally {
     await repository.clear();
   }
+});
+
+it("ignores key order and unused fields when comparing equivalent Canvas enrollments", () => {
+  const d = canvasDetails();
+  const enrollment = d["101:enrollments"][0];
+  d["101:enrollments"].push({
+    ...enrollment,
+    grades: {
+      final_grade: "E",
+      final_score: 35,
+      current_grade: "B",
+      current_score: 86,
+      unposted_current_score: 15,
+    },
+  });
+  expect(parse(d)[0].grade).toEqual({ percent: 86, letter: "B" });
+});
+
+it("preserves only posted nonnumeric Canvas grades without a numeric score", () => {
+  const d = canvasDetails();
+  const submission = d["101:groups"][0].assignments[0].submission;
+  Object.assign(submission, { score: null, grade: "P" });
+  expect(parse(d)[0].assignments[0].score).toMatchObject({
+    earned: undefined,
+    letter: "P",
+  });
+  Object.assign(submission, { grade: "80" });
+  expect(parse(d)[0].assignments[0].score.letter).toBeUndefined();
+  Object.assign(submission, { grade: "P", posted_at: null });
+  expect(parse(d)[0].assignments[0].score.letter).toBeUndefined();
 });

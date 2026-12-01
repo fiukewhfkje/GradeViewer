@@ -18,7 +18,8 @@ import {
 import { gpaSemesters, estimateGpa } from "../src/core/gpa";
 import { syntheticCourses } from "./schoology-fixture";
 import { recentProgression } from "../src/core/progression";
-import { PortalService, browserJar, campusURL } from "../worker/portal";
+import { PortalService, browserJar } from "../worker/portal";
+import { campusURL, observedCampusPortal } from "../worker/campus-url";
 import type { PortalBinding, PortalBrowser } from "../worker/portal-browser";
 import { portalBrowser } from "../worker/portal-browser";
 import { seal, unseal, type Envelope } from "../worker/crypto";
@@ -349,18 +350,30 @@ function harness(withBinding = false) {
     closed = 0;
   let identity: string | undefined = "101",
     studentNumber: string | undefined,
+    duringProfile: (() => void) | undefined,
     failure = false,
     rosterFailure: ((request: Request) => Response) | undefined,
+    gradesResponse: ((request: Request) => Response) | undefined,
     unavailable = false,
     malformed = false;
   let alarmAt: number | undefined;
   const calls: string[] = [];
   const storage = {
     get: async (k: string) => structuredClone(data.get(k)),
-    put: async (k: string, v: unknown) => {
-      data.set(k, structuredClone(v));
+    put: async (key: string | Record<string, unknown>, value?: unknown) => {
+      for (const [k, v] of typeof key === "string"
+        ? ([[key, value]] as const)
+        : Object.entries(key))
+        data.set(k, structuredClone(v));
     },
-    delete: async (k: string) => data.delete(k),
+    delete: async (keys: string | string[]) => {
+      for (const key of [keys].flat()) data.delete(key);
+    },
+    async transaction(
+      fn: (storage: DurableObjectTransaction) => Promise<unknown>,
+    ) {
+      return fn(this as unknown as DurableObjectTransaction);
+    },
     setAlarm: async (at: number) => {
       alarmAt = at;
     },
@@ -380,9 +393,10 @@ function harness(withBinding = false) {
       );
     }
     if (u.pathname.endsWith("/grades"))
-      return unavailable
-        ? Response.json({}, { status: 503 })
-        : Response.json(campusSummary);
+      return gradesResponse?.(req) ??
+        (unavailable
+          ? Response.json({}, { status: 503 })
+          : Response.json(campusSummary));
     if (u.pathname.endsWith("/detail/100"))
       return Response.json(malformed ? [] : campusDetail);
     return Response.json({}, { status: 404 });
@@ -399,7 +413,10 @@ function harness(withBinding = false) {
           navigations.push(url);
         },
         studentPortal: async () => selectedPortal,
-        studentNumber: async () => studentNumber,
+        studentNumber: async () => {
+          duringProfile?.();
+          return studentNumber;
+        },
         url: () => campusPortal,
         ready: async () => {},
         close: async () => {
@@ -420,6 +437,7 @@ function harness(withBinding = false) {
         },
         closeSession: async () => {
           closed++;
+          return { status: "closed" };
         },
       } as unknown as PortalBinding)
     : undefined;
@@ -443,11 +461,17 @@ function harness(withBinding = false) {
       identity = undefined;
       studentNumber = value;
     },
+    duringProfile: (change?: () => void) => {
+      duringProfile = change;
+    },
     setUnavailable: (value: boolean) => {
       unavailable = value;
     },
     setRosterFailure: (response?: (request: Request) => Response) => {
       rosterFailure = response;
+    },
+    setGradesResponse: (response: (request: Request) => Response) => {
+      gradesResponse = response;
     },
     selectPortal: (url?: string) => {
       selectedPortal = url;
@@ -666,9 +690,8 @@ describe("encrypted IC session and selected snapshots", () => {
       vi.setSystemTime(now + 20 * 60000);
       await h.service.expire();
       expect(h.calls).toEqual([
-        profileBound
-          ? "/campus/resources/portal/grades"
-          : "/campus/resources/portal/roster",
+        "/campus/resources/portal/roster",
+        ...(profileBound ? ["/campus/resources/portal/grades"] : []),
       ]);
       expect(h.browserCalls()).toBe(browsers);
       expect((await h.service.status()).diagnostics?.backgroundChecks).toBe(1);
@@ -769,6 +792,230 @@ describe("encrypted IC session and selected snapshots", () => {
       selected: ["1:100"],
     });
     expect(h.closed()).toBe(2);
+  });
+  it("retains a rotated roster cookie for the next profile-bound refresh", async () => {
+    const h = harness(true);
+    h.setStudentNumber("123456");
+    await h.service.handle("start", { portal: campusPortal });
+    await h.service.handle("finish");
+    h.setRosterFailure(() =>
+      Response.json([{ sectionID: 100 }], {
+        headers: {
+          "Set-Cookie": "JSESSIONID=synthetic-rotated; Path=/campus; Secure",
+        },
+      }),
+    );
+    await h.service.handle("select", { selected: ["1:100"] });
+    h.setRosterFailure((request) => {
+      expect(request.headers.get("Cookie")).toContain(
+        "JSESSIONID=synthetic-rotated",
+      );
+      return Response.json({ studentNumber: "123456" });
+    });
+    expect(await h.service.handle("snapshot")).toMatchObject({
+      courses: [expect.anything()],
+    });
+  });
+  it.each(["snapshot", "maintenance"])(
+    "discards IC cookies from a rejected identity during %s before the next roster read",
+    async (action) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(now);
+      const h = harness(true);
+      h.setStudentNumber("123456");
+      await h.service.handle("start", { portal: campusPortal });
+      await h.service.handle("finish");
+      await h.service.handle("select", { selected: ["1:100"] });
+      const saved = async () =>
+        (await unseal<{ connection: { jar: unknown; state: unknown } }>(
+          h.data.get("portal-campus") as Envelope,
+          "synthetic-owner-password-123456",
+        )).connection;
+      const before = await saved();
+      const rejected = "synthetic-other-student-session";
+      h.setRosterFailure(() => Response.json({ studentNumber: "234567" }, {
+        headers: { "Set-Cookie": "JSESSIONID=" + rejected + "; Path=/campus; Secure" },
+      }));
+      h.calls.length = 0;
+      if (action === "snapshot") {
+        await expect(h.service.handle("snapshot")).rejects.toMatchObject({
+          code: "portalAccountChanged",
+        });
+      } else {
+        vi.setSystemTime(now + 20 * 60_000);
+        await h.service.expire();
+        expect((await h.service.status()).needsReconnect).toBe(true);
+        expect((await h.service.status()).diagnostics?.currentFailure?.code)
+          .toBe("portalAccountChanged");
+      }
+      expect(h.calls).toEqual(["/campus/resources/portal/roster"]);
+      expect(await saved()).toMatchObject({ jar: before.jar, state: before.state });
+      const noIdentity = vi.fn((request: Request) => {
+        expect(request.headers.get("Cookie")).toContain(campusState.cookies[0].value);
+        expect(request.headers.get("Cookie")).not.toContain(rejected);
+        return Response.json([{ sectionID: 100 }]);
+      });
+      h.setRosterFailure(noIdentity);
+      expect(await h.service.handle("snapshot")).toMatchObject({
+        courses: [expect.objectContaining({ grade: expect.anything() })],
+      });
+      expect(noIdentity).toHaveBeenCalledOnce();
+    },
+  );
+  it.each(["sign-in", "recovery"])(
+    "keeps cookies rotated by profile-bound IC grade reads during %s",
+    async (action) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(now);
+      const h = harness(true);
+      h.setStudentNumber("123456");
+      await h.service.handle("start", { portal: campusPortal });
+      h.data.set("portal-campus-entry", campusEntry);
+      const original = campusState.cookies[0].value;
+      const captured = action === "sign-in" ? original : "synthetic-browser-recovered";
+      if (action === "recovery") {
+        await h.service.handle("finish");
+        await h.service.handle("select", { selected: ["1:100"] });
+        const restored = structuredClone(campusState);
+        restored.cookies[0].value = captured;
+        h.setBrowserState(restored);
+        h.setRosterFailure((request) =>
+          request.headers.get("Cookie")?.includes("JSESSIONID=" + original)
+            ? new Response(null, { status: 401 })
+            : Response.json([{ sectionID: 100 }]),
+        );
+      }
+      const rotated = "synthetic-grade-rotated";
+      let issued = false;
+      h.setGradesResponse((request) => {
+        const cookie = request.headers.get("Cookie") ?? "";
+        if (!issued && cookie.includes("JSESSIONID=" + captured)) {
+          issued = true;
+          return Response.json(campusSummary, {
+            headers: { "Set-Cookie": "JSESSIONID=" + rotated + "; Path=/campus; Secure" },
+          });
+        }
+        return cookie.includes("JSESSIONID=" + rotated)
+          ? Response.json(campusSummary)
+          : new Response(null, { status: 401 });
+      });
+      if (action === "sign-in") {
+        await h.service.handle("finish");
+        await h.service.handle("select", { selected: ["1:100"] });
+      } else {
+        vi.setSystemTime(now + 20 * 60_000);
+        await h.service.expire();
+        expect((await h.service.status()).diagnostics?.recoveriesSucceeded).toBe(1);
+      }
+      expect(issued).toBe(true);
+      expect(await h.service.handle("snapshot")).toMatchObject({
+        courses: [expect.objectContaining({ grade: expect.anything() })],
+      });
+    },
+  );
+  it("rejects a district session change during profile capture and saves the verified browser cookies", async () => {
+    const h = harness(true);
+    h.setStudentNumber("123456");
+    await h.service.handle("start", { portal: campusPortal });
+    const switched = structuredClone(campusState);
+    switched.cookies[0].value = "synthetic-switched";
+    h.duringProfile(() => {
+      h.setBrowserState(switched);
+      h.setStudentNumber("234567");
+    });
+    await expect(h.service.handle("finish")).rejects.toThrow(
+      "portalSessionUnverified",
+    );
+    expect(h.calls).toEqual([]);
+    expect((await h.service.status()).connected).toBe(false);
+
+    h.duringProfile();
+    h.setBrowserState(campusState);
+    h.setStudentNumber("123456");
+    h.setRosterFailure((request) => {
+      expect(request.headers.get("Cookie")).toContain(
+        campusState.cookies[0].value,
+      );
+      return Response.json([{ sectionID: 100 }], {
+        headers: {
+          "Set-Cookie": "JSESSIONID=synthetic-probe; Path=/campus; Secure",
+        },
+      });
+    });
+    expect(await h.service.handle("finish")).toMatchObject({
+      state: "connected",
+    });
+    const saved = await unseal<{
+      connection: {
+        profileAccount: string;
+        state: typeof campusState;
+        jar: { cookies: { value: string }[] };
+      };
+    }>(
+      h.data.get("portal-campus") as Envelope,
+      "synthetic-owner-password-123456",
+    );
+    expect(saved.connection.profileAccount).toBeTruthy();
+    expect(saved.connection.state.cookies).toContainEqual(
+      campusState.cookies[0],
+    );
+    expect(
+      saved.connection.jar.cookies.map((cookie) => cookie.value),
+    ).toContain(campusState.cookies[0].value);
+    expect(
+      saved.connection.jar.cookies.map((cookie) => cookie.value),
+    ).not.toContain("synthetic-probe");
+  });
+  it.each([
+    [403, "portalAccessDenied"],
+    [502, "portalUnavailable"],
+    [503, "portalUnavailable"],
+  ])(
+    "keeps a profile-bound selection and skips recovery after roster HTTP %i",
+    async (status, code) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(now);
+      const h = harness(true);
+      h.setStudentNumber("123456");
+      await h.service.handle("start", { portal: campusPortal });
+      h.data.set("portal-campus-entry", campusEntry);
+      await h.service.handle("finish");
+      await h.service.handle("select", { selected: ["1:100"] });
+      const { lastVerified } = await h.service.status();
+      const browsers = h.browserCalls();
+      h.calls.length = 0;
+      h.setRosterFailure(() => new Response(null, { status }));
+      vi.setSystemTime(now + 20 * 60_000);
+      await h.service.expire();
+      expect(h.calls).toEqual(["/campus/resources/portal/roster"]);
+      expect(h.browserCalls()).toBe(browsers);
+      await expect(h.service.handle("snapshot")).rejects.toMatchObject({
+        code,
+      });
+      expect(h.browserCalls()).toBe(browsers);
+      expect(await h.service.status()).toMatchObject({
+        lastVerified,
+        selected: ["1:100"],
+      });
+    },
+  );
+  it("rejects multiple identifiable roster students before reading grades", async () => {
+    const h = harness(true);
+    h.setStudentNumber("123456");
+    await h.service.handle("start", { portal: campusPortal });
+    await h.service.handle("finish");
+    h.calls.length = 0;
+    h.setRosterFailure(() =>
+      Response.json([
+        { studentNumber: "123456", personID: "101" },
+        { student: { studentNumber: "234567", personID: "202" } },
+      ]),
+    );
+    await expect(h.service.handle("snapshot")).rejects.toMatchObject({
+      status: 409,
+      code: "portalMultipleStudents",
+    });
+    expect(h.calls).toEqual(["/campus/resources/portal/roster"]);
   });
   it("stages sign-in, verifies identity, encrypts cookies and reads only selected sectionID details", async () => {
     const h = harness();
@@ -924,10 +1171,20 @@ describe("IC account reset and local privacy", () => {
     await h.service.handle("finish");
     const storage = {
       get: async (k: string) => structuredClone(h.data.get(k)),
-      put: async (k: string, v: unknown) => {
-        h.data.set(k, structuredClone(v));
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string"
+          ? ([[key, value]] as const)
+          : Object.entries(key))
+          h.data.set(k, structuredClone(v));
       },
-      delete: async (k: string) => h.data.delete(k),
+      delete: async (keys: string | string[]) => {
+        for (const key of [keys].flat()) h.data.delete(key);
+      },
+      async transaction(
+        fn: (storage: DurableObjectTransaction) => Promise<unknown>,
+      ) {
+        return fn(this as unknown as DurableObjectTransaction);
+      },
     } as unknown as DurableObjectStorage;
     const changed = new PortalService(
       storage,
@@ -1012,7 +1269,6 @@ describe("district finder sign-in and modern Student URLs", () => {
     expect((await h.service.status()).connected).toBe(true);
   });
   it("recognizes the historical modern home and safely discards transient SAML fields", async () => {
-    const { observedCampusPortal } = await import("../worker/campus-url");
     const modern =
       "https://fixture.infinitecampus.org/campus/nav-wrapper/student/portal/student/home?appName=fixture";
     expect(campusURL(modern).href).toBe(modern);
@@ -1037,4 +1293,22 @@ describe("district finder sign-in and modern Student URLs", () => {
       ),
     ).toBeUndefined();
   });
+});
+
+it("applies a declared drop rule to unweighted Campus points and rejects malformed explicit drops", () => {
+  const detail = structuredClone(campusDetail);
+  const category = detail.details[0].categories[0];
+  category.assignments.push({
+    ...category.assignments[0],
+    objectSectionID: 8,
+    scorePoints: 1,
+  });
+  const parse = () =>
+    parseCampus(campusSummary, { "100": detail }, ["1:100"], "account", now);
+  Object.assign(category, { dropLowest: 1 });
+  const [course] = parse();
+  expect(course.method).toBe("points");
+  expect(calculate(course)).toBe(90);
+  Object.assign(category, { dropLowest: "unsupported" });
+  expect(parse).toThrow();
 });

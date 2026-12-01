@@ -1,5 +1,5 @@
 import Link from "http-link-header";
-import { ApiError } from "./provider";
+import { ApiError, cancelBody } from "./provider";
 import type { CookieJar } from "tough-cookie";
 export const canvasOrigin = "https://osu.instructure.com";
 export const canvasCoursesPath =
@@ -37,7 +37,7 @@ export async function canvasRejection(response: Response) {
         ? "html"
         : "other";
   if (response.headers.get("cf-mitigated") === "challenge") {
-    await response.body?.cancel();
+    await cancelBody(response.body);
     return { responseType, reason: "challenge" } as const;
   }
 
@@ -49,7 +49,9 @@ export async function canvasRejection(response: Response) {
     while (reader && size < 8192) {
       const { done, value } = await reader.read();
       if (done) break;
-      text += decoder.decode(value.subarray(0, 8192 - size), { stream: true });
+      text += decoder.decode(value.subarray(0, 8192 - size), {
+        stream: true,
+      });
       size += value.length;
     }
   } catch {
@@ -102,6 +104,8 @@ export function canvasAllowed(u: URL) {
   ]);
   return (
     [...u.searchParams.keys()].every((k) => allowed.has(k)) &&
+    u.searchParams.getAll("per_page").length <= 1 &&
+    u.searchParams.getAll("page").length <= 1 &&
     (!u.searchParams.has("per_page") ||
       /^[1-9]\d{0,2}$/.test(u.searchParams.get("per_page")!)) &&
     (!u.searchParams.has("page") ||

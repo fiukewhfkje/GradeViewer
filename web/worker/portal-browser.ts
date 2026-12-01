@@ -1,4 +1,8 @@
-import { campusHome, campusLogin, observedCampusPortal } from "./campus-url";
+import {
+  campusCaptureHome,
+  campusLogin,
+  observedCampusPortal,
+} from "./campus-url";
 import { ApiError } from "./provider";
 import type {
   BrowserWorker,
@@ -7,7 +11,8 @@ import type {
 } from "@cloudflare/playwright";
 import type { CarmenRecoveryStep } from "../src/core/carmen-diagnostics";
 export type PortalBinding = BrowserWorker &
-  Pick<BrowserRun, "acquire" | "closeSession" | "getLiveView" | "devtools">;
+  Pick<BrowserRun, "acquire" | "closeSession" | "getLiveView" | "devtools"> &
+  Partial<Pick<BrowserRun, "getSession">>;
 export interface BrowserState {
   cookies: {
     name: string;
@@ -46,6 +51,51 @@ export function browserQuotaRetryAfter() {
   nextDay.setUTCHours(24, 0, 0, 0);
   return Math.ceil((nextDay.getTime() - now.getTime()) / 1000);
 }
+export class PortalBrowserError extends ApiError {
+  constructor(
+    status: number,
+    code: string,
+    public sessionID?: string,
+    retryAfter?: number,
+    public acquisitionPending = false,
+  ) {
+    super(status, code, retryAfter);
+  }
+}
+export async function boundedBrowser<T>(
+  task: Promise<T>,
+  ms = 15_000,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new ApiError(502, "browserUnavailable")),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export async function closeBrowserSession(
+  binding: PortalBinding,
+  id: string,
+  ms = 5000,
+) {
+  await boundedBrowser(
+    (async () => {
+      const result = await binding.closeSession(id).catch(() => undefined);
+      if (result?.status === "closed") return;
+      if ((await binding.getSession?.(id)) === null) return;
+      throw new ApiError(502, "browserUnavailable");
+    })(),
+    ms,
+  );
+}
 export async function portalBrowser(
   binding: PortalBinding,
   saved?: BrowserState,
@@ -53,63 +103,74 @@ export async function portalBrowser(
   onEntry?: (url: string) => void,
   onStudentPortal?: (url: string, sessionID: string) => void,
   keepAlive = 240_000,
+  onLateSession?: (late: Promise<string>) => void,
 ): Promise<PortalBrowser> {
   let browser: Browser | undefined;
   let sessionID = session;
-  let acquisitionExpired = false;
-  async function bounded<T>(task: Promise<T>, ms = 15_000): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        task,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new ApiError(502, "browserUnavailable")),
-            ms,
-          );
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
+  const deadline = Date.now() + 15_000;
+  const duringSetup = <T>(operation: Promise<T>) =>
+    boundedBrowser(operation, Math.max(1, deadline - Date.now()));
   try {
     if (!sessionID) {
-      const acquisition = binding.acquire({ keepAlive });
-      void acquisition.then(
+      let rejected = false;
+      const acquisition = binding.acquire({ keepAlive }).then(
         (result) => {
-          if (acquisitionExpired)
-            void binding.closeSession(result.sessionId).catch(() => {});
+          sessionID = result.sessionId;
+          return sessionID;
         },
-        () => {},
+        (error: unknown) => {
+          rejected = true;
+          throw error;
+        },
       );
       try {
-        sessionID = (await bounded(acquisition)).sessionId;
+        sessionID = await duringSetup(acquisition);
       } catch (error) {
-        acquisitionExpired = true;
+        if (!sessionID && !rejected) {
+          if (onLateSession) onLateSession(acquisition);
+          else
+            void acquisition
+              .then((id) => closeBrowserSession(binding, id, 3000))
+              .catch(() => {});
+          throw new PortalBrowserError(
+            502,
+            "browserUnavailable",
+            undefined,
+            undefined,
+            true,
+          );
+        }
         throw error;
       }
     }
 
-    const sdk = await import("@cloudflare/playwright");
+    const sdk = await duringSetup(import("@cloudflare/playwright"));
     const endpoint = new URL(
       sdk.endpointURLString(binding, { sessionId: sessionID }),
     );
     endpoint.searchParams.set("persistent", "true");
-    browser = await bounded(sdk.connect(endpoint));
-
-    const context: BrowserContext =
-      browser.contexts()[0] ??
-      (await browser.newContext({ viewport: { width: 390, height: 844 } }));
-    if (!session && saved) {
-      await context.addCookies(saved.cookies);
-      await context.addInitScript((origins) => {
-        const own = origins.find((x) => x.origin === location.origin);
-        for (const item of own?.localStorage ?? [])
-          localStorage.setItem(item.name, item.value);
-      }, saved.origins);
-    }
-    const page = context.pages()[0] ?? (await context.newPage());
+    browser = await duringSetup(sdk.connect(endpoint));
+    const { context, page } = await duringSetup(
+      (async () => {
+        const context: BrowserContext =
+          browser!.contexts()[0] ??
+          (await browser!.newContext({
+            viewport: { width: 390, height: 844 },
+          }));
+        if (!session && saved) {
+          await context.addCookies(saved.cookies);
+          await context.addInitScript((origins) => {
+            const own = origins.find((x) => x.origin === location.origin);
+            for (const item of own?.localStorage ?? [])
+              localStorage.setItem(item.name, item.value);
+          }, saved.origins);
+        }
+        return {
+          context,
+          page: context.pages()[0] ?? (await context.newPage()),
+        };
+      })(),
+    );
     let selectedPortal: string | undefined;
     const observe = (url: string) => {
       const portal = observedCampusPortal(url);
@@ -143,39 +204,71 @@ export async function portalBrowser(
     context.on("page", watch);
     return {
       id: browser.sessionId(),
-      state: () => bounded(context.storageState()),
+      state: () => boundedBrowser(context.storageState()),
       detach: async () => {
-        await bounded(browser!.close(), 3000);
+        await boundedBrowser(browser!.close(), 3000);
       },
       studentNumber: async (origin) => {
+        const readNumber = () => {
+          const text = document.body?.innerText ?? "";
+          if (!/^\s*Student Profile\s*$/im.test(text)) return;
+          const numbers = [
+            ...text.matchAll(
+              /^[ \t]*Student Number[ \t]*:?[ \t\r\n]+(\d{1,24})[ \t]*$/gim,
+            ),
+          ].map((match) => match[1]);
+          if (new Set(numbers).size === 1) return numbers[0];
+        };
+        const districtFrame = (href: string) => {
+          try {
+            const url = new URL(href);
+            return url.origin === origin && url.pathname.startsWith("/campus/");
+          } catch {
+            return false;
+          }
+        };
         for (const open of [...context.pages()].reverse().slice(0, 6)) {
-          if (!campusHome(open.url()) || new URL(open.url()).origin !== origin)
-            continue;
+          const home = campusCaptureHome(open.url());
+          if (!home || new URL(home).origin !== origin) continue;
           for (const frame of open.frames().slice(0, 10)) {
             if (
-              new URL(frame.url()).origin !== origin ||
-              !new URL(frame.url()).pathname.startsWith("/campus/")
+              !districtFrame(frame.url()) ||
+              !(await boundedBrowser(frame.evaluate(readNumber), 2500).catch(
+                () => undefined,
+              ))
             )
               continue;
-            const result = await bounded(
-              frame.evaluate(() => {
-                const text = document.body?.innerText ?? "";
-                if (!/^\s*Student Profile\s*$/im.test(text)) return;
-                const numbers = [
-                  ...text.matchAll(
-                    /^[ \t]*Student Number[ \t]*:?[ \t\r\n]+(\d{1,24})[ \t]*$/gim,
-                  ),
-                ].map((match) => match[1]);
-                if (new Set(numbers).size === 1) return numbers[0];
-              }),
-              2500,
-            ).catch(() => undefined);
-            if (result) return result;
+            try {
+              const [response] = await Promise.all([
+                frame.waitForNavigation({
+                  waitUntil: "domcontentloaded",
+                  timeout: 2500,
+                }),
+                boundedBrowser(
+                  frame.evaluate(() => {
+                    setTimeout(() => location.reload(), 0);
+                  }),
+                  2500,
+                ).catch(() => {}),
+              ]);
+              if (!response?.ok() || !districtFrame(frame.url())) return;
+              const number = await frame.waitForFunction(
+                readNumber,
+                undefined,
+                {
+                  timeout: 2500,
+                },
+              );
+              const result = await boundedBrowser(number.jsonValue(), 2500);
+              return districtFrame(frame.url()) ? result : undefined;
+            } catch {
+              return;
+            }
           }
         }
       },
       live: async () => {
-        const result = await bounded(
+        const result = await boundedBrowser(
           binding.getLiveView(sessionID!, {
             mode: "full",
             expiresInMs: 300_000,
@@ -202,20 +295,55 @@ export async function portalBrowser(
           .map((p) => observedCampusPortal(p.url()))
           .find(Boolean) ?? selectedPortal,
       ready: async (origin) => {
-        await page.waitForURL(
-          (u) =>
-            u.origin === origin &&
-            (/\/(?:student\/home|portal\/student\/home)/.test(u.pathname) ||
-              (u.hostname === "osu.instructure.com" &&
-                !/^\/(login|saml2|SAML2)/.test(u.pathname))),
-          { timeout: 10_000 },
-        );
+        const destination = (url: URL) => {
+          if (url.origin !== origin) return false;
+          return url.hostname === "osu.instructure.com"
+            ? !/^\/(login|saml2)(?:\/|$)/i.test(url.pathname)
+            : campusCaptureHome(url.href) !== undefined;
+        };
+        let ready!: () => void;
+        const pending = new Promise<void>((resolve) => {
+          ready = resolve;
+        });
+        const check = () => {
+          if (
+            context.pages().some((open) => {
+              try {
+                return destination(new URL(open.url()));
+              } catch {
+                return false;
+              }
+            })
+          )
+            ready();
+        };
+        const pages = new Set<typeof page>();
+        const watchPage = (open: typeof page) => {
+          if (pages.has(open)) return;
+          pages.add(open);
+          open.on("framenavigated", check);
+          check();
+        };
+        try {
+          context.on("page", watchPage);
+          for (const open of context.pages()) watchPage(open);
+          await boundedBrowser(pending, 10_000);
+        } finally {
+          context.off("page", watchPage);
+          for (const open of pages) open.off("framenavigated", check);
+        }
       },
       recoveryStep: async () => {
         for (const open of [...context.pages()].reverse().slice(0, 6)) {
-          if (/(^|\.)duosecurity\.com$/.test(new URL(open.url()).hostname))
-            return "duo";
-          const step = await bounded(
+          let url: URL;
+          try {
+            url = new URL(open.url());
+          } catch {
+            continue;
+          }
+          if (url.protocol !== "https:") continue;
+          if (/(^|\.)duosecurity\.com$/.test(url.hostname)) return "duo";
+          const step = await boundedBrowser(
             open.evaluate(() => {
               if (
                 document.querySelector('iframe[src*="duosecurity.com"]') ||
@@ -240,22 +368,32 @@ export async function portalBrowser(
         }
         return "unknown";
       },
-      close: async () => {
-        await bounded(binding.closeSession(sessionID!));
-      },
+      close: () => closeBrowserSession(binding, sessionID!),
     };
   } catch (error) {
-    if (!session && sessionID)
-      await binding.closeSession(sessionID).catch(() => {});
+    if (error instanceof PortalBrowserError && error.acquisitionPending)
+      throw error;
+    if (!session && sessionID) {
+      try {
+        await closeBrowserSession(binding, sessionID, 3000);
+        sessionID = undefined;
+      } catch {}
+    }
     const message = error instanceof Error ? error.message : "";
     if (/browser time limit exceeded for today/i.test(message))
-      throw new ApiError(
+      throw new PortalBrowserError(
         429,
         "portalBrowserDailyLimit",
+        sessionID,
         browserQuotaRetryAfter(),
       );
     if (/\b429\b|rate limit/i.test(message))
-      throw new ApiError(429, "portalBrowserRateLimited", 20);
-    throw new ApiError(502, "browserUnavailable");
+      throw new PortalBrowserError(
+        429,
+        "portalBrowserRateLimited",
+        sessionID,
+        20,
+      );
+    throw new PortalBrowserError(502, "browserUnavailable", sessionID);
   }
 }

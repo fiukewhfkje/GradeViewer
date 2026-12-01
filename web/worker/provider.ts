@@ -9,15 +9,44 @@ export class ApiError extends Error {
   }
 }
 export type Fetcher = (request: Request) => Promise<Response>;
+export async function cancelBody(body: ReadableStream | null | undefined) {
+  try {
+    await body?.cancel();
+  } catch {}
+}
 export const origin = "https://api.schoology.com";
 export function retryAfterSeconds(raw: string | null, now = Date.now()) {
+  const value = raw?.trim();
   const seconds =
-    raw && /^\d+$/.test(raw)
-      ? Number(raw)
-      : raw
-        ? Math.ceil((Date.parse(raw) - now) / 1000)
+    value && /^\d+$/.test(value)
+      ? Math.min(86400, Number(value))
+      : value && !/^-\d+$/.test(value)
+        ? Math.ceil((Date.parse(value) - now) / 1000)
         : 60;
-  return Math.max(1, Number.isFinite(seconds) ? seconds : 60);
+  return Math.min(86400, Math.max(1, Number.isFinite(seconds) ? seconds : 60));
+}
+export function cooldownFetcher(
+  fetcher: Fetcher,
+  cooldown: () => number,
+  record: (until: number) => void,
+  code = "rateLimited",
+  maxSeconds = 86400,
+): Fetcher {
+  return async (request) => {
+    const remaining = cooldown() - Date.now();
+    if (remaining > 0)
+      throw new ApiError(429, code, Math.ceil(remaining / 1000));
+    const response = await fetcher(request);
+    if (response.status === 429) {
+      const now = Date.now();
+      const seconds = retryAfterSeconds(
+        response.headers.get("Retry-After"),
+        now,
+      );
+      record(Math.max(cooldown(), now + Math.min(maxSeconds, seconds) * 1000));
+    }
+    return response;
+  };
 }
 export const validID = (v: unknown): v is string =>
   typeof v === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(v);
@@ -44,7 +73,9 @@ export function safeURL(input: string | URL, expected?: URL) {
     throw new ApiError(502, "invalidPagination");
   if (
     [...u.searchParams.keys()].some(
-      (k) => !["limit", "start", "offset", "section_id"].includes(k),
+      (k) =>
+        !["limit", "start", "offset", "section_id"].includes(k) ||
+        u.searchParams.getAll(k).length > 1,
     )
   )
     throw new ApiError(502, "unsafeProviderURL");
@@ -92,33 +123,45 @@ export async function readProvider(
         }),
       );
     } catch (error) {
-      if (error instanceof ApiError && error.code === "batchDeferred")
+      if (
+        error instanceof ApiError &&
+        ["batchDeferred", "rateLimited"].includes(error.code)
+      )
         throw error;
       throw new ApiError(502, "providerUnavailable");
     }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("Location");
-      if (!location) throw new ApiError(502, "invalidRedirect");
-      const next = safeURL(new URL(location, url));
+      await cancelBody(response.body);
+      let target: URL;
+      try {
+        if (!location) throw new Error();
+        target = new URL(location, url);
+      } catch {
+        throw new ApiError(502, "invalidRedirect");
+      }
+      const next = safeURL(target);
       if (
-        next.pathname !== url.pathname &&
-        !(
-          url.pathname === "/v1/users/me" &&
-          /^\/v1\/users\/[a-zA-Z0-9_-]+$/.test(next.pathname)
-        )
+        ["section_id", "start", "offset", "limit"].some(
+          (key) => next.searchParams.get(key) !== url.searchParams.get(key),
+        ) ||
+        (next.pathname !== url.pathname &&
+          !(
+            url.pathname === "/v1/users/me" &&
+            /^\/v1\/users\/[a-zA-Z0-9_-]+$/.test(next.pathname)
+          ))
       )
         throw new ApiError(502, "invalidRedirect");
-      await response.body?.cancel();
       url = next;
       continue;
     }
     if (response.status === 429) {
       const seconds = retryAfterSeconds(response.headers.get("Retry-After"));
-      await response.body?.cancel();
+      await cancelBody(response.body);
       throw new ApiError(429, "rateLimited", seconds);
     }
     if (!response.ok) {
-      await response.body?.cancel();
+      await cancelBody(response.body);
       throw new ApiError(
         response.status === 401 || response.status === 403
           ? response.status
@@ -131,7 +174,7 @@ export async function readProvider(
       );
     }
     if (Number(response.headers.get("Content-Length")) > 4000000) {
-      await response.body?.cancel();
+      await cancelBody(response.body);
       throw new ApiError(502, "providerTooLarge");
     }
     const reader = response.body?.getReader();
