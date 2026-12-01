@@ -1,3 +1,11 @@
+# Stable v0.2.9 verification — November 30, 2026
+
+The production build, 299 unit tests, strict Worker dry-run, 123-file release package and isolated template build, update and rollback passed. [PR #29 verification](https://github.com/fiukewhfkje/GradeViewer/actions/runs/46552871875), the [main checks](https://github.com/fiukewhfkje/GradeViewer/actions/runs/46553168182), and both tagged browser jobs passed. The first tagged Chromium job hit the existing Carmen benchmark test's five-second timeout. The failed-job retry passed on the same commit without changes to the test or workflow. [Signed release workflow](https://github.com/fiukewhfkje/GradeViewer/actions/runs/46553173811).
+
+GitHub published [v0.2.9](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.9) at 8:29 p.m. Eastern. The published manifest and archive matched the local tagged package, all 123 files matched commit `b8f2d81d81f3de0d1e42228c416cd6aeba0cbb54`, and Sigstore verified the exact tag, workflow, source commit and hosted-runner policy. The original v0.2.8 updater found v0.2.9 through the latest stable endpoint and installed it in an isolated copy. The personal configuration, vault binding, updater launcher and synthetic secret were preserved.
+
+The owner Worker deployed version `af6e2259-2e75-4b82-bc16-8329cd6294c2` at 100% traffic. Ten public asset hashes, all five binding descriptors, both saved diagnostic records and three anonymous access checks passed. Verification used zero provider requests and zero Browser Run sessions. Saved Campus diagnostics showed healthy scheduled checks at release. A successful automatic recovery on the owner's district account remains unverified. Private receipts are outside Git under `DeploymentChecks/stable-029-20261130`.
+
 # Infinite Campus session recovery — November 28, 2026
 
 Two synthetic cases reproduced the previous behavior before the fix. One follows a gateway failure with an authentication rejection and verifies that the alarm can adopt a renewed session for the same student, close the temporary browser and resume checks without changing grade freshness. The other verifies that a foreground rejection schedules recovery without a foreground browser launch, rejects a different student and spends only one recovery attempt while keeping selected classes and manual reconnect available.

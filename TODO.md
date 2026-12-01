@@ -1,3 +1,9 @@
+# Stable v0.2.9 — November 30
+
+- [x] Validate and merge PR #29. Publish the signed stable release from the verified tag.
+- [x] Verify the published provenance and all 123 source files. Apply the real release through the isolated v0.2.8 updater and check retained installation settings.
+- [x] Confirm the existing owner Worker serves the release at 100% with matching assets, preserved bindings and diagnostics, and protected anonymous APIs.
+
 # Infinite Campus session recovery — November 28
 
 - [x] Confirm that scheduled outage retries ran and identify where the subsequent sign-in rejection originated.

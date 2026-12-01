@@ -1,3 +1,9 @@
+# Stable v0.2.9 published and deployed — November 30, 2026
+
+[PR #29](https://github.com/fiukewhfkje/GradeViewer/pull/29) merged Infinite Campus background sign-in recovery into main as `b8f2d81`. The signed tag workflow published [v0.2.9](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.9) as latest stable at 8:29 p.m. Eastern. GradeViewer attempts one district sign-in in the background after a confirmed session rejection and accepts the result only after verifying the same student. Manual reconnect remains available when the district needs human input.
+
+The existing [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev) served the tagged build at 100% traffic as version `af6e2259-2e75-4b82-bc16-8329cd6294c2`. Ten assets matched the local build. All five bindings, saved diagnostics and anonymous API access controls passed verification. The preflight found healthy scheduled Campus checks. A successful automatic recovery on the owner's district account remains open. [Validation details](docs/PWA_VALIDATION.md#stable-v029-verification--november-30-2026).
+
 # Infinite Campus session recovery — November 28, 2026
 
 Private diagnostics and Cloudflare request metrics confirmed that the outage retries continued and that Campus subsequently rejected the saved student sessions. The gateway responses carried no origin hostname in Cloudflare’s metrics. A rejected session previously stopped maintenance and required a manual reconnect.
