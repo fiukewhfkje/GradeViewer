@@ -102,7 +102,7 @@ export function PullRefresh({
         !latest.current.active ||
         !latest.current.enabled ||
         event.touches.length !== 1 ||
-        element.scrollTop > 1
+        Math.abs(element.scrollTop) > 1
       )
         return;
       const target = event.target instanceof Element ? event.target : null;
@@ -141,7 +141,7 @@ export function PullRefresh({
         !latest.current.active ||
         !latest.current.enabled ||
         event.touches.length !== 1 ||
-        element.scrollTop > 1
+        Math.abs(element.scrollTop) > 1
       )
         return cancel();
       const touch = event.touches[0];
@@ -149,14 +149,14 @@ export function PullRefresh({
       const dy = touch.clientY - gesture.y,
         dx = Math.abs(touch.clientX - gesture.x);
       if (!gesture.captured) {
-        if (dy < -6 || dx > Math.max(8, dy)) return cancel();
-        if (dy < 6) return;
+        if (dy < -4 || dx > Math.max(10, dy)) return cancel();
+        if (dy < 12) return;
 
         if (!event.cancelable) return cancel();
         gesture.captured = true;
       }
       if (event.cancelable) event.preventDefault();
-      gesture.distance = 96 * (1 - Math.exp(-Math.max(0, dy - 6) / 160));
+      gesture.distance = 96 * (1 - Math.exp(-Math.max(0, dy - 12) / 160));
       if (frame === undefined)
         frame = requestAnimationFrame(() => {
           frame = undefined;
