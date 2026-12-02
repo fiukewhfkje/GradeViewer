@@ -1,5 +1,11 @@
 # Project status
 
+## Course What-if fixes on dev — December 2, 2026
+
+The semester projection includes weighted What-if edits from both quarters and shows the same value in Course Detail and on either quarter tab. Reset clears local What-if edits for that course's semester. The actual grade numbers move into place as soon as the projection clears. Reduce Motion updates the numbers immediately.
+
+The production build, 398 unit tests, 44 Chromium CI browser checks, 43 WebKit browser checks, 11 standalone Chromium client checks, Wrangler dry-run, and source packaging passed locally. The browser regression used synthetic grades and sampled reset motion at a phone viewport. Live provider and physical-device checks remain open.
+
 ## UI/UX polish and GPA redesign on dev — December 2, 2026
 
 The `dev` branch refines the visual design system, responsive layout, GPU animations, accessibility, and Semester GPA / Final Grade workflows across phone, tablet, and desktop viewports while preserving version `0.2.10`, IndexedDB schema `1`, updater protocol `1`, Experimental CarmenCanvas, and `web/src/core/` + `web/worker/` logic untouched:

@@ -1729,6 +1729,38 @@ try {
         await whatIf.locator(":scope > span").innerText(),
         baseline.replace(/[()]/g, ""),
       );
+      const q2Projection = await whatIf.locator(":scope > span").innerText();
+      await page.getByRole("button", { name: "View All Assignments" }).click();
+      await page.getByRole("button", { name: "Q1", exact: true }).click();
+      await quarterCard.getByRole("heading", { name: "Q1 Grade" }).waitFor();
+      const q1Projection = await page
+        .locator(".summary .grade > span")
+        .innerText();
+      assert.equal(await quarter.count(), 0);
+      await page.getByRole("button", { name: "Add Grade to Practice" }).click();
+      await page.getByLabel("Name", { exact: true }).fill("Synthetic Q1 grade");
+      await page.getByLabel("Score", { exact: true }).fill("50");
+      await page.getByLabel("Total points", { exact: true }).fill("100");
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await quarter.waitFor();
+      const q1Delta = Number.parseFloat(
+        await quarter.locator(".scenario-delta").innerText(),
+      );
+      const combined = await whatIf.locator(":scope > span").innerText();
+      assert.ok(
+        Math.abs(
+          Number.parseFloat(combined) -
+            Number.parseFloat(baseline) -
+            ((pointsChange / 320) * 100 + q1Delta) * 0.5,
+        ) < 0.02,
+        "the semester projection includes both weighted quarter edits",
+      );
+      await page.getByRole("button", { name: "Q2", exact: true }).click();
+      await quarterCard.getByRole("heading", { name: "Q2 Grade" }).waitFor();
+      assert.equal(await whatIf.locator(":scope > span").innerText(), combined);
+      await page.getByLabel("Back", { exact: true }).click();
+      assert.equal(await whatIf.locator(":scope > span").innerText(), combined);
+      assert.equal(q1Projection, q2Projection);
       await menu.click();
       await page
         .getByRole("button", { name: "Drop Assignment", exact: true })
@@ -1739,8 +1771,49 @@ try {
       await reset.click();
       await page.locator(".assignment.dropped").waitFor({ state: "detached" });
       assert.equal(await score.innerText(), original);
+      await whatIf.waitFor();
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.waitForFunction(
+        () => document.documentElement.dataset.motion === "full",
+      );
+      await page.locator(".app-scroll").evaluate((node) => (node.scrollTop = 0));
+      await settleMotion(page);
+      const resetMotion = await page.evaluate(async () => {
+        const summary = document.querySelector(".summary");
+        const top = () =>
+          summary.querySelector(".grade > span").getBoundingClientRect().top;
+        const start = top();
+        summary.querySelector(".summary-reset").click();
+        const deadline = performance.now() + 2000;
+        while (summary.querySelector(".what-if") && performance.now() < deadline)
+          await new Promise(requestAnimationFrame);
+        const frames = [];
+        const end = performance.now() + 270;
+        do {
+          frames.push(top());
+          await new Promise(requestAnimationFrame);
+        } while (performance.now() < end);
+        return { start, frames };
+      });
+      await page.emulateMedia({ reducedMotion: "reduce" });
       assert.equal(await page.locator(".summary .grade").innerText(), baseline);
+      const { start, frames } = resetMotion;
+      const end = frames.at(-1);
+      const distance = Math.abs(end - start);
+      assert.ok(distance > 2, "reset changes the number's resting position");
+      assert.ok(
+        frames.slice(0, 5).some(
+          (y) =>
+            Math.abs(y - start) < distance - 0.5 &&
+            Math.abs(y - end) < distance - 0.5,
+        ),
+        "the actual grade starts gliding as soon as the projection is cleared",
+      );
       assert.equal(await page.locator(".what-if").count(), 0);
+      await page.getByRole("button", { name: "View All Assignments" }).click();
+      await page.getByRole("button", { name: "Q1", exact: true }).click();
+      await quarterCard.getByRole("heading", { name: "Q1 Grade" }).waitFor();
+      assert.equal(await quarter.count(), 0);
       await page.getByLabel("Close course", { exact: true }).click();
     },
   );

@@ -37,22 +37,19 @@ export function* followingRows(start: Element, boundary: Element) {
 
 const rowSlides = new WeakMap<HTMLElement, Animation>();
 
-export function measureFollowingRows(start: Element, boundary: Element) {
-  const positions = Array.from(followingRows(start, boundary), (row) => {
-    const translation = rowSlides.has(row) ? translationY(row) : 0;
-    const layoutTop = row.getBoundingClientRect().top - translation;
-    return { row, layoutTop, translation };
-  });
+export function measureRowMotion(rows: Iterable<HTMLElement>) {
+  const positions = Array.from(rows, (row) => ({
+    row,
+    top: row.getBoundingClientRect().top,
+  }));
   return () => {
-    const offsets = positions.map(({ row, layoutTop, translation }) => {
+    const offsets = positions.flatMap(({ row, top }) => {
       rowSlides.get(row)?.cancel();
-      return {
-        row,
-        offset: layoutTop - row.getBoundingClientRect().top + translation,
-      };
+      if (!row.isConnected || row.closest("[data-leaving]")) return [];
+      return [{ row, offset: top - row.getBoundingClientRect().top }];
     });
     for (const { row, offset } of offsets) {
-      if (!row.isConnected || Math.abs(offset) < 0.5) continue;
+      if (Math.abs(offset) < 0.5) continue;
       const animation = row.animate(
         [{ transform: translate(offset) }, { transform: translate(0) }],
         slideTiming,

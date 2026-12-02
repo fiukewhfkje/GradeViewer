@@ -1,13 +1,22 @@
 import {
   type Assignment,
   type Category,
+  type Course,
   type SourceCourse,
   type Scenario,
+  calculationSource,
   emptyScenario,
   graded,
   scenarioScore,
   scorePercent,
 } from "./model";
+import {
+  descriptor,
+  overall,
+  related,
+  semesterComponents,
+  semesterScale,
+} from "./periods";
 export class CalculationError extends Error {
   constructor(
     public code:
@@ -336,6 +345,60 @@ export function hypothetical(c: SourceCourse, h: Scenario) {
         ? c.grade.percent + delta
         : edited,
     delta,
+  };
+}
+export function scenarioPeriods(base: Course, courses: Course[]) {
+  if (descriptor(base).kind !== "semester") return [base];
+  const siblings = related(base, courses);
+  return siblings.filter((period) => overall(period, siblings).id === base.id);
+}
+export function projectCourse(
+  course: Course,
+  scenarios: Record<string, Scenario>,
+  courses: Course[],
+) {
+  const base = overall(course, courses);
+  const edits = new Map(
+    scenarioPeriods(base, courses).flatMap((period) => {
+      const edit = scenarios[period.id];
+      return edit &&
+        (edit.added.length ||
+          edit.ignored.length ||
+          Object.keys(edit.scores).length ||
+          Object.keys(edit.possiblePoints ?? {}).length)
+        ? [[period.id, hypothetical(calculationSource(period), edit)] as const]
+        : [];
+    }),
+  );
+  const periodProjection = edits.get(course.id);
+  let overallProjection = edits.get(base.id);
+  const editedComponents = edits.size
+    ? semesterComponents(base, courses).filter((period) => edits.has(period.id))
+    : [];
+  if (editedComponents.length) {
+    const deltas = editedComponents.map((period) => {
+      const delta = edits.get(period.id)?.delta;
+      const weight = semesterScale(period, base, courses);
+      return delta !== undefined && weight !== undefined
+        ? delta * weight
+        : undefined;
+    });
+    // A direct semester edit may describe the same work as a component edit.
+    if (
+      !edits.has(base.id) &&
+      base.grade.percent !== undefined &&
+      deltas.every((delta) => delta !== undefined)
+    ) {
+      const delta = deltas.reduce((sum, value) => sum + value, 0);
+      overallProjection = { percent: base.grade.percent + delta, delta };
+    } else overallProjection = undefined;
+  }
+  return {
+    base,
+    separateSemester: base.id !== course.id,
+    hasChanges: edits.size > 0,
+    periodProjection,
+    overallProjection,
   };
 }
 export function requiredFinal(current: number, target: number, weight: number) {

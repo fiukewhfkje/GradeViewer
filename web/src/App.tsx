@@ -10,7 +10,8 @@ import {
 } from "./Appearance";
 import {
   measureCategoryDisclosure,
-  measureFollowingRows,
+  followingRows,
+  measureRowMotion,
   useDisclosureMotion,
 } from "./useDisclosureMotion";
 import { LoadingIndicator, RefreshIcon } from "./LoadingIndicator";
@@ -75,7 +76,6 @@ import {
   emptyState,
   emptyScenario,
   sameCourseScope,
-  calculationSource,
   percentText,
   pointsText,
   recent,
@@ -86,7 +86,6 @@ import {
 import {
   visibleCourses,
   overall,
-  semesterScale,
   assignmentPeriods,
   descriptor,
   exams,
@@ -99,7 +98,11 @@ import {
   workspaceCourses as selectWorkspaceCourses,
   parseVisibility,
 } from "./core/visibility";
-import { configuredCategoryWeights, hypothetical } from "./core/calculator";
+import {
+  configuredCategoryWeights,
+  projectCourse,
+  scenarioPeriods,
+} from "./core/calculator";
 import { AssignmentScore } from "./AssignmentScore";
 import { GradeGraph } from "./GradeGraph";
 import { GpaSummary, type GpaEdit } from "./GpaSummary";
@@ -119,9 +122,9 @@ import { PullRefresh } from "./PullRefresh";
 import {
   CountdownSeconds,
   Grade,
-  GradeFeedback,
   Menu,
   PeriodPills,
+  QuarterSummary,
   SummaryGrade,
   measureFeedbackExit,
   useMenuDismissal,
@@ -144,13 +147,6 @@ function schoologyFailure(error: unknown): SchoologyCheck {
     ? "reconnect"
     : "failed";
 }
-const changed = (s: Scenario) =>
-  !!(
-    s.added.length ||
-    s.ignored.length ||
-    Object.keys(s.scores).length ||
-    Object.keys(s.possiblePoints ?? {}).length
-  );
 function resetAssignment(s: Scenario, id: string): Scenario {
   const scores = { ...s.scores };
   const possiblePoints = { ...s.possiblePoints };
@@ -161,35 +157,6 @@ function resetAssignment(s: Scenario, id: string): Scenario {
     scores,
     possiblePoints,
     ignored: s.ignored.filter((ignored) => ignored !== id),
-  };
-}
-
-function projectCourse(c: Course, s: Scenario, courses: Course[]) {
-  const base = overall(c, courses),
-    separateSemester = base.id !== c.id,
-    hasChanges = changed(s),
-    periodProjection = hasChanges
-      ? hypothetical(calculationSource(c), s)
-      : undefined,
-    scale = separateSemester ? semesterScale(c, base, courses) : undefined,
-    semesterDelta =
-      periodProjection?.delta !== undefined && scale !== undefined
-        ? periodProjection.delta * scale
-        : undefined,
-    overallProjection = separateSemester
-      ? semesterDelta !== undefined && base.grade.percent !== undefined
-        ? {
-            percent: base.grade.percent + semesterDelta,
-            delta: semesterDelta,
-          }
-        : undefined
-      : periodProjection;
-  return {
-    base,
-    separateSemester,
-    hasChanges,
-    periodProjection,
-    overallProjection,
   };
 }
 
@@ -293,7 +260,7 @@ export default function App() {
     detailScroll = useRef(0),
     nextScroll = useRef<number>(undefined),
     pendingCategoryMotion = useRef<(() => void) | undefined>(undefined),
-    pendingResetMotion = useRef<(() => void) | undefined>(undefined),
+    pendingScenarioMotion = useRef<(() => void) | undefined>(undefined),
     pendingQuarterExit =
       useRef<ReturnType<typeof measureFeedbackExit>>(undefined),
     campusWindow = useRef<Window | null>(null),
@@ -332,8 +299,8 @@ export default function App() {
     if (!appearance.reducedMotion) play?.();
   }, [categories, appearance.reducedMotion]);
   useLayoutEffect(() => {
-    const play = pendingResetMotion.current;
-    pendingResetMotion.current = undefined;
+    const play = pendingScenarioMotion.current;
+    pendingScenarioMotion.current = undefined;
     pendingQuarterExit.current = undefined;
     if (!appearance.reducedMotion) play?.();
   }, [state, appearance.reducedMotion]);
@@ -1253,11 +1220,26 @@ export default function App() {
   function scenario(c: Course) {
     return state.scenarios[c.id] ?? emptyScenario();
   }
+  function measureScenarioMotion() {
+    const main = content.current;
+    const summary = main?.querySelector(".summary");
+    if (!main || !summary || appearance.reducedMotion) return;
+    const quarter = main.querySelector<HTMLElement>(
+      ".quarter-summary:not([data-leaving])",
+    );
+    if (quarter) pendingQuarterExit.current = measureFeedbackExit(quarter);
+    pendingScenarioMotion.current = measureRowMotion([
+      ...main.querySelectorAll<HTMLElement>(
+        ".summary > .grade, .quarter-summary:not([data-leaving]) .grade",
+      ),
+      ...followingRows(quarter ?? summary, main),
+    ]);
+  }
   function saveScenario(
     owner: Course,
     edit: ScenarioEdit,
     dialog = false,
-    beforeApply?: () => void,
+    beforeApply = measureScenarioMotion,
   ) {
     return persist(
       (current) => {
@@ -1278,17 +1260,19 @@ export default function App() {
     );
   }
   function resetCourse(owner: Course) {
-    return saveScenario(owner, emptyScenario, false, () => {
-      const main = content.current;
-      const summary = main?.querySelector(".summary");
-      if (!main || !summary || document.documentElement.dataset.motion === "reduce")
-        return;
-      const quarter = main.querySelector<HTMLElement>(
-        ".quarter-summary:not([data-leaving])",
-      );
-      if (quarter) pendingQuarterExit.current = measureFeedbackExit(quarter);
-      pendingResetMotion.current = measureFollowingRows(quarter ?? summary, main);
-    });
+    return persist(
+      (current) => {
+        const course = current.courses.find((c) => sameCourseScope(c, owner));
+        if (!course) return;
+        const scenarios = { ...current.scenarios };
+        const base = overall(course, current.courses);
+        for (const period of scenarioPeriods(base, current.courses))
+          delete scenarios[period.id];
+        return { ...current, scenarios };
+      },
+      false,
+      measureScenarioMotion,
+    );
   }
   function changeRemoved(owner: Course, edit: (current: Course) => string[]) {
     void persist((current) => {
@@ -1405,7 +1389,7 @@ export default function App() {
       : undefined;
   const course = view === "detail" ? original : selectedPeriod;
   const courseGrades =
-    course && projectCourse(course, scenario(course), state.courses);
+    course && projectCourse(course, state.scenarios, state.courses);
   const modalCourse =
     modal &&
     workspaceCourses.find(
@@ -1779,9 +1763,7 @@ export default function App() {
         <div className="row-text">
           <div className="period-grade-heading">
             <strong>Course Grade</strong>
-            <GradeFeedback as="span" className="projection-badge" show={!!overallProjection}>
-              What-if
-            </GradeFeedback>
+            {overallProjection && <span className="projection-badge">What-if</span>}
             {hasChanges && (
               <button
                 type="button"
@@ -1869,18 +1851,14 @@ export default function App() {
       </div>
     );
     const quarterSummary = (
-      <GradeFeedback
-        as="section"
-        className="quarter-summary row"
+      <QuarterSummary
         exitPlacement={pendingQuarterExit}
         show={separateSemester && (!!periodProjection || (showQuarter && scope.kind === "quarter"))}
       >
         <div className="section-heading">
           <div className="period-grade-heading">
             <h2>{scope.label} Grade</h2>
-            <GradeFeedback as="span" className="projection-badge" show={!!periodProjection}>
-              What-if
-            </GradeFeedback>
+            {periodProjection && <span className="projection-badge">What-if</span>}
           </div>
           <SummaryGrade
             label={scope.kind === "quarter" ? "What-If quarter grade" : "What-If period grade"}
@@ -1895,7 +1873,7 @@ export default function App() {
             precision. Replaced when grades are available.
           </p>
         )}
-      </GradeFeedback>
+      </QuarterSummary>
     );
     return (
       <>
@@ -1910,7 +1888,7 @@ export default function App() {
             {quarterSummary}
           </>
         )}
-        {hasChanges && !periodProjection && (
+        {hasChanges && !periodProjection && !overallProjection && (
           <p className="muted">
             Changes apply to assignments only. A what-if course grade is
             unavailable.
