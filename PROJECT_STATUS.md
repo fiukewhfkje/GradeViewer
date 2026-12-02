@@ -17,6 +17,8 @@ The follow-up on `dev` makes the mobile bottom bar opaque in light and dark mode
 
 Deployed `fec5f3d` to the [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev) at 100% traffic as version `5265fb75-5d00-453d-a9da-3df975a21761`. The live HTML, service worker, JavaScript and CSS matched the tested build `43def7a69956466e` byte for byte. Anonymous status stayed locked and non-cacheable. Physical-device verification is pending.
 
+The Grade Progression tooltip follows the marker, flips above or below it to stay inside the plot, and keeps the grade and date in larger type. CSS clamps the tooltip to the plot edges without measuring its width during dragging. Chromium and WebKit browser checks cover tooltip placement at both ends, and Chromium also verifies touch dragging and desktop hover. Physical-device verification is pending.
+
 ## Core, Worker, and UI upgrade on dev — December 1, 2026
 
 The `dev` branch upgrades client modules, Worker reliability, asset routing, updater locking, and the UI while preserving version `0.2.9`, IndexedDB schema `1`, updater protocol `1`, and the Experimental CarmenCanvas boundary:

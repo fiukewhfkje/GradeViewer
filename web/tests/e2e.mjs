@@ -1884,6 +1884,29 @@ try {
     async () => {
       const chart = page.getByRole("slider", { name: "Explore grade history" });
       const highlight = chart.locator(".chart-highlight");
+      const assertTooltipPlacement = async () => {
+        const { gap, contained } = await chart.evaluate((node) => {
+          const marker = node
+            .querySelector(".chart-marker")
+            .getBoundingClientRect();
+          const tip = node.querySelector(".chart-tooltip").getBoundingClientRect();
+          const plot = node.getBoundingClientRect();
+          const markerY = (marker.top + marker.bottom) / 2;
+          return {
+            gap: Math.max(tip.top - markerY, markerY - tip.bottom),
+            contained:
+              tip.left >= plot.left &&
+              tip.right <= plot.right &&
+              tip.top >= plot.top &&
+              tip.bottom <= plot.bottom,
+          };
+        });
+        assert.ok(
+          gap >= 15 && gap <= 24,
+          `Unexpected tooltip distance from the marker center: ${gap}px`,
+        );
+        assert.ok(contained, "Tooltip stays inside the plot at the chart edge");
+      };
       await chart.focus();
       await chart.press("Home");
       assert.equal(await chart.getAttribute("aria-valuenow"), "0");
@@ -1899,6 +1922,7 @@ try {
         await page.locator(".chart-tooltip strong").innerText(),
         /^-?\d+\.\d{2}$/,
       );
+      await assertTooltipPlacement();
       await chart.press("ArrowRight");
       assert.equal(await chart.getAttribute("aria-valuenow"), "1");
       assert.ok((await highlightEdge()) > 0);
@@ -1906,6 +1930,7 @@ try {
       await chart.press("End");
       const width = (await chart.boundingBox()).width;
       assert.ok(Math.abs((await highlightEdge()) - width) < 1);
+      await assertTooltipPlacement();
       await chart.press("Escape");
       assert.equal(await page.locator(".chart-tooltip").count(), 0);
       assert.equal(await highlight.count(), 0);
@@ -1944,6 +1969,7 @@ try {
             );
           });
         assert.ok(Math.abs((await highlightEdge()) - markerCenter) < 1);
+        await assertTooltipPlacement();
         assert.equal(
           await page.locator(".app-scroll").evaluate((node) => node.scrollTop),
           scrollTop,

@@ -132,12 +132,8 @@ export const GradeGraph = memo(function GradeGraph({
   useLayoutEffect(() => {
     const tip = tipRef.current;
     if (!closing || !tip) return;
-    const { transform } = getComputedStyle(tip);
     const animation = tip.animate(
-      [
-        { opacity: closing, transform },
-        { opacity: 0, transform: `${transform} translateY(-3px)` },
-      ],
+      [{ opacity: closing }, { opacity: 0 }],
       { duration: 125, easing: "ease-out", fill: "forwards" },
     );
     let active = true;
@@ -198,16 +194,13 @@ export const GradeGraph = memo(function GradeGraph({
   const y = selection
     ? ((curve.trace(selection.fraction) ?? 77) / 154) * selection.height
     : 0;
-  const tipWidth = selection
-    ? Math.min(
-        selection.width - 16,
-        Math.max(136, tipRef.current?.offsetWidth ?? 164),
-      )
-    : 164;
-  const tipHalf = tipWidth / 2;
-  const tipX = selection
-    ? Math.max(tipHalf + 8, Math.min(selection.width - tipHalf - 8, x))
-    : 0;
+  let tipTransform: string | undefined;
+  if (selection) {
+    const tipX = `clamp(8px, calc(${x}px - 50%), calc(${selection.width - 8}px - 100%))`;
+    const tipY =
+      y < selection.height / 2 ? `${y + 18}px` : `calc(${y - 18}px - 100%)`;
+    tipTransform = `translate3d(${tipX}, ${tipY}, 0)`;
+  }
   return (
     <section className="graph-section">
       <div className="section-heading">
@@ -344,9 +337,7 @@ export const GradeGraph = memo(function GradeGraph({
                 ref={tipRef}
                 className={closing ? "chart-tooltip-leaving" : "chart-tooltip"}
                 aria-hidden={!!closing || undefined}
-                style={{
-                  transform: `translate3d(calc(${tipX}px - 50%), 0, 0)`,
-                }}
+                style={{ transform: tipTransform }}
               >
                 <span className="chart-tooltip-grade">
                   <strong>{tip.value}</strong>%

@@ -926,7 +926,7 @@ select {
 }
 :is(.chart-tooltip, .chart-tooltip-leaving) {
   position: absolute;
-  top: 8px;
+  top: 0;
   left: 0;
   display: inline-flex;
   flex-direction: row;
@@ -937,7 +937,7 @@ select {
   max-width: calc(100% - 16px);
   padding: 6px 10px;
   border-radius: 10px;
-  font-size: 13px;
+  font-size: 0.9375rem;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -952,6 +952,7 @@ select {
   animation: tooltip-enter 120ms ease-out;
 }
 .chart-tooltip-grade {
+  font-size: 1.0625rem;
   font-weight: 600;
 }
 :is(.chart-tooltip, .chart-tooltip-leaving) span:last-child {
