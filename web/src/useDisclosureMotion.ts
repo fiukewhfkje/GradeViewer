@@ -1,244 +1,360 @@
 import { useEffect, type RefObject } from "react";
-import { COMPACT_MOTION_QUERY } from "./Appearance";
+import { flushSync } from "react-dom";
 
-const phoneSlide = {
+const slideTiming = {
   duration: 210,
   easing: "cubic-bezier(0.25, 0.9, 0.35, 1)",
   fill: "both",
 } as const;
 
-function* followingRows(start: Element, boundary: Element) {
-  for (let node: Element | null = start; node; node = node.parentElement) {
-    if (node === boundary) break;
+const translate = (y: number) => `translate3d(0, ${y}px, 0)`;
+
+function scrollClamp(scroller: HTMLElement, scrollTop: number) {
+  const maxScrollAfterCollapse = scroller.scrollHeight - scroller.clientHeight;
+  return Math.max(0, scrollTop - maxScrollAfterCollapse);
+}
+
+function translationY(row: HTMLElement) {
+  const { transform } = getComputedStyle(row);
+  return transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42;
+}
+
+export function* followingRows(start: Element, boundary: Element) {
+  for (
+    let node: Element | null = start;
+    node && node !== boundary;
+    node = node.parentElement
+  ) {
     for (
       let next = node.nextElementSibling;
       next;
       next = next.nextElementSibling
-    )
-      yield next;
+    ) {
+      if (next instanceof HTMLElement) yield next;
+    }
   }
+}
+
+const rowSlides = new WeakMap<HTMLElement, Animation>();
+
+export function measureFollowingRows(start: Element, boundary: Element) {
+  const positions = Array.from(followingRows(start, boundary), (row) => {
+    const translation = rowSlides.has(row) ? translationY(row) : 0;
+    const layoutTop = row.getBoundingClientRect().top - translation;
+    return { row, layoutTop, translation };
+  });
+  return () => {
+    const offsets = positions.map(({ row, layoutTop, translation }) => {
+      rowSlides.get(row)?.cancel();
+      return {
+        row,
+        offset: layoutTop - row.getBoundingClientRect().top + translation,
+      };
+    });
+    for (const { row, offset } of offsets) {
+      if (!row.isConnected || Math.abs(offset) < 0.5) continue;
+      const animation = row.animate(
+        [{ transform: translate(offset) }, { transform: translate(0) }],
+        slideTiming,
+      );
+      rowSlides.set(row, animation);
+      const finish = () => {
+        if (rowSlides.get(row) !== animation) return;
+        rowSlides.delete(row);
+        animation.cancel();
+      };
+      void animation.finished.then(finish, finish);
+    }
+  };
+}
+
+const categorySlides = new WeakMap<
+  HTMLElement,
+  { animations: Animation[]; shiftsScroll: boolean }
+>();
+
+export function measureCategoryDisclosure(
+  panel: HTMLElement,
+  open: boolean,
+  removePanel: () => void,
+) {
+  const card = panel.closest<HTMLElement>(".assignment-group");
+  const boundary = panel.closest("main");
+  const surface = card?.querySelector<HTMLElement>(
+    ":scope > .disclosure-surface",
+  );
+  const body = panel.firstElementChild;
+  if (
+    !card ||
+    !boundary ||
+    !surface ||
+    !(body instanceof HTMLElement) ||
+    !body.animate
+  )
+    return;
+
+  return () => {
+    if (!panel.isConnected || panel.hidden) return;
+    card.dataset.sliding = "";
+    const height = panel.getBoundingClientRect().height;
+    const surfaceHeight = card.getBoundingClientRect().height;
+    const followers = Array.from(followingRows(card, boundary));
+    const previous = categorySlides.get(card);
+    const currentBody = previous && getComputedStyle(body);
+    const bodyStart = currentBody && {
+      transform: currentBody.transform,
+      opacity: currentBody.opacity,
+    };
+    const surfaceStart = previous && getComputedStyle(surface).transform;
+    const followerStarts = previous && followers.map(translationY);
+    const boundaryStart = previous?.shiftsScroll
+      ? translationY(boundary)
+      : undefined;
+    previous?.animations.forEach((animation) => animation.cancel());
+    const scrollStart =
+      boundaryStart === undefined ? 0 : boundaryStart - translationY(boundary);
+    const scroller = panel.closest<HTMLElement>(".app-scroll");
+    const scrollTop = scroller?.scrollTop ?? 0;
+    let clamp = 0;
+    if (!open && scroller && scrollTop > 0) {
+      panel.hidden = true;
+      clamp = scrollClamp(scroller, scrollTop);
+      panel.hidden = false;
+      scroller.scrollTop = scrollTop;
+    }
+
+    const expanded = { transform: translate(0), opacity: 1 };
+    const collapsed = { transform: translate(-height), opacity: 0 };
+    const fullSize = "scaleY(1)";
+    const shortSize = `scaleY(${(surfaceHeight - height) / surfaceHeight})`;
+    const rowStart = open ? -height : 0;
+    const rowEnd = open ? 0 : -height;
+    const animations = [
+      body.animate(
+        [
+          bodyStart ?? (open ? collapsed : expanded),
+          open ? expanded : collapsed,
+        ],
+        slideTiming,
+      ),
+      surface.animate(
+        [
+          { transform: surfaceStart ?? (open ? shortSize : fullSize) },
+          { transform: open ? fullSize : shortSize },
+        ],
+        slideTiming,
+      ),
+      ...followers.map((row, index) => {
+        const start = followerStarts
+          ? followerStarts[index] - translationY(row)
+          : rowStart;
+        return row.animate(
+          [{ transform: translate(start) }, { transform: translate(rowEnd) }],
+          { ...slideTiming, composite: "add" },
+        );
+      }),
+    ];
+    const shiftsScroll = scrollStart !== 0 || clamp !== 0;
+    if (shiftsScroll)
+      animations.push(
+        boundary.animate(
+          [
+            { transform: translate(scrollStart) },
+            { transform: translate(clamp) },
+          ],
+          { ...slideTiming, composite: "add" },
+        ),
+      );
+    const slide = { animations, shiftsScroll };
+    categorySlides.set(card, slide);
+
+    const finish = (completed: boolean) => {
+      if (categorySlides.get(card) !== slide) return;
+      categorySlides.delete(card);
+      const reduced = document.documentElement.dataset.motion === "reduce";
+      const settle = !open && panel.isConnected && (completed || reduced);
+      const position = scroller?.scrollTop ?? 0;
+      if (settle) flushSync(removePanel);
+      for (const animation of animations) animation.cancel();
+      if (settle && scroller) scroller.scrollTop = position;
+      delete card.dataset.sliding;
+    };
+    void animations[0].finished.then(() => finish(true), () => finish(false));
+  };
+}
+
+const slides = new WeakMap<
+  HTMLElement,
+  {
+    details: HTMLDetailsElement;
+    open: boolean;
+    animations: Animation[];
+    finish: () => void;
+  }
+>();
+
+function setDisclosure(details: HTMLDetailsElement, open: boolean) {
+  const summary = details.querySelector<HTMLElement>(":scope > summary");
+  const boundary = details.closest("main");
+  const card = details.closest<HTMLElement>(".settings-card") ?? details;
+  const clip = details.querySelector<HTMLElement>(
+    ":scope > :is(.connection-content, .disclosure-clip)",
+  );
+  const content = clip?.querySelector<HTMLElement>(
+    ".connection-body, .disclosure-body",
+  );
+  const surface = card.querySelector<HTMLElement>(
+    ":scope > :is(.connection-card-surface, .disclosure-surface)",
+  );
+  const previous = boundary && slides.get(boundary);
+  if (!open && details.contains(document.activeElement))
+    summary?.focus({ preventScroll: true });
+  if (
+    !boundary ||
+    !clip ||
+    !content ||
+    !details.animate ||
+    document.documentElement.dataset.motion === "reduce"
+  ) {
+    if (previous && previous.details === details) previous.finish();
+    details.open = open;
+    return;
+  }
+
+  if (previous && previous.details === details) {
+    if (previous.open === open) return;
+    previous.open = open;
+    details.dataset.disclosureOpen = String(open);
+    clip.inert = !open;
+    for (const animation of previous.animations) animation.reverse();
+    return;
+  }
+  if (details.open === open) return;
+  previous?.finish();
+
+  const followers = Array.from(followingRows(details, boundary));
+  const scroller = details.closest<HTMLElement>(".app-scroll");
+  const scrollTop = scroller?.scrollTop ?? 0;
+  card.dataset.disclosureSlide = "";
+  details.open = false;
+  const collapsedHeight = card.getBoundingClientRect().height;
+  const clamp = scroller ? scrollClamp(scroller, scrollTop) : 0;
+  const collapsedScroll = scroller?.scrollTop ?? 0;
+  const collapsedTops = followers.map(
+    (row) => row.getBoundingClientRect().top + collapsedScroll,
+  );
+  details.open = true;
+  const height = clip.getBoundingClientRect().height;
+  const expandedHeight = card.getBoundingClientRect().height;
+  if (scroller && scroller.scrollTop !== scrollTop)
+    scroller.scrollTop = scrollTop;
+  if (!height) {
+    details.open = open;
+    delete card.dataset.disclosureSlide;
+    return;
+  }
+  const offsets = followers.map(
+    (row, index) =>
+      collapsedTops[index] - row.getBoundingClientRect().top - scrollTop,
+  );
+  details.dataset.disclosureOpen = String(open);
+  clip.inert = !open;
+
+  const pair = (closed: Keyframe, expanded: Keyframe) =>
+    open ? [closed, expanded] : [expanded, closed];
+  const animations = [
+    content.animate(
+      pair(
+        { transform: translate(-height), opacity: 0.25 },
+        { transform: translate(0), opacity: 1 },
+      ),
+      slideTiming,
+    ),
+  ];
+  if (surface && expandedHeight > 0)
+    animations.push(
+      surface.animate(
+        pair(
+          { transform: `scale3d(1, ${collapsedHeight / expandedHeight}, 1)` },
+          { transform: "scale3d(1, 1, 1)" },
+        ),
+        slideTiming,
+      ),
+    );
+  followers.forEach((row, index) => {
+    const offset = offsets[index];
+    if (Math.abs(offset) < 0.5) return;
+    animations.push(
+      row.animate(
+        pair({ transform: translate(offset) }, { transform: translate(0) }),
+        slideTiming,
+      ),
+    );
+  });
+  if (clamp > 0)
+    animations.push(
+      boundary.animate(
+        pair({ transform: translate(clamp) }, { transform: translate(0) }),
+        { ...slideTiming, composite: "add" },
+      ),
+    );
+
+  const slide = {
+    details,
+    open,
+    animations,
+    finish: () => {
+      if (slides.get(boundary) !== slide) return;
+      slides.delete(boundary);
+      const position = scroller?.scrollTop ?? 0;
+      details.open = slide.open;
+      clip.inert = false;
+      delete details.dataset.disclosureOpen;
+      for (const animation of animations) animation.cancel();
+      if (!slide.open && scroller) scroller.scrollTop = position;
+      delete card.dataset.disclosureSlide;
+    },
+  };
+  slides.set(boundary, slide);
+  void animations[0].finished.then(slide.finish, slide.finish);
 }
 
 export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const container = root.current;
     if (!container) return;
-    const compact = matchMedia(COMPACT_MOTION_QUERY);
-    let phoneActive:
-      | {
-          details: HTMLDetailsElement;
-          open: boolean;
-          animations: Animation[];
-          finish: () => void;
-        }
-      | undefined;
-    function slidePhone(details: HTMLDetailsElement, summary: HTMLElement) {
-      const settings = details.matches(".settings-provider");
-      const card = settings ? details.parentElement : details;
-      const boundary = details.closest("main");
-      const clip = settings
-        ? details.querySelector<HTMLElement>(":scope > .connection-content")
-        : details.querySelector<HTMLElement>(":scope > .disclosure-clip");
-      const content = settings
-        ? clip?.querySelector<HTMLElement>(".connection-body")
-        : clip?.querySelector<HTMLElement>(":scope > .disclosure-body");
-      const surface = settings
-        ? card?.querySelector<HTMLElement>(":scope > .connection-card-surface")
-        : details.querySelector<HTMLElement>(":scope > .disclosure-surface");
-      if (
-        !card ||
-        (settings && !card.matches(".settings-card")) ||
-        !boundary ||
-        !clip ||
-        !content ||
-        !surface
-      )
-        return false;
-
-      const previous = phoneActive;
-      const open = !(previous?.details === details
-        ? previous.open
-        : details.open);
-      if (!open && details.contains(document.activeElement))
-        summary.focus({ preventScroll: true });
-      if (previous?.details === details) {
-        previous.open = open;
-        details.dataset.disclosureOpen = String(open);
-        clip.inert = !open;
-        for (const animation of previous.animations) animation.reverse();
-        return true;
-      }
-      previous?.finish();
-      details.dataset.disclosureOpen = String(open);
-      details.open = true;
-      const height = clip.getBoundingClientRect().height;
-      if (!height) {
-        details.open = open;
-        delete details.dataset.disclosureOpen;
-        return true;
-      }
-
-      const expandedHeight = card.getBoundingClientRect().height;
-      const collapsedRatio = Math.max(
-        0.05,
-        (expandedHeight - height) / expandedHeight,
-      );
-      const followStart = settings
-        ? details
-        : (details.closest(".assignment-category") ?? details);
-      const followers = Array.from(followingRows(followStart, boundary)).filter(
-        (node): node is HTMLElement => node instanceof HTMLElement,
-      );
-      card.dataset.disclosureSlide = "";
-      clip.inert = !open;
-      surface.style.willChange = "transform";
-      content.style.willChange = "transform, opacity";
-      for (const row of followers) row.style.willChange = "transform";
-      void card.offsetHeight;
-
-      const pair = (closed: Keyframe, expanded: Keyframe) =>
-        open ? [closed, expanded] : [expanded, closed];
-      const animations = [
-        surface.animate(
-          pair(
-            { transform: `scale3d(1, ${collapsedRatio}, 1)` },
-            { transform: "scale3d(1, 1, 1)" },
-          ),
-          phoneSlide,
-        ),
-        content.animate(
-          pair(
-            { transform: `translate3d(0, -${height}px, 0)`, opacity: 0.25 },
-            { transform: "translate3d(0, 0, 0)", opacity: 1 },
-          ),
-          phoneSlide,
-        ),
-        ...followers.map((row) =>
-          row.animate(
-            pair(
-              { transform: `translate3d(0, -${height}px, 0)` },
-              { transform: "translate3d(0, 0, 0)" },
-            ),
-            phoneSlide,
-          ),
-        ),
-      ];
-      const startTime = animations[0]?.startTime;
-      if (startTime !== null && startTime !== undefined) {
-        for (let i = 1; i < animations.length; i++)
-          animations[i].startTime = startTime;
-      }
-      const slide = {
-        details,
-        open,
-        animations,
-        finish: () => {
-          if (phoneActive !== slide) return;
-          phoneActive = undefined;
-          details.open = slide.open;
-          clip.inert = false;
-          delete details.dataset.disclosureOpen;
-          delete card.dataset.disclosureSlide;
-          surface.style.willChange = "";
-          content.style.willChange = "";
-          for (const row of followers) row.style.willChange = "";
-          for (const animation of animations) animation.cancel();
-        },
-      };
-      phoneActive = slide;
-      void animations[0].finished.then(slide.finish, slide.finish);
-      return true;
-    }
-    const active = new Map<
-      HTMLDetailsElement,
-      {
-        animation: Animation;
-        open: boolean;
-        finish: () => void;
-      }
-    >();
     const click = (event: MouseEvent) => {
       if (
         event.defaultPrevented ||
         event.button !== 0 ||
-        !(event.target instanceof Element)
+        !(event.target instanceof Element) ||
+        event.target.closest("a, button, input, select, textarea")
       )
         return;
-      const summary = event.target.closest("summary");
-      const details = summary?.parentElement;
+      const details = event.target.closest("summary")?.parentElement;
       if (
         !(details instanceof HTMLDetailsElement) ||
         !details.matches(
-          ".settings-provider, .assignment-group, .password-help",
-        ) ||
-        document.documentElement.dataset.motion === "reduce" ||
-        !details.animate
+          ".settings-provider, .password-help",
+        )
       )
         return;
-      if (event.target.closest("a, button, input, select, textarea")) return;
-      if (compact.matches) {
-        if (slidePhone(details, summary!)) event.preventDefault();
-        else if (details.open && details.contains(document.activeElement))
-          summary!.focus({ preventScroll: true });
-        return;
-      }
       event.preventDefault();
-      const previous = active.get(details);
-      const open = !(previous?.open ?? details.open);
-      const start = details.getBoundingClientRect().height;
-      if (previous) {
-        active.delete(details);
-        previous.animation.cancel();
-      }
-
-      const body = Array.from(details.children).filter(
-        (child): child is HTMLElement =>
-          child instanceof HTMLElement &&
-          child !== summary &&
-          !child.matches(".disclosure-surface"),
+      setDisclosure(
+        details,
+        details.dataset.disclosureOpen === "false" || !details.open,
       );
-      details.open = true;
-      const style = getComputedStyle(details);
-      const collapsed =
-        summary!.getBoundingClientRect().height +
-        parseFloat(style.borderTopWidth) +
-        parseFloat(style.borderBottomWidth) +
-        parseFloat(style.paddingTop) +
-        parseFloat(style.paddingBottom);
-      const end = open ? details.getBoundingClientRect().height : collapsed;
-      if (!open && details.contains(document.activeElement))
-        summary!.focus({ preventScroll: true });
-      for (const child of body) child.inert = !open;
-      details.dataset.disclosureOpen = String(open);
-      details.style.overflow = "clip";
-      const animation = details.animate(
-        [{ height: `${start}px` }, { height: `${end}px` }],
-        { duration: 180, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
-      );
-      const finish = () => {
-        if (active.get(details)?.animation !== animation) return;
-        active.delete(details);
-        details.open = open;
-        for (const child of body) child.inert = false;
-        details.style.removeProperty("overflow");
-        delete details.dataset.disclosureOpen;
-      };
-      active.set(details, { animation, open, finish });
-      void animation.finished.then(finish, finish);
     };
-    const finishActive = () => {
-      phoneActive?.finish();
-      for (const entry of [...active.values()]) {
-        entry.finish();
-        entry.animation.cancel();
-      }
+    const finish = () => {
+      const main = container.querySelector("main");
+      if (main) slides.get(main)?.finish();
     };
-    compact.addEventListener("change", finishActive);
     container.addEventListener("click", click);
+    window.addEventListener("resize", finish);
     return () => {
       container.removeEventListener("click", click);
-      compact.removeEventListener("change", finishActive);
-      finishActive();
+      window.removeEventListener("resize", finish);
+      finish();
     };
   }, [root]);
 }

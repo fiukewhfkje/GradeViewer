@@ -7,6 +7,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import {
+  Component,
+  createRef,
   memo,
   useLayoutEffect,
   useMemo,
@@ -50,6 +52,211 @@ export type GpaEdit = (
   courses: Course[],
 ) => GpaSettings | undefined;
 
+type DialogView = "setup" | "overview" | "edit";
+
+type GpaShellProps = {
+  view: DialogView;
+  compact: boolean;
+  projected: boolean;
+  children: ReactNode;
+};
+
+type GpaTransitionStart = { incoming?: Keyframe; outgoing?: Keyframe };
+
+type GpaMotionSnapshot =
+  | {
+      panel: HTMLElement;
+      start: GpaTransitionStart;
+      scrollPositions: number[];
+      selections: number[];
+    }
+  | { bar: HTMLElement; listTop: number };
+
+const gpaMotion = { duration: 190, easing: "cubic-bezier(0.22, 1, 0.36, 1)" };
+const gpaScrollers = ".gpa-scroll, .gpa-edit-list";
+
+function gpaPanelPose(panel: Element) {
+  const { opacity, transform } = getComputedStyle(panel);
+  return { opacity, transform };
+}
+
+function swapGpaContent(
+  incoming: HTMLElement,
+  outgoing: HTMLElement,
+  x: number,
+  y: number,
+  start?: GpaTransitionStart,
+) {
+  const rest = "translate3d(0, 0, 0)";
+  incoming.animate(
+    [
+      start?.incoming ?? {
+        opacity: 0,
+        transform: `translate3d(${x}px, ${y}px, 0)`,
+      },
+      { opacity: 1, transform: rest },
+    ],
+    gpaMotion,
+  );
+  const animation = outgoing.animate(
+    [
+      start?.outgoing ?? { opacity: 1, transform: rest },
+      { opacity: 0, transform: `translate3d(${-x}px, ${-y}px, 0)` },
+    ],
+    gpaMotion,
+  );
+  const remove = () => outgoing.remove();
+  void animation.finished.then(remove, remove);
+}
+
+class GpaShell extends Component<GpaShellProps> {
+  private panel = createRef<HTMLDivElement>();
+  private panelExit = createRef<HTMLDivElement>();
+  private exitingView?: DialogView;
+  private listMotion?: Animation;
+
+  getSnapshotBeforeUpdate(previous: GpaShellProps): GpaMotionSnapshot | null {
+    const panel = this.panel.current;
+    if (
+      !panel?.animate ||
+      (previous.view === this.props.view &&
+        previous.projected === this.props.projected)
+    )
+      return null;
+
+    const motion = document.documentElement.dataset.motion;
+    const reduced =
+      motion === "reduce" ||
+      (motion === undefined &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+    if (previous.view !== this.props.view) {
+      const exitingPanel = this.panelExit.current?.firstElementChild;
+      const panelAnimations = panel.getAnimations();
+      const exitAnimations = exitingPanel?.getAnimations() ?? [];
+      const blockSize = reduced ? "" : getComputedStyle(panel).blockSize;
+      const start = reduced
+        ? undefined
+        : {
+            outgoing: panelAnimations.length ? gpaPanelPose(panel) : undefined,
+            incoming:
+              exitingPanel &&
+              exitAnimations.length &&
+              this.exitingView === this.props.view
+                ? gpaPanelPose(exitingPanel)
+                : undefined,
+          };
+      for (const animation of [...panelAnimations, ...exitAnimations])
+        animation.cancel();
+      this.listMotion?.cancel();
+      this.listMotion = undefined;
+      exitingPanel?.remove();
+      if (!start) return null;
+
+      const copy = panel.cloneNode(true);
+      if (!(copy instanceof HTMLElement)) return null;
+      copy.style.blockSize = blockSize;
+      copy.querySelector(".gpa-whatif-exit")?.replaceChildren();
+      copy.querySelector("[data-dirty]")?.removeAttribute("data-dirty");
+      return {
+        panel: copy,
+        start,
+        scrollPositions: Array.from(
+          panel.querySelectorAll(gpaScrollers),
+          (scroller) => scroller.scrollTop,
+        ),
+        selections: Array.from(
+          panel.querySelectorAll("select"),
+          (select) => select.selectedIndex,
+        ),
+      };
+    }
+
+    if (reduced) return null;
+    const list = panel.querySelector(".gpa-overview-courses");
+    const copy = panel
+      .querySelector(".gpa-whatif > .gpa-whatif-bar")
+      ?.cloneNode(true);
+    if (!list || !(copy instanceof HTMLElement)) return null;
+    const reset = copy.querySelector(".gpa-reset");
+    if (reset) {
+      const label = document.createElement("span");
+      label.className = reset.className;
+      label.replaceChildren(...reset.childNodes);
+      reset.replaceWith(label);
+    }
+    return { bar: copy, listTop: list.getBoundingClientRect().top };
+  }
+
+  componentDidUpdate(
+    previous: GpaShellProps,
+    _state: unknown,
+    snapshot: GpaMotionSnapshot | null,
+  ) {
+    if (!snapshot || !this.panel.current) return;
+    const panel = this.panel.current;
+    if ("panel" in snapshot) {
+      this.exitingView = previous.view;
+      this.panelExit.current?.replaceChildren(snapshot.panel);
+      snapshot.panel.querySelectorAll(gpaScrollers).forEach((scroller, index) => {
+        scroller.scrollTop = snapshot.scrollPositions[index];
+      });
+      snapshot.panel.querySelectorAll("select").forEach((select, index) => {
+        select.selectedIndex = snapshot.selections[index];
+      });
+      const forward = previous.view !== "edit" && this.props.view !== "setup";
+      swapGpaContent(
+        panel,
+        snapshot.panel,
+        forward ? 16 : -16,
+        0,
+        snapshot.start,
+      );
+      return;
+    }
+
+    const bar = panel.querySelector<HTMLElement>(
+      ".gpa-whatif > .gpa-whatif-bar",
+    );
+    const list = panel.querySelector<HTMLElement>(".gpa-overview-courses");
+    if (!bar || !list) return;
+    panel.querySelector(".gpa-whatif-exit")?.replaceChildren(snapshot.bar);
+    swapGpaContent(bar, snapshot.bar, 0, this.props.projected ? -4 : 4);
+    this.listMotion?.cancel();
+    const dy = snapshot.listTop - list.getBoundingClientRect().top;
+    if (dy) {
+      this.listMotion = list.animate(
+        [
+          { transform: `translate3d(0, ${dy}px, 0)` },
+          { transform: "translate3d(0, 0, 0)" },
+        ],
+        gpaMotion,
+      );
+    }
+  }
+
+  render() {
+    return (
+      <div
+        className="gpa-shell"
+        data-view={this.props.view}
+        data-compact={this.props.compact ? "" : undefined}
+        data-dirty={this.props.projected ? "true" : undefined}
+      >
+        <div className="gpa-panel" key={this.props.view} ref={this.panel}>
+          {this.props.children}
+        </div>
+        <div
+          className="gpa-panel-exit"
+          ref={this.panelExit}
+          inert
+          aria-hidden="true"
+        />
+      </div>
+    );
+  }
+}
+
 function semesterLabel(course: SourceCourse, osu: boolean) {
   const { ordinal, start } = descriptor(course);
   const name = osu
@@ -77,30 +284,32 @@ function GpaStat({
   label,
   value,
   actual,
+  projected,
 }: {
   label: string;
   value?: number;
   actual?: number;
+  projected: boolean;
 }) {
   const delta =
-    value !== undefined && actual !== undefined
+    projected && value !== undefined && actual !== undefined
       ? Number((value - actual).toFixed(2))
       : undefined;
+  const [lastDelta, setLastDelta] = useState<number>();
+  if (delta !== undefined && lastDelta !== delta) setLastDelta(delta);
   return (
     <div className="gpa-stat">
       <span className="gpa-stat-label">{label}</span>
       <div className="gpa-stat-score">
         <strong>{value?.toFixed(2) ?? "—"}</strong>
-        {delta !== undefined && (
-          <span className="gpa-delta">
-            {delta >= 0 ? "+" : ""}
-            {delta.toFixed(2)}
-          </span>
-        )}
+        <span className="gpa-delta" aria-hidden={delta === undefined}>
+          {lastDelta !== undefined &&
+            `${lastDelta >= 0 ? "+" : ""}${lastDelta.toFixed(2)}`}
+        </span>
       </div>
-      {delta !== undefined && (
-        <small className="gpa-stat-actual">Actual {actual?.toFixed(2)}</small>
-      )}
+      <small className="gpa-stat-actual" aria-hidden={delta === undefined}>
+        {actual !== undefined && `Actual ${actual.toFixed(2)}`}
+      </small>
     </div>
   );
 }
@@ -131,25 +340,18 @@ export const GpaSummary = memo(function GpaSummary({
     rows: ReturnType<typeof estimateGpa>["rows"];
   }>();
   const editButton = useRef<HTMLButtonElement>(null);
+  const overviewBody = useRef<HTMLDivElement>(null);
   const weightingInput = useRef<HTMLInputElement>(null);
-  const restoreEditFocus = useRef(false);
-  useLayoutEffect(() => {
-    if (editing) {
-      restoreEditFocus.current = true;
-      weightingInput.current?.focus({ preventScroll: true });
-    } else if (restoreEditFocus.current) {
-      restoreEditFocus.current = false;
-      editButton.current?.focus({ preventScroll: true });
-    }
-  }, [editing]);
+  const lastChangedCourse = useRef<string>(undefined);
   const [weighting, setWeighting] = useState(
     settings?.weighting ?? (osu ? "credits" : "equal"),
+  );
+  const [excludedCourses, setExcludedCourses] = useState(
+    () => new Set<string>(),
   );
   const [projectedGrades, setProjectedGrades] = useState<
     Partial<Record<string, GpaLetter>>
   >({});
-  const changedCount = Object.values(projectedGrades).filter(Boolean).length;
-  const hasProjection = changedCount > 0;
   const terms = useMemo(() => gpaSemesters(courses), [courses]);
   const term = terms.find(({ id }) => id === period) ?? terms[0];
   const result = useMemo(
@@ -159,19 +361,59 @@ export const GpaSummary = memo(function GpaSummary({
         : undefined,
     [courses, term, settings, policy],
   );
+  const overrides = useMemo(() => {
+    const eligible: Partial<Record<string, GpaLetter>> = {};
+    for (const { key, canProject } of result?.rows ?? []) {
+      const letter = projectedGrades[key];
+      if (canProject && letter) eligible[key] = letter;
+    }
+    return eligible;
+  }, [result, projectedGrades]);
+  const changedCount = Object.keys(overrides).length;
+  const hasProjection = changedCount > 0;
+  if (Object.keys(projectedGrades).length !== changedCount)
+    setProjectedGrades(overrides);
   const projection = useMemo(
     () =>
       term && settings && hasProjection
-        ? estimateGpa(courses, term, settings, projectedGrades, policy)
+        ? estimateGpa(courses, term, settings, overrides, policy)
         : undefined,
-    [courses, term, settings, hasProjection, projectedGrades, policy],
+    [courses, term, settings, hasProjection, overrides, policy],
   );
   const activeResult = hasProjection && result ? projection : result;
+  const view: DialogView | undefined =
+    open && (term || editing)
+      ? editing
+        ? "edit"
+        : settings
+          ? "overview"
+          : "setup"
+      : undefined;
+  const previousView = useRef<DialogView>(undefined);
+  useLayoutEffect(() => {
+    const previous = previousView.current;
+    previousView.current = view;
+    if (view === "edit") weightingInput.current?.focus({ preventScroll: true });
+    if (view === "overview" && previous)
+      editButton.current?.focus({ preventScroll: true });
+  }, [view]);
+
   if (!term && !editing) return null;
   function closeDialog() {
     setOpen(false);
     setEditing(undefined);
     setSaveError("");
+    lastChangedCourse.current = undefined;
+    setProjectedGrades({});
+  }
+  function resetProjection() {
+    const pickers = Array.from(
+      overviewBody.current?.querySelectorAll("select") ?? [],
+    ).filter((picker) => picker.dataset.courseKey !== undefined);
+    const last = pickers.find(
+      (picker) => picker.dataset.courseKey === lastChangedCourse.current,
+    );
+    (last ?? pickers[0] ?? editButton.current)?.focus();
     setProjectedGrades({});
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -185,7 +427,7 @@ export const GpaSummary = memo(function GpaSummary({
       [];
     for (const row of editing.rows) {
       const level = data.get(row.key + ":level"),
-        credits = Number(data.get(row.key + ":credits")),
+        submittedCredits = data.get(row.key + ":credits"),
         excluded = data.has(row.key + ":exclude"),
         letter = osuLetters.find((l) => l === data.get(row.key + ":letter"));
       const override =
@@ -193,10 +435,15 @@ export const GpaSummary = memo(function GpaSummary({
           ? level
           : undefined;
       const before = editing.settings.courses[row.key];
+      const credits = Number(submittedCredits);
       const credit = credits > 0 ? credits : undefined;
       const change: GpaCourseSettings = {
-        ...(!osu && override !== before?.level ? { level: override } : {}),
-        ...(credit !== before?.credits ? { credits: credit } : {}),
+        ...(level !== null && override !== before?.level
+          ? { level: override }
+          : {}),
+        ...(submittedCredits !== null && credit !== before?.credits
+          ? { credits: credit }
+          : {}),
         ...(excluded !== !!before?.excluded ? { excluded } : {}),
         ...(osu && letter !== before?.letter ? { letter } : {}),
       };
@@ -264,7 +511,10 @@ export const GpaSummary = memo(function GpaSummary({
         className="gpa-card gpa-trigger"
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          setOpen(true);
+        }}
       >
         <span className="gpa-trigger-main">
           <strong>{title}</strong>
@@ -297,382 +547,463 @@ export const GpaSummary = memo(function GpaSummary({
           <ChevronRight size={16} aria-hidden="true" />
         </span>
       </button>
-      {open && (
+      {view && (
         <Dialog title={title} close={closeDialog} dismissible={!saving}>
-          <div className="gpa-dialog-body">
+          <GpaShell
+            view={view}
+            compact={
+              view !== "setup" &&
+              (editing?.rows.length ?? result?.rows.length ?? 0) <= 2
+            }
+            projected={hasProjection}
+          >
             {editing ? (
               <form
                 key={editing.termId}
                 className="gpa-edit-form"
+                data-backdrop-guard="true"
+                onInput={({ currentTarget: form }) => {
+                  const dirty = Array.from(form.elements).some((field) => {
+                    if (field instanceof HTMLSelectElement)
+                      return !field.selectedOptions[0]?.defaultSelected;
+                    if (!(field instanceof HTMLInputElement)) return false;
+                    if (field === weightingInput.current)
+                      return (
+                        field.checked !== (editing.settings.weighting === "credits")
+                      );
+                    if (field.type === "checkbox")
+                      return field.checked !== field.defaultChecked;
+                    return (
+                      field.validity.badInput || field.value !== field.defaultValue
+                    );
+                  });
+                  if (dirty) form.dataset.dirty = "true";
+                  else delete form.dataset.dirty;
+                }}
                 onSubmit={submit}
               >
-                <div className="gpa-edit-intro">
-                  <strong>Editing · {editing.termLabel}</strong>
-                  <p className="muted">
-                    {osu
-                      ? "Use the semester credits from your schedule."
-                      : "Check the suggested level for each course."}
-                  </p>
-                </div>
-                {saveError && (
-                  <p className="notice" role="alert">
-                    {saveError}
-                  </p>
-                )}
-                <fieldset className="gpa-form-fieldset" disabled={saving}>
-                  <div className="gpa-weighting">
-                    <GpaToggle
-                      ref={weightingInput}
-                      name="weighting"
-                      value="credits"
-                      checked={weighting === "credits"}
-                      onChange={(e) =>
-                        setWeighting(e.target.checked ? "credits" : "equal")
-                      }
-                    >
-                      Weight by semester credits
-                    </GpaToggle>
+                <div className="gpa-edit-body gpa-scroll">
+                  <div className="gpa-edit-intro">
+                    <strong>Editing · {editing.termLabel}</strong>
+                    <p className="muted">
+                      {osu
+                        ? "Use the semester credits from your schedule."
+                        : "Check the suggested level for each course."}
+                    </p>
                   </div>
-                  <div className="gpa-edit-list">
-                    {editing.rows.map((row) => (
-                      <div
-                        key={row.key}
-                        role="group"
-                        aria-label={row.title}
-                        className="gpa-edit-course"
+                  {saveError && (
+                    <p className="notice" role="alert">
+                      {saveError}
+                    </p>
+                  )}
+                  <fieldset className="gpa-form-fieldset" disabled={saving}>
+                    <div className="gpa-weighting">
+                      <GpaToggle
+                        ref={weightingInput}
+                        name="weighting"
+                        value="credits"
+                        checked={weighting === "credits"}
+                        onChange={(e) =>
+                          setWeighting(e.target.checked ? "credits" : "equal")
+                        }
                       >
-                        <div className="gpa-edit-course-header">
-                          <strong className="gpa-edit-course-title">
-                            {row.title}
-                          </strong>
-                          <GpaToggle
-                            name={row.key + ":exclude"}
-                            defaultChecked={
-                              editing.settings.courses[row.key]?.excluded
-                            }
-                          >
-                            Exclude from GPA
-                          </GpaToggle>
-                        </div>
-                        <div className="gpa-edit-fields">
-                          <label hidden={osu}>
-                            Level
-                            <select
-                              name={row.key + ":level"}
-                              defaultValue={
-                                editing.settings.courses[row.key]?.level ?? ""
+                        Weight by semester credits
+                      </GpaToggle>
+                    </div>
+                    <div className="gpa-edit-list">
+                      {editing.rows.map((row) => (
+                        <div
+                          key={row.key}
+                          role="group"
+                          aria-label={row.title}
+                          className="gpa-edit-course"
+                        >
+                          <div className="gpa-edit-course-header">
+                            <strong className="gpa-edit-course-title">
+                              {row.title}
+                            </strong>
+                            <GpaToggle
+                              name={row.key + ":exclude"}
+                              defaultChecked={
+                                editing.settings.courses[row.key]?.excluded
                               }
+                              onChange={({ currentTarget: { checked } }) => {
+                                setExcludedCourses((current) => {
+                                  const next = new Set(current);
+                                  if (checked) next.add(row.key);
+                                  else next.delete(row.key);
+                                  return next;
+                                });
+                              }}
                             >
-                              <option value="">
-                                Auto · {labels[row.suggested]}
-                              </option>
-                              {Object.entries(labels).map(([id, label]) => (
-                                <option key={id} value={id}>
-                                  {label}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          {osu && (
-                            <label>
-                              GPA letter override
+                              Exclude from GPA
+                            </GpaToggle>
+                          </div>
+                          <div className="gpa-edit-fields">
+                            <label hidden={osu}>
+                              Level
                               <select
-                                name={row.key + ":letter"}
+                                name={row.key + ":level"}
+                                disabled={osu || excludedCourses.has(row.key)}
                                 defaultValue={
-                                  editing.settings.courses[row.key]?.letter ??
-                                  ""
+                                  editing.settings.courses[row.key]?.level ?? ""
                                 }
                               >
-                                <option value="">Use Carmen letter</option>
-                                {osuLetters.map((letter) => (
-                                  <option key={letter}>{letter}</option>
+                                <option value="">
+                                  Auto · {labels[row.suggested]}
+                                </option>
+                                {Object.entries(labels).map(([id, label]) => (
+                                  <option key={id} value={id}>
+                                    {label}
+                                  </option>
                                 ))}
                               </select>
                             </label>
-                          )}
-                          <label hidden={weighting !== "credits"}>
-                            Semester credits
-                            <input
-                              name={row.key + ":credits"}
-                              type="number"
-                              min={
-                                weighting === "credits" ? "0.001" : undefined
-                              }
-                              max={weighting === "credits" ? "100" : undefined}
-                              step="any"
-                              inputMode="decimal"
-                              defaultValue={
-                                editing.settings.courses[row.key]?.credits ?? ""
-                              }
-                            />
-                          </label>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="button-row">
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={saving}
-                      onClick={(e) => {
-                        const form = e.currentTarget.closest("form");
-                        if (form) delete form.dataset.dirty;
-                        setSaveError("");
-                        setEditing(undefined);
-                      }}
-                    >
-                      Cancel
-                    </button>
-                    <button className="primary" disabled={saving}>
-                      Save GPA settings
-                    </button>
-                  </div>
-                </fieldset>
-              </form>
-            ) : !settings ? (
-              <>
-                <p className="muted">
-                  {osu
-                    ? "Estimate GPA using Ohio State letter points. Enter semester credits and any missing letters here. Your estimate may differ from your transcript."
-                    : "Estimate your weighted and unweighted GPA using the Dublin City Schools scale."}
-                </p>
-                <button
-                  type="button"
-                  className="primary full"
-                  disabled={saving}
-                  onClick={async () => {
-                    if (saving) return;
-                    setSaving(true);
-                    try {
-                      await save(
-                        (current) =>
-                          current ?? {
-                            weighting: osu ? "credits" : "equal",
-                            courses: {},
-                          },
-                      );
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
-                >
-                  {saving
-                    ? "Saving…"
-                    : osu
-                      ? "Use Ohio State GPA scale"
-                      : "Use Dublin GPA scale"}
-                </button>
-              </>
-            ) : (
-              term && (
-                <>
-                  <div className="gpa-dialog-bar">
-                    {terms.length > 1 ? (
-                      <select
-                        aria-label="Semester"
-                        value={term.id}
-                        onChange={(e) => {
-                          setPeriod(e.currentTarget.value);
-                          setProjectedGrades({});
-                        }}
-                      >
-                        {terms.map(({ id, course }) => (
-                          <option key={id} value={id}>
-                            {semesterLabel(course, osu)}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="muted">
-                        {semesterLabel(term.course, osu)}
-                      </span>
-                    )}
-                    <button
-                      ref={editButton}
-                      type="button"
-                      className="secondary gpa-edit-button"
-                      onClick={() => {
-                        if (!result) return;
-                        setSaveError("");
-                        setWeighting(settings.weighting);
-                        setEditing({
-                          settings,
-                          courses,
-                          termId: term.id,
-                          termLabel: semesterLabel(term.course, osu),
-                          rows: result.rows,
-                        });
-                      }}
-                    >
-                      <SlidersHorizontal size={16} aria-hidden="true" />
-                      Edit courses
-                    </button>
-                  </div>
-                  <div
-                    className={
-                      hasProjection ? "gpa-hero is-projected" : "gpa-hero"
-                    }
-                    role="status"
-                    aria-label={
-                      hasProjection
-                        ? "What-if GPA estimate"
-                        : "Semester GPA estimate"
-                    }
-                  >
-                    <div className="gpa-hero-grid">
-                      {!osu && (
-                        <GpaStat
-                          label="Weighted"
-                          value={activeResult?.weighted}
-                          actual={hasProjection ? result?.weighted : undefined}
-                        />
-                      )}
-                      <GpaStat
-                        label={osu ? "Semester GPA" : "Unweighted"}
-                        value={activeResult?.unweighted}
-                        actual={hasProjection ? result?.unweighted : undefined}
-                      />
-                    </div>
-                    <div className="gpa-whatif-bar">
-                      {hasProjection ? (
-                        <>
-                          <span>
-                            What-if · {changedCount}{" "}
-                            {changedCount === 1 ? "course" : "courses"} changed
-                          </span>
-                          <button
-                            type="button"
-                            className="gpa-reset"
-                            onClick={() => setProjectedGrades({})}
-                          >
-                            <RotateCcw size={14} aria-hidden="true" />
-                            Reset
-                          </button>
-                        </>
-                      ) : (
-                        <span>
-                          Change any course grade below to test a what-if GPA.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  {activeResult && activeResult.incomplete > 0 && (
-                    <p className="muted gpa-partial" role="status">
-                      Partial estimate · {activeResult.incomplete}{" "}
-                      {activeResult.incomplete === 1 ? "course" : "courses"}{" "}
-                      missing grades or credits
-                    </p>
-                  )}
-                  <ul className="gpa-course-list">
-                    {(result?.rows ?? []).map((row) => {
-                      const override = projectedGrades[row.key];
-                      const level = row.override?.level ?? row.suggested;
-                      return (
-                        <li key={row.key}>
-                          <div className="gpa-course-info">
-                            <strong>{row.title}</strong>
-                            <small>
-                              {row.reason ??
-                                (osu
-                                  ? row.override?.letter
-                                    ? "Local GPA letter"
-                                    : "Carmen letter"
-                                  : labels[level])}
-                              {settings.weighting === "credits" &&
-                              row.override?.credits
-                                ? ` · ${row.override.credits} cr`
-                                : ""}
-                              {row.conflict && " · Letter and percent differ"}
-                            </small>
-                          </div>
-                          <div className="gpa-course-grade">
-                            {row.canProject ? (
-                              <>
-                                {override && (
-                                  <span className="gpa-grade-origin">
-                                    {row.grade ?? "—"} →
-                                  </span>
-                                )}
-                                <div
-                                  className={
-                                    override
-                                      ? "gpa-grade-picker is-projected"
-                                      : "gpa-grade-picker"
+                            {osu && (
+                              <label>
+                                GPA letter override
+                                <select
+                                  name={row.key + ":letter"}
+                                  defaultValue={
+                                    editing.settings.courses[row.key]?.letter ??
+                                    ""
                                   }
                                 >
-                                  <span
-                                    className="gpa-grade-pill-label"
-                                    aria-hidden="true"
-                                  >
-                                    {override ?? row.grade ?? "—"}
-                                  </span>
-                                  <ChevronDown size={14} aria-hidden="true" />
-                                  <select
-                                    className="gpa-grade-select"
-                                    aria-label={`What-if grade for ${row.title}`}
-                                    value={override ?? ""}
-                                    onChange={(e) => {
-                                      const letter = letters.find(
-                                        (value) =>
-                                          value === e.target.value &&
-                                          value !== row.grade,
-                                      );
-                                      setProjectedGrades((current) => ({
-                                        ...current,
-                                        [row.key]: letter,
-                                      }));
-                                    }}
-                                  >
-                                    <option value="">
-                                      {row.grade
-                                        ? `${row.grade} (current)`
-                                        : "No grade"}
-                                    </option>
-                                    {letters.map((letter) => (
-                                      <option key={letter} value={letter}>
-                                        {letter}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
+                                  <option value="">Use Carmen letter</option>
+                                  {osuLetters.map((letter) => (
+                                    <option key={letter}>{letter}</option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                            <label hidden={weighting !== "credits"}>
+                              Semester credits
+                              <input
+                                name={row.key + ":credits"}
+                                type="number"
+                                disabled={
+                                  weighting !== "credits" ||
+                                  excludedCourses.has(row.key)
+                                }
+                                min="0.001"
+                                max="100"
+                                step="any"
+                                inputMode="decimal"
+                                defaultValue={
+                                  editing.settings.courses[row.key]?.credits ??
+                                  ""
+                                }
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </fieldset>
+                </div>
+                <div className="button-row gpa-edit-footer">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={saving}
+                    onClick={(e) => {
+                      const form = e.currentTarget.closest("form");
+                      if (form) delete form.dataset.dirty;
+                      setSaveError("");
+                      setEditing(undefined);
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button className="primary" disabled={saving}>
+                    Save GPA settings
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="gpa-overview-body gpa-scroll" ref={overviewBody}>
+                {!settings ? (
+                  <div className="gpa-setup">
+                    <p className="muted">
+                      {osu
+                        ? "Estimate GPA using Ohio State letter points. Enter semester credits and any missing letters here. Your estimate may differ from your transcript."
+                        : "Estimate your weighted and unweighted GPA using the Dublin City Schools scale."}
+                    </p>
+                    <button
+                      type="button"
+                      className="primary full"
+                      disabled={saving}
+                      onClick={async () => {
+                        if (saving) return;
+                        setSaving(true);
+                        try {
+                          await save(
+                            (current) =>
+                              current ?? {
+                                weighting: osu ? "credits" : "equal",
+                                courses: {},
+                              },
+                          );
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                    >
+                      {saving
+                        ? "Saving…"
+                        : osu
+                          ? "Use Ohio State GPA scale"
+                          : "Use Dublin GPA scale"}
+                    </button>
+                  </div>
+                ) : (
+                  term && (
+                    <>
+                      <div className="gpa-dialog-bar">
+                        {terms.length > 1 ? (
+                          <select
+                            aria-label="Semester"
+                            value={term.id}
+                            onChange={(e) => {
+                              setPeriod(e.currentTarget.value);
+                              lastChangedCourse.current = undefined;
+                              setProjectedGrades({});
+                            }}
+                          >
+                            {terms.map(({ id, course }) => (
+                              <option key={id} value={id}>
+                                {semesterLabel(course, osu)}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="muted">
+                            {semesterLabel(term.course, osu)}
+                          </span>
+                        )}
+                        <button
+                          ref={editButton}
+                          type="button"
+                          className="secondary gpa-edit-button"
+                          onClick={() => {
+                            if (!result) return;
+                            setSaveError("");
+                            setWeighting(settings.weighting);
+                            setExcludedCourses(
+                              new Set(
+                                result.rows
+                                  .filter((row) => row.override?.excluded)
+                                  .map((row) => row.key),
+                              ),
+                            );
+                            setEditing({
+                              settings,
+                              courses,
+                              termId: term.id,
+                              termLabel: semesterLabel(term.course, osu),
+                              rows: result.rows,
+                            });
+                          }}
+                        >
+                          <SlidersHorizontal size={16} aria-hidden="true" />
+                          Edit courses
+                        </button>
+                      </div>
+                      <div
+                        className={
+                          hasProjection ? "gpa-hero is-projected" : "gpa-hero"
+                        }
+                        role="status"
+                        aria-label={
+                          hasProjection
+                            ? "What-if GPA estimate"
+                            : "Semester GPA estimate"
+                        }
+                      >
+                        <div className="gpa-hero-grid">
+                          {!osu && (
+                            <GpaStat
+                              label="Weighted"
+                              value={activeResult?.weighted}
+                              actual={result?.weighted}
+                              projected={hasProjection}
+                            />
+                          )}
+                          <GpaStat
+                            label={osu ? "Semester GPA" : "Unweighted"}
+                            value={activeResult?.unweighted}
+                            actual={result?.unweighted}
+                            projected={hasProjection}
+                          />
+                        </div>
+                        <div className="gpa-whatif">
+                          <div
+                            className={
+                              hasProjection
+                                ? "gpa-whatif-bar is-projected"
+                                : "gpa-whatif-bar"
+                            }
+                          >
+                            {hasProjection ? (
+                              <>
+                                <span>
+                                  What-if · {changedCount}{" "}
+                                  {changedCount === 1 ? "course" : "courses"}{" "}
+                                  changed
+                                </span>
+                                <button
+                                  type="button"
+                                  className="gpa-reset"
+                                  onClick={resetProjection}
+                                >
+                                  <RotateCcw size={14} aria-hidden="true" />
+                                  Reset
+                                </button>
                               </>
                             ) : (
-                              <strong className="gpa-grade-static">
-                                {row.grade ?? "—"}
-                              </strong>
+                              <span>
+                                Change any course grade below to test a what-if
+                                GPA.
+                              </span>
                             )}
                           </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </>
-              )
-            )}
-            {!editing && (
-              <p className="gpa-footer">
-                <a
-                  href={osu ? osuGuide : dublinGuide}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {osu ? "Ohio State scale" : "Dublin scale"}
-                  <ExternalLink size={13} aria-hidden="true" />
-                </a>
-                {settings && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {settings.weighting === "equal"
-                        ? "Courses count equally"
-                        : "Weighted by credits"}
-                    </span>
-                  </>
+                          <div
+                            className="gpa-whatif-exit"
+                            inert
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )
                 )}
-              </p>
+                <div className="gpa-overview-courses">
+                  {settings && term && (
+                    <>
+                      {activeResult && activeResult.incomplete > 0 && (
+                        <p className="muted gpa-partial" role="status">
+                          Partial estimate · {activeResult.incomplete}{" "}
+                          {activeResult.incomplete === 1 ? "course" : "courses"}{" "}
+                          missing grades or credits
+                        </p>
+                      )}
+                      <ul className="gpa-course-list">
+                        {(result?.rows ?? []).map((row) => {
+                          const override = overrides[row.key];
+                          const level = row.override?.level ?? row.suggested;
+                          return (
+                            <li key={row.key}>
+                              <div className="gpa-course-info">
+                                <strong>{row.title}</strong>
+                                <small>
+                                  {row.reason ??
+                                    (osu
+                                      ? row.override?.letter
+                                        ? "Local GPA letter"
+                                        : "Carmen letter"
+                                      : labels[level])}
+                                  {settings.weighting === "credits" &&
+                                  row.override?.credits
+                                    ? ` · ${row.override.credits} cr`
+                                    : ""}
+                                  {row.conflict &&
+                                    " · Letter and percent differ"}
+                                </small>
+                              </div>
+                              <div className="gpa-course-grade">
+                                {row.canProject ? (
+                                  <>
+                                    {override && (
+                                      <span className="gpa-grade-origin">
+                                        {row.grade ?? "—"} →
+                                      </span>
+                                    )}
+                                    <div
+                                      className={
+                                        override
+                                          ? "gpa-grade-picker is-projected"
+                                          : "gpa-grade-picker"
+                                      }
+                                    >
+                                      <span
+                                        className="gpa-grade-pill-label"
+                                        aria-hidden="true"
+                                      >
+                                        {override ?? row.grade ?? "—"}
+                                      </span>
+                                      <ChevronDown
+                                        size={14}
+                                        aria-hidden="true"
+                                      />
+                                      <select
+                                        className="gpa-grade-select"
+                                        aria-label={`What-if grade for ${row.title}`}
+                                        data-course-key={row.key}
+                                        value={override ?? ""}
+                                        onChange={(e) => {
+                                          const letter = letters.find(
+                                            (value) =>
+                                              value === e.target.value &&
+                                              value !== row.grade,
+                                          );
+                                          lastChangedCourse.current = row.key;
+                                          setProjectedGrades((current) => {
+                                            const next = { ...current };
+                                            if (letter) next[row.key] = letter;
+                                            else delete next[row.key];
+                                            return next;
+                                          });
+                                        }}
+                                      >
+                                        <option value="">
+                                          {row.grade
+                                            ? `${row.grade} (current)`
+                                            : "No grade"}
+                                        </option>
+                                        {letters.map((letter) => (
+                                          <option key={letter} value={letter}>
+                                            {letter}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <strong className="gpa-grade-static">
+                                    {row.grade ?? "—"}
+                                  </strong>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </>
+                  )}
+                  <p className="gpa-footer">
+                    <a
+                      href={osu ? osuGuide : dublinGuide}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {osu ? "Ohio State scale" : "Dublin scale"}
+                      <ExternalLink size={13} aria-hidden="true" />
+                    </a>
+                    {settings && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {settings.weighting === "equal"
+                            ? "Courses count equally"
+                            : "Weighted by credits"}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
             )}
-          </div>
+          </GpaShell>
         </Dialog>
       )}
     </>

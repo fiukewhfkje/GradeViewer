@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Accessibility, SunMoon } from "lucide-react";
+import { followingRows } from "./useDisclosureMotion";
 
 export const COMPACT_MOTION_QUERY = "(max-width: 760px)";
 
@@ -67,6 +68,65 @@ export function AppearanceSettings({
     appearance;
   const themeSwitch = useRef<HTMLButtonElement>(null);
   const motionSwitch = useRef<HTMLInputElement>(null);
+  const pending = useRef<{
+    tops: Map<HTMLElement, number>;
+    reset: HTMLElement;
+  }>(undefined);
+  const animations = useRef<Animation[]>([]);
+  function measureReset(row: HTMLElement | null) {
+    const main = row?.closest("main");
+    const reset = row?.nextElementSibling;
+    if (!main || !(reset instanceof HTMLElement)) return;
+    const rows = [...followingRows(reset, main)];
+    const tops = new Map(
+      rows.map((item) => [item, item.getBoundingClientRect().top]),
+    );
+    pending.current = { tops, reset };
+  }
+  useLayoutEffect(() => {
+    const measured = pending.current;
+    pending.current = undefined;
+    if (!measured || reducedMotion) return;
+    for (const animation of animations.current) animation.cancel();
+    const { tops, reset } = measured;
+    const opening = reset.dataset.visible === "true";
+    const timing = { duration: 170, easing: "cubic-bezier(0.22, 1, 0.36, 1)" };
+    const translate = (y: number) => `translate3d(0, ${y}px, 0)`;
+    const moves = Array.from(tops, ([item, before]) => ({
+      item,
+      offset: before - item.getBoundingClientRect().top,
+    }));
+    animations.current = moves.flatMap(({ item, offset }) =>
+      Math.abs(offset) < 0.5
+        ? []
+        : [
+            item.animate(
+              [{ transform: translate(offset) }, { transform: translate(0) }],
+              timing,
+            ),
+          ],
+    );
+    const body = reset.firstElementChild;
+    if (!(body instanceof HTMLElement)) return;
+    if (!opening) reset.dataset.leaving = "";
+    const shown = { transform: translate(0), opacity: 1 };
+    const hidden = { transform: translate(-8), opacity: 0 };
+    const reveal = body.animate(
+      opening ? [hidden, shown] : [shown, hidden],
+      timing,
+    );
+    animations.current.push(reveal);
+    const finish = () => {
+      if (!opening) delete reset.dataset.leaving;
+    };
+    void reveal.finished.then(finish, finish);
+  }, [theme, motion, reducedMotion]);
+  useEffect(
+    () => () => {
+      for (const animation of animations.current) animation.cancel();
+    },
+    [],
+  );
   return (
     <div className="settings-card appearance-card">
       <div className="settings-row">
@@ -89,7 +149,11 @@ export function AppearanceSettings({
           aria-checked={dark}
           title={dark ? "Switch to light mode" : "Switch to dark mode"}
           data-dark={dark}
-          onClick={() => setTheme(dark ? "light" : "dark")}
+          onClick={(event) => {
+            if (theme === "system")
+              measureReset(event.currentTarget.parentElement);
+            setTheme(dark ? "light" : "dark");
+          }}
         >
           <span className="theme-scenery" aria-hidden="true">
             <svg
@@ -144,6 +208,7 @@ export function AppearanceSettings({
             type="button"
             className="device-preference"
             onClick={() => {
+              measureReset(themeSwitch.current?.parentElement ?? null);
               setTheme("system");
               themeSwitch.current?.focus({ preventScroll: true });
             }}
@@ -173,9 +238,11 @@ export function AppearanceSettings({
           aria-label="Reduce motion"
           aria-describedby="motion-help"
           checked={reducedMotion}
-          onChange={(event) =>
-            setMotion(event.target.checked ? "reduce" : "full")
-          }
+          onChange={(event) => {
+            if (motion === "system")
+              measureReset(event.currentTarget.parentElement);
+            setMotion(event.target.checked ? "reduce" : "full");
+          }}
         />
         <span className="gpa-toggle-track" aria-hidden="true" />
       </label>
@@ -190,6 +257,7 @@ export function AppearanceSettings({
             type="button"
             className="device-preference"
             onClick={() => {
+              measureReset(motionSwitch.current?.parentElement ?? null);
               setMotion("system");
               motionSwitch.current?.focus({ preventScroll: true });
             }}

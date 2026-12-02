@@ -1,4 +1,13 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { Course } from "./core/model";
 import { gradeCurve, recentProgression } from "./core/progression";
 import { descriptor, overall } from "./core/periods";
@@ -41,7 +50,7 @@ const ChartSvg = memo(function ChartSvg({
         d={`${path} L1000,154 L0,154 Z`}
         fill={`url(#${id}-fill)`}
       />
-      <path className="chart-line" d={path} opacity={dimmed ? 0.35 : 1} />
+      <path className="chart-line" d={path} opacity={dimmed ? 0.85 : 1} />
     </svg>
   );
 });
@@ -64,12 +73,21 @@ export const GradeGraph = memo(function GradeGraph({
         width: number;
         height: number;
         source: "pointer" | "hover" | "keyboard";
+        closing?: string;
       }
     | undefined
   >();
   const chartRef = useRef<HTMLDivElement>(null),
     tipRef = useRef<HTMLOutputElement>(null),
-    pointer = useRef<{ id: number } | undefined>(undefined),
+    pointer = useRef<
+      | {
+          id: number;
+          x: number;
+          y: number;
+          scrubbing: boolean;
+        }
+      | undefined
+    >(undefined),
     frame = useRef<number | undefined>(undefined),
     pendingX = useRef(0);
   const labels = useMemo(
@@ -80,17 +98,59 @@ export const GradeGraph = memo(function GradeGraph({
       })),
     [curve],
   );
-  function cancelFrame() {
+  const cancelFrame = useCallback(() => {
     if (frame.current !== undefined) cancelAnimationFrame(frame.current);
     frame.current = undefined;
-  }
-  function clearSelection() {
+  }, []);
+  const clearSelection = useCallback((source?: "hover") => {
     cancelFrame();
     pointer.current = undefined;
-    setSelection(undefined);
-  }
-  useEffect(() => cancelFrame, []);
-  const hasSelection = selection !== undefined;
+    const reduced = document.documentElement.dataset.motion === "reduce";
+    const opacity = !reduced && tipRef.current
+      ? getComputedStyle(tipRef.current).opacity
+      : "1";
+    setSelection((previous) =>
+      !previous || previous.closing || (source && previous.source !== source)
+        ? previous
+        : reduced
+          ? undefined
+          : { ...previous, closing: opacity },
+    );
+  }, [cancelFrame]);
+  useEffect(() => cancelFrame, [cancelFrame]);
+  const hasSelection = selection !== undefined && !selection.closing;
+  const pointerTooltip = hasSelection && selection.source !== "keyboard";
+  useEffect(() => {
+    if (!pointerTooltip) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) clearSelection();
+    };
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [clearSelection, pointerTooltip]);
+  const closing = selection?.closing;
+  useLayoutEffect(() => {
+    const tip = tipRef.current;
+    if (!closing || !tip) return;
+    const { transform } = getComputedStyle(tip);
+    const animation = tip.animate(
+      [
+        { opacity: closing, transform },
+        { opacity: 0, transform: `${transform} translateY(-3px)` },
+      ],
+      { duration: 125, easing: "ease-out", fill: "forwards" },
+    );
+    let active = true;
+    const finish = () => {
+      if (active)
+        setSelection((previous) => (previous?.closing ? undefined : previous));
+    };
+    void animation.finished.then(finish, finish);
+    return () => {
+      active = false;
+      animation.cancel();
+    };
+  }, [closing]);
   useEffect(() => {
     const el = chartRef.current;
     if (!hasSelection || !el || typeof ResizeObserver === "undefined") return;
@@ -108,17 +168,25 @@ export const GradeGraph = memo(function GradeGraph({
   }, [hasSelection]);
   const id = useId().replaceAll(":", "");
   const index = Math.round(
-      (selection?.fraction ?? 1) * (curve.points.length - 1),
+      (hasSelection ? selection.fraction : 1) * (curve.points.length - 1),
     ),
-    { date, value } = labels[index] ?? {};
+    { date, value } = labels[index] ?? {},
+    tip =
+      labels[
+        Math.round((selection?.fraction ?? 1) * (curve.points.length - 1))
+      ];
   function select(
     fraction: number,
     rect: DOMRect,
     source: "pointer" | "hover" | "keyboard",
   ) {
     setSelection((previous) =>
-      (source === "hover" && previous?.source === "keyboard") ||
-      (previous?.fraction === fraction &&
+      (!previous?.closing &&
+        source === "hover" &&
+        previous?.source === "keyboard") ||
+      (previous &&
+        !previous.closing &&
+        previous.fraction === fraction &&
         previous.width === rect.width &&
         previous.height === rect.height &&
         previous.source === source)
@@ -140,16 +208,6 @@ export const GradeGraph = memo(function GradeGraph({
   const tipX = selection
     ? Math.max(tipHalf + 8, Math.min(selection.width - tipHalf - 8, x))
     : 0;
-  let tipTransform: string | undefined;
-  if (selection) {
-    if (y <= selection.height / 2) {
-      const belowY = Math.min(selection.height - 38, Math.max(8, y + 19));
-      tipTransform = `translate(calc(${tipX}px - 50%), ${belowY}px)`;
-    } else {
-      const aboveY = Math.max(38, y - 19);
-      tipTransform = `translate(calc(${tipX}px - 50%), calc(${aboveY}px - 100%))`;
-    }
-  }
   return (
     <section className="graph-section">
       <div className="section-heading">
@@ -174,16 +232,30 @@ export const GradeGraph = memo(function GradeGraph({
           onPointerDown={(e) => {
             if (e.pointerType === "mouse" || e.button !== 0 || pointer.current)
               return;
-            e.preventDefault();
             e.currentTarget.setPointerCapture(e.pointerId);
             const rect = e.currentTarget.getBoundingClientRect();
-            pointer.current = { id: e.pointerId };
+            pointer.current = {
+              id: e.pointerId,
+              x: e.clientX,
+              y: e.clientY,
+              scrubbing: false,
+            };
             select(position(e.clientX, rect), rect, "pointer");
           }}
           onPointerMove={(e) => {
             const held = pointer.current;
             if (held ? held.id !== e.pointerId : e.pointerType !== "mouse")
               return;
+            if (held && !held.scrubbing) {
+              const dx = Math.abs(e.clientX - held.x);
+              const dy = Math.abs(e.clientY - held.y);
+              if (Math.max(dx, dy) < 8) return;
+              if (dy > dx) {
+                clearSelection();
+                return;
+              }
+              held.scrubbing = true;
+            }
             const target = e.currentTarget;
             pendingX.current = e.clientX;
             if (frame.current === undefined)
@@ -200,12 +272,11 @@ export const GradeGraph = memo(function GradeGraph({
           onPointerLeave={(e) => {
             cancelFrame();
             if (e.pointerType === "mouse" && !pointer.current)
-              setSelection((previous) =>
-                previous?.source === "hover" ? undefined : previous,
-              );
+              clearSelection("hover");
           }}
           onPointerUp={(e) => {
             if (pointer.current?.id === e.pointerId) clearSelection();
+            else if (e.pointerType === "mouse") clearSelection("hover");
           }}
           onPointerCancel={(e) => {
             if (pointer.current?.id === e.pointerId) clearSelection();
@@ -213,17 +284,20 @@ export const GradeGraph = memo(function GradeGraph({
           onLostPointerCapture={(e) => {
             if (pointer.current?.id === e.pointerId) clearSelection();
           }}
-          onBlur={clearSelection}
+          onBlur={() => clearSelection()}
           onKeyDown={(e) => {
             const step = 1 / Math.max(1, curve.points.length - 1);
             let next =
-              selection?.source === "keyboard" ? selection.fraction : 1;
+              hasSelection && selection.source === "keyboard"
+                ? selection.fraction
+                : 1;
             if (e.key === "ArrowLeft" || e.key === "ArrowDown") next -= step;
             else if (e.key === "ArrowRight" || e.key === "ArrowUp")
               next += step;
             else if (e.key === "Home") next = 0;
             else if (e.key === "End") next = 1;
             else if (e.key === "Escape") {
+              if (hasSelection) e.preventDefault();
               clearSelection();
               return;
             } else return;
@@ -237,12 +311,8 @@ export const GradeGraph = memo(function GradeGraph({
           }}
         >
           <div className="chart-plot">
-            <ChartSvg
-              id={id}
-              path={curve.path}
-              dimmed={selection !== undefined}
-            />
-            {selection !== undefined && (
+            <ChartSvg id={id} path={curve.path} dimmed={hasSelection} />
+            {hasSelection && (
               <>
                 <div
                   className="chart-highlight"
@@ -269,17 +339,22 @@ export const GradeGraph = memo(function GradeGraph({
                 />
               </>
             )}
+            {selection && tip && (
+              <output
+                ref={tipRef}
+                className={closing ? "chart-tooltip-leaving" : "chart-tooltip"}
+                aria-hidden={!!closing || undefined}
+                style={{
+                  transform: `translate3d(calc(${tipX}px - 50%), 0, 0)`,
+                }}
+              >
+                <span className="chart-tooltip-grade">
+                  <strong>{tip.value}</strong>%
+                </span>
+                <span>{tip.date}</span>
+              </output>
+            )}
           </div>
-          {selection !== undefined && (
-            <output
-              ref={tipRef}
-              className="chart-tooltip"
-              style={{ transform: tipTransform }}
-            >
-              <strong>{value}</strong>
-              <span>{date}</span>
-            </output>
-          )}
         </div>
       ) : (
         <p className="muted">No grade history in the last 60 days.</p>

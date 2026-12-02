@@ -122,20 +122,26 @@ export function PortalConnection({
   const workingOwner = useRef(false);
   const openSignInLink = useRef<HTMLAnchorElement>(null);
   const connectButton = useRef<HTMLButtonElement>(null);
-  const focus = useRef<"open" | "connect">(undefined);
+  const pickerHeading = useRef<HTMLHeadingElement>(null);
+  const choicesButton = useRef<HTMLButtonElement>(null);
+  const focus = useRef<"open" | "connect" | "picker" | "choices">(undefined);
   const { login, opened: signInOpened } = signIn;
   const busy = !!working;
   useLayoutEffect(() => {
-    const target = login ? openSignInLink.current : connectButton.current;
-    if (
-      target &&
-      focus.current === (login ? "open" : "connect") &&
-      !(target instanceof HTMLButtonElement && target.disabled)
-    ) {
+    if (!focus.current) return;
+    const targets = {
+      open: openSignInLink.current,
+      connect: connectButton.current,
+      picker: pickerHeading.current,
+      choices: choicesButton.current,
+    };
+    const target = targets[focus.current];
+    if (target && !(target instanceof HTMLButtonElement && target.disabled)) {
       focus.current = undefined;
       target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "nearest", behavior: "instant" });
     }
-  }, [busy, disabled, login, status?.connected]);
+  });
   const health = usePortalHealth(
     status,
     disabled || busy,
@@ -171,6 +177,7 @@ export function PortalConnection({
     }
   }
   async function choices() {
+    if (!choosing) focus.current = "picker";
     setChoosing(true);
     setSelected(status?.selected ?? []);
     if (courses !== undefined) return;
@@ -180,6 +187,10 @@ export function PortalConnection({
     );
     setCourses(r.courses);
     setSelected(r.selected);
+  }
+  function closePicker() {
+    focus.current = "choices";
+    setChoosing(false);
   }
   function closeSignIn() {
     signInWindow.current?.close();
@@ -377,13 +388,15 @@ export function PortalConnection({
                 void run(async () => {
                   await saveSelection(selected);
                   delete form.dataset.dirty;
-                  setChoosing(false);
+                  closePicker();
                   await refresh();
                 }, "Saving IC courses…");
               }}
             >
               <div className="portal-selection-heading">
-                <h3>Choose your classes</h3>
+                <h3 ref={pickerHeading} tabIndex={-1}>
+                  Choose your classes
+                </h3>
                 <span className="portal-count">
                   {selected.length} selected
                 </span>
@@ -441,7 +454,7 @@ export function PortalConnection({
                   onClick={(e) => {
                     if (e.currentTarget.form)
                       delete e.currentTarget.form.dataset.dirty;
-                    setChoosing(false);
+                    closePicker();
                   }}
                 >
                   Cancel
@@ -469,6 +482,7 @@ export function PortalConnection({
           <>
             {!carmen && !needsReconnect && (
               <button
+                ref={choicesButton}
                 className="settings-action portal-action"
                 disabled={disabled || busy}
                 aria-label="Choose IC courses"

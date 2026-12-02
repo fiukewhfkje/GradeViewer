@@ -33,10 +33,12 @@ export function PullRefresh({
     const element = content.current;
     if (!element) return;
     element.dataset.pulling = String(!active || state.phase === "pulling");
-    element.style.transform =
+    element.style.setProperty(
+      "--pull-transform",
       active && state.distance
         ? `translate3d(0, ${state.distance}px, 0)`
-        : "";
+        : "none",
+    );
   }, [active, content, state]);
   useEffect(() => {
     const element = container.current;
@@ -73,6 +75,15 @@ export function PullRefresh({
       gesture = undefined;
       cancelFrame();
       clearTimeout(timer);
+      const motion = document.documentElement.dataset.motion;
+      if (
+        motion === "reduce" ||
+        (motion === undefined &&
+          matchMedia("(prefers-reduced-motion: reduce)").matches)
+      ) {
+        update(0, "idle");
+        return;
+      }
       update(0, "settling");
       timer = setTimeout(() => update(0, "idle"), 240);
     };

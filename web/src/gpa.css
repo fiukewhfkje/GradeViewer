@@ -1,3 +1,7 @@
+:root {
+  --gpa-whatif-text: #124b8d;
+}
+
 .gpa-card.gpa-trigger {
   display: flex;
   align-items: center;
@@ -105,21 +109,123 @@
   }
 }
 
-dialog:has(.gpa-dialog-body) {
+dialog[open]:has(.gpa-shell) {
+  --gpa-dialog-height: 680px;
+  --gpa-inset: clamp(16px, 4vw, 24px);
+  display: flex;
+  flex-direction: column;
   width: calc(100% - 32px);
   max-width: 520px;
-  padding: clamp(16px, 4vw, 24px);
-  overscroll-behavior: contain;
-  background: var(--surface);
+  max-height: min(
+    calc(
+      100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)
+    ),
+    var(--gpa-dialog-height)
+  );
+  inset-block: max(
+      calc(16px + env(safe-area-inset-top)),
+      calc(
+        (
+            100dvh - var(--gpa-dialog-height) + env(safe-area-inset-top) -
+              env(safe-area-inset-bottom)
+          ) /
+          2
+      )
+    )
+    auto;
+  margin-block: 0;
+  padding: 0;
+  overflow: hidden;
 }
 
-.gpa-dialog-body,
-.gpa-edit-form,
-.gpa-form-fieldset {
+dialog[open]:has(.gpa-shell:not([data-view="setup"])) {
+  height: var(--gpa-dialog-height);
+}
+
+dialog[open]:has(.gpa-shell[data-compact]) {
+  --gpa-dialog-height: 520px;
+}
+
+dialog:has(.gpa-shell) > .dialog-heading {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: var(--gpa-inset) var(--gpa-inset) 12px;
+}
+
+.gpa-shell,
+.gpa-panel,
+.gpa-edit-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.gpa-panel,
+.gpa-edit-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.gpa-shell {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  position: relative;
+  overflow: clip;
+}
+
+.gpa-panel-exit {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.gpa-whatif-exit {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 0;
+  pointer-events: none;
+}
+
+.gpa-scroll,
+.gpa-edit-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+
+.gpa-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 4px var(--gpa-inset) var(--gpa-inset);
+  scroll-padding-block: 4px var(--gpa-inset);
+}
+
+.gpa-overview-body,
+.gpa-overview-courses {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 12px;
   min-width: 0;
+}
+
+.gpa-edit-body,
+.gpa-form-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.gpa-setup {
+  display: grid;
+  gap: 14px;
+  padding-block-start: 4px;
+}
+
+.gpa-setup > p {
+  max-inline-size: 45ch;
+  margin: 0;
 }
 
 .gpa-dialog-bar {
@@ -137,7 +243,8 @@ dialog:has(.gpa-dialog-body) {
   width: 100%;
   min-height: 44px;
   padding-block: 6px;
-  background: var(--surface-subtle);
+  border-color: var(--control-line);
+  background: var(--bg);
   text-overflow: ellipsis;
 }
 
@@ -160,6 +267,19 @@ dialog:has(.gpa-dialog-body) {
 }
 
 .gpa-hero,
+.gpa-stat-score,
+.gpa-grade-picker,
+.gpa-dialog-bar .gpa-edit-button,
+.gpa-reset,
+.gpa-course-list > li {
+  transition:
+    color 180ms ease,
+    background-color 180ms ease,
+    border-color 180ms ease,
+    transform 140ms var(--motion-ease);
+}
+
+.gpa-hero,
 .gpa-course-list,
 .gpa-edit-list,
 .gpa-weighting {
@@ -170,6 +290,11 @@ dialog:has(.gpa-dialog-body) {
 .gpa-hero,
 .gpa-weighting {
   background: var(--surface-subtle);
+}
+
+.gpa-hero.is-projected {
+  border-color: color-mix(in srgb, var(--blue) 28%, var(--line));
+  background-color: color-mix(in srgb, var(--blue) 4%, var(--surface-subtle));
 }
 
 .gpa-hero-grid {
@@ -202,14 +327,13 @@ dialog:has(.gpa-dialog-body) {
 .gpa-stat-score {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 6px;
+  gap: 6px;
   color: var(--grade-text);
   font-variant-numeric: tabular-nums;
 }
 
 .gpa-stat-score strong {
-  font-size: 28px;
+  font-size: clamp(24px, 7.5vw, 28px);
   font-weight: 700;
   line-height: 1.1;
 }
@@ -222,8 +346,50 @@ dialog:has(.gpa-dialog-body) {
   border-radius: 999px;
   padding: 2px 5px;
   background: var(--blue-bg);
+  color: var(--gpa-whatif-text);
   font-size: 11px;
   font-weight: 650;
+  white-space: nowrap;
+}
+
+.gpa-delta,
+.gpa-stat-actual {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity 160ms var(--motion-ease),
+    transform 160ms var(--motion-ease),
+    visibility 0s;
+}
+
+.gpa-stat-actual {
+  min-block-size: 1lh;
+}
+
+:is(.gpa-delta, .gpa-stat-actual)[aria-hidden="true"] {
+  visibility: hidden;
+  opacity: 0;
+  transform: translate3d(0, 3px, 0) scale(0.94);
+  transition-delay: 0s, 0s, 160ms;
+}
+
+.gpa-grade-origin {
+  animation: gpa-projection-enter 160ms var(--motion-ease);
+}
+
+@keyframes gpa-projection-enter {
+  from {
+    opacity: 0.2;
+    transform: translate3d(0, 3px, 0) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.gpa-whatif {
+  position: relative;
 }
 
 .gpa-whatif-bar {
@@ -231,7 +397,6 @@ dialog:has(.gpa-dialog-body) {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 44px;
   padding: 6px 12px;
   border-top: 1px solid var(--line);
   border-radius: 0 0 13px 13px;
@@ -239,18 +404,18 @@ dialog:has(.gpa-dialog-body) {
   font-size: 12px;
 }
 
-.gpa-hero.is-projected .gpa-whatif-bar {
-  padding-block: 0;
-  padding-inline-end: 4px;
+.gpa-whatif-bar.is-projected {
+  padding-inline-end: 6px;
   background: var(--blue-bg);
-  color: var(--blue);
+  color: var(--gpa-whatif-text);
 }
 
 .gpa-reset {
   flex-shrink: 0;
 }
 
-.gpa-dialog-body .gpa-partial {
+.gpa-overview-body .gpa-partial {
+  margin: 0;
   font-size: 12px;
 }
 
@@ -267,6 +432,16 @@ dialog:has(.gpa-dialog-body) {
   justify-content: space-between;
   gap: 8px;
   padding: 7px 10px 7px 12px;
+}
+
+.gpa-course-list > li:first-child {
+  border-start-start-radius: 13px;
+  border-start-end-radius: 13px;
+}
+
+.gpa-course-list > li:last-child {
+  border-end-start-radius: 13px;
+  border-end-end-radius: 13px;
 }
 
 .gpa-course-list > li + li,
@@ -318,6 +493,7 @@ dialog:has(.gpa-dialog-body) {
 }
 
 .gpa-grade-picker {
+  --gpa-picker-size: 40px;
   position: relative;
   display: flex;
   align-items: center;
@@ -325,7 +501,7 @@ dialog:has(.gpa-dialog-body) {
   gap: 5px;
   min-width: 66px;
   max-width: 100%;
-  height: 40px;
+  min-height: var(--gpa-picker-size);
   padding-inline: 9px;
   border: 1px solid var(--control-line);
   border-radius: 10px;
@@ -336,6 +512,35 @@ dialog:has(.gpa-dialog-body) {
   border-color: var(--blue);
   background: var(--blue-bg);
   color: var(--blue);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-course-list > li:hover {
+    background-color: color-mix(in srgb, var(--ink) 4%, var(--surface));
+  }
+
+  .gpa-dialog-bar .gpa-edit-button:hover,
+  .gpa-grade-picker:hover {
+    background-color: color-mix(in srgb, var(--ink) 6%, var(--surface-subtle));
+  }
+
+  .gpa-grade-picker.is-projected:hover {
+    background-color: color-mix(in srgb, var(--blue) 12%, var(--blue-bg));
+  }
+
+  .gpa-reset:hover {
+    background-color: color-mix(in srgb, var(--blue) 6%, transparent);
+  }
+}
+
+:root:not([data-motion="reduce"])
+  :is(
+    .gpa-grade-picker,
+    .gpa-edit-button,
+    .gpa-reset,
+    .gpa-course-list > li:not(:has(.gpa-grade-picker:active))
+  ):active {
+  transform: scale(0.97);
 }
 
 .gpa-grade-picker svg {
@@ -352,10 +557,10 @@ dialog:has(.gpa-dialog-body) {
 
 .gpa-grade-picker .gpa-grade-select {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
+  inset: -1px;
+  width: calc(100% + 2px);
+  block-size: calc(100% + 2px);
+  min-height: var(--gpa-picker-size);
   padding: 0;
   opacity: 0;
   cursor: pointer;
@@ -363,11 +568,11 @@ dialog:has(.gpa-dialog-body) {
 
 @media (pointer: coarse) {
   .gpa-grade-picker {
-    height: 44px;
+    --gpa-picker-size: 44px;
   }
 }
 
-.gpa-dialog-body .gpa-footer {
+.gpa-overview-body .gpa-footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -386,6 +591,7 @@ dialog:has(.gpa-dialog-body) {
 }
 
 .gpa-edit-intro {
+  flex: 0 0 auto;
   overflow-wrap: anywhere;
 }
 
@@ -394,19 +600,27 @@ dialog:has(.gpa-dialog-body) {
 }
 
 .gpa-edit-form .notice {
+  flex: 0 0 auto;
   margin: 0;
   background: var(--danger-bg);
   color: var(--danger);
 }
 
 .gpa-form-fieldset {
+  flex: 1 1 auto;
+  min-height: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
 
 .gpa-weighting {
+  flex: 0 0 auto;
   padding-inline: 12px;
+}
+
+.gpa-edit-list {
+  min-height: 96px;
 }
 
 .gpa-edit-course {
@@ -434,11 +648,6 @@ dialog:has(.gpa-dialog-body) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
   gap: 8px;
-  transition: opacity 150ms ease;
-}
-
-.gpa-edit-course:has(input[name$=":exclude"]:checked) .gpa-edit-fields {
-  opacity: 0.45;
 }
 
 .gpa-edit-fields label {
@@ -457,17 +666,43 @@ dialog:has(.gpa-dialog-body) {
   width: 100%;
   min-height: 44px;
   padding-block: 6px;
-  background: var(--surface-subtle);
+  border-color: var(--control-line);
+  background: var(--bg);
 }
 
-.gpa-edit-form .button-row {
-  position: sticky;
-  bottom: calc(-1 * clamp(16px, 4vw, 24px));
+.gpa-edit-fields :is(select, input):disabled {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  -webkit-text-fill-color: currentColor;
+  opacity: 1;
+}
+
+.gpa-edit-fields select {
+  block-size: 44px;
+}
+
+.gpa-edit-form .gpa-edit-footer {
+  flex: 0 0 auto;
   background: var(--surface);
   border-top: 1px solid var(--line);
-  padding: 12px 0 clamp(16px, 4vw, 24px);
-  margin: 4px 0 calc(-1 * clamp(16px, 4vw, 24px));
-  z-index: 2;
+  box-shadow: var(
+    --gpa-edit-footer-shadow,
+    0 -8px 18px -10px rgb(0 0 0 / 0.14)
+  );
+  padding: 12px var(--gpa-inset) var(--gpa-inset);
+  margin: 0;
+}
+
+:root[data-theme="dark"] {
+  --gpa-edit-footer-shadow: 0 -8px 20px -8px rgb(0 0 0 / 0.45);
+  --gpa-whatif-text: #9ec9ff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --gpa-edit-footer-shadow: 0 -8px 20px -8px rgb(0 0 0 / 0.45);
+    --gpa-whatif-text: #9ec9ff;
+  }
 }
 
 .gpa-edit-form .button-row > button {
@@ -484,5 +719,21 @@ dialog:has(.gpa-dialog-body) {
   .gpa-edit-course-header {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+:root[data-motion="reduce"] :is(.gpa-trigger, .gpa-shell *) {
+  animation: none !important;
+  transition: none !important;
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"])
+    :is(.gpa-trigger, .gpa-shell *, dialog[open]:has(.gpa-shell)),
+  :root:not([data-motion="full"]) dialog[open]:has(.gpa-shell)::backdrop {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
   }
 }
