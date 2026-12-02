@@ -1849,6 +1849,23 @@ try {
       await checkContainment("Edit courses");
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       await dialog.getByLabel("Close dialog", { exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      const triggerFocus = () => trigger.evaluate((node) => ({
+        focused: document.activeElement === node,
+        outline: getComputedStyle(node).outlineStyle,
+      }));
+      assert.deepEqual(await triggerFocus(), {
+        focused: true,
+        outline: "none",
+      });
+      await trigger.press("Enter");
+      await dialog.waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(await triggerFocus(), {
+        focused: true,
+        outline: "solid",
+      });
       await page
         .locator(".desktop-refresh:not([disabled])")
         .waitFor({ state: "attached" });

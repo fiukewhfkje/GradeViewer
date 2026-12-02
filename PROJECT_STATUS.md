@@ -23,6 +23,8 @@ On Grades, the update notice sits above Semester GPA and gives Reload a filled a
 
 Grade Progression gives diagonal drags priority once they move at least 8 CSS pixels sideways and no more than twice as far vertically. A chart-scoped touch handler keeps a recognized drag on the graph while mostly vertical swipes can start native scrolling. Chromium touch emulation reproduced cancellation on the previous build and verified marker movement during diagonal drags, small vertical drift, and scroll on a separate vertical swipe. Deployed `4e941bf` to the owner Worker at 100% traffic as version `1ba5757f-714a-4a16-8350-d53979271c0b`. The live HTML, service worker, JavaScript and CSS matched the tested build `51a107ce02afd20a` byte for byte. Physical-device touch verification is pending.
 
+Buttons and disclosure controls now suppress the focus outline after a pointer action while retaining focus restoration and keyboard outlines. The GPA dialog reproduced the lingering blue outline in WebKit. Headless Chromium and WebKit checks verified that clicking Close returns focus without an outline and pressing Escape restores the keyboard outline. Physical-device verification is pending.
+
 ## Core, Worker, and UI upgrade on dev — December 1, 2026
 
 The `dev` branch upgrades client modules, Worker reliability, asset routing, updater locking, and the UI while preserving version `0.2.9`, IndexedDB schema `1`, updater protocol `1`, and the Experimental CarmenCanvas boundary:

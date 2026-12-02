@@ -311,6 +311,21 @@ export default function App() {
   const previousPeriod = useRef({ period, selected, view });
   useDisclosureMotion(app);
   useMenuDismissal(app);
+  useEffect(() => {
+    const root = document.documentElement;
+    const pointerFocus = () => root.toggleAttribute("data-pointer-focus", true);
+    const keyboardFocus = (event: KeyboardEvent) => {
+      if (!event.altKey && !event.ctrlKey && !event.metaKey)
+        root.removeAttribute("data-pointer-focus");
+    };
+    document.addEventListener("pointerdown", pointerFocus, true);
+    document.addEventListener("keydown", keyboardFocus, true);
+    return () => {
+      document.removeEventListener("pointerdown", pointerFocus, true);
+      document.removeEventListener("keydown", keyboardFocus, true);
+      root.removeAttribute("data-pointer-focus");
+    };
+  }, []);
   useLayoutEffect(() => {
     const play = pendingCategoryMotion.current;
     pendingCategoryMotion.current = undefined;

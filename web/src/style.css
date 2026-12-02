@@ -142,6 +142,9 @@ summary:focus-visible {
   outline: 3px solid var(--blue);
   outline-offset: 3px;
 }
+:root[data-pointer-focus] :is(button, a, summary):focus {
+  outline: none;
+}
 a {
   color: inherit;
 }
