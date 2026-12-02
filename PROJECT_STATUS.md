@@ -6,6 +6,8 @@ The semester projection includes weighted What-if edits from both quarters and s
 
 The production build, 398 unit tests, 44 Chromium CI browser checks, 43 WebKit browser checks, 11 standalone Chromium client checks, Wrangler dry-run, and source packaging passed locally. The browser regression used synthetic grades and sampled reset motion at a phone viewport. Live provider and physical-device checks remain open.
 
+Deployed the fix to the [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev) for testing. Build `15f9132a444e5cc8` serves 100% of traffic as Worker version `42c0da8d-4a8e-45f1-b6ee-d23d45e60c0b`. The live HTML, service worker, JavaScript, and CSS match the tested build byte for byte. Anonymous status remains locked and non-cacheable. The stable release is still a draft.
+
 ## UI/UX polish and GPA redesign on dev — December 2, 2026
 
 The `dev` branch refines the visual design system, responsive layout, GPU animations, accessibility, and Semester GPA / Final Grade workflows across phone, tablet, and desktop viewports while preserving version `0.2.10`, IndexedDB schema `1`, updater protocol `1`, Experimental CarmenCanvas, and `web/src/core/` + `web/worker/` logic untouched:
