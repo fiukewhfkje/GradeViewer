@@ -141,6 +141,24 @@ function resetAssignment(s: Scenario, id: string): Scenario {
   };
 }
 
+function UpdatedAge({
+  age,
+}: {
+  age: NonNullable<ReturnType<typeof updateAge>>;
+}) {
+  const lastSpace = age.text.lastIndexOf(" ");
+  const Icon = age.fresh ? CheckCircle2 : Clock;
+  return (
+    <>
+      {age.text.slice(0, lastSpace + 1)}
+      <span className="updated-inline">
+        {age.text.slice(lastSpace + 1)}
+        <Icon size={14} className="updated-icon" aria-hidden="true" />
+      </span>
+    </>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState<SavedState>(emptyState),
     stateRef = useRef(state),
@@ -1311,24 +1329,8 @@ export default function App() {
                     age ? (age.fresh ? "updated fresh" : "updated") : undefined
                   }
                 >
-                  <span className="updated-inline">
-                    {age?.text ?? (!graded(a) ? "Not graded" : "")}
-                    {age &&
-                      (age.fresh ? (
-                        <CheckCircle2
-                          size={14}
-                          className="updated-icon"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Clock
-                          size={14}
-                          className="updated-icon"
-                          aria-hidden="true"
-                        />
-                      ))}
-                    {a.excluded ? " · Not counted" : ""}
-                  </span>
+                  {age ? <UpdatedAge age={age} /> : !graded(a) && "Not graded"}
+                  {a.excluded ? " · Not counted" : ""}
                 </small>
               </div>
               <div className={"score " + (modified ? "modified" : "")}>
@@ -1551,146 +1553,138 @@ export default function App() {
           : undefined
         : periodProjection;
     const age = updateAge(latestGradeUpdate(c, state.courses));
-    return (
-      <>
-        <div className="summary row">
-          <div className="row-text">
+    const courseSummary = (
+      <div className="summary row">
+        <div className="row-text">
+          <div className="period-grade-heading">
+            <strong>Course Grade</strong>
+            {courseProjection && (
+              <span className="projection-badge">What-if</span>
+            )}
+          </div>
+          <div className="summary-meta">
+            <small>
+              {separateSemester
+                ? descriptor(base).label + " overall"
+                : scope.label}
+            </small>
+            {base.fields.overall_override === "true" && (
+              <small>
+                <span className="override-tag">Teacher override</span>
+              </small>
+            )}
+            {age && (
+              <small className={age.fresh ? "updated fresh" : "updated"}>
+                <UpdatedAge age={age} />
+              </small>
+            )}
+          </div>
+        </div>
+        {courseProjection ? (
+          <WhatIfGrade label="What-If grade" {...courseProjection} />
+        ) : (
+          <Grade {...base.grade} />
+        )}
+        <Menu label="Course options">
+          <button
+            onClick={() => {
+              setView("assignments");
+              setPeriod(c.id);
+            }}
+          >
+            View All Assignments
+          </button>
+          <button
+            onClick={() => {
+              setView("assignments");
+              setPeriod(c.id);
+            }}
+          >
+            Categories
+          </button>
+          <button onClick={() => setView("final")}>
+            Final Grade Calculator
+          </button>
+          <button
+            disabled={!changed(s)}
+            onClick={() => void saveScenario(c, emptyScenario)}
+          >
+            Reset All Changes
+          </button>
+          {!!c.removed.length && (
+            <button onClick={() => changeRemoved(c, () => [])}>
+              Restore Removed Assignments
+            </button>
+          )}
+          {(c.fields.provider ?? "schoology") === "schoology" && (
+            <button
+              disabled={
+                busy ||
+                visibilitySaving ||
+                !(status?.schoologyVisibility || state.schoologyVisibility)
+              }
+              title="Hide from Grades and GPA on your devices"
+              onClick={() => void setSchoologyHidden(c, true)}
+            >
+              Hide Schoology course
+            </button>
+          )}
+        </Menu>
+      </div>
+    );
+    const quarterSummary = separateSemester &&
+      (periodProjection || (showQuarter && scope.kind === "quarter")) && (
+        <section className="quarter-summary row">
+          <div className="section-heading">
             <div className="period-grade-heading">
-              <strong>Course Grade</strong>
-              {courseProjection && (
+              <h2>{scope.label} Grade</h2>
+              {periodProjection && (
                 <span className="projection-badge">What-if</span>
               )}
             </div>
-            <div className="summary-meta">
-              <small>
-                {separateSemester
-                  ? descriptor(base).label + " overall"
-                  : scope.label}
-              </small>
-              {base.fields.overall_override === "true" && (
-                <small>
-                  <span className="override-tag">Teacher override</span>
-                </small>
-              )}
-              {age && (
-                <small className={age.fresh ? "updated fresh" : "updated"}>
-                  <span className="updated-inline">
-                    {age.text}
-                    {age.fresh ? (
-                      <CheckCircle2
-                        size={14}
-                        className="updated-icon"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Clock
-                        size={14}
-                        className="updated-icon"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </span>
-                </small>
-              )}
-            </div>
-          </div>
-          {courseProjection ? (
-            <WhatIfGrade label="What-If grade" {...courseProjection} />
-          ) : (
-            <Grade {...base.grade} />
-          )}
-          <Menu label="Course options">
-            <button
-              onClick={() => {
-                setView("assignments");
-                setPeriod(c.id);
-              }}
-            >
-              View All Assignments
-            </button>
-            <button
-              onClick={() => {
-                setView("assignments");
-                setPeriod(c.id);
-              }}
-            >
-              Categories
-            </button>
-            <button onClick={() => setView("final")}>
-              Final Grade Calculator
-            </button>
-            <button
-              disabled={!changed(s)}
-              onClick={() => void saveScenario(c, emptyScenario)}
-            >
-              Reset All Changes
-            </button>
-            {!!c.removed.length && (
-              <button onClick={() => changeRemoved(c, () => [])}>
-                Restore Removed Assignments
-              </button>
-            )}
-            {(c.fields.provider ?? "schoology") === "schoology" && (
-              <button
-                disabled={
-                  busy ||
-                  visibilitySaving ||
-                  !(status?.schoologyVisibility || state.schoologyVisibility)
+            {periodProjection ? (
+              <WhatIfGrade
+                label={
+                  scope.kind === "quarter"
+                    ? "What-If quarter grade"
+                    : "What-If period grade"
                 }
-                title="Hide from Grades and GPA on your devices"
-                onClick={() => void setSchoologyHidden(c, true)}
-              >
-                Hide Schoology course
-              </button>
+                {...periodProjection}
+              />
+            ) : est ? (
+              <Grade percent={est.percent} digits={est.digits} estimate />
+            ) : (
+              <Grade {...c.grade} />
             )}
-          </Menu>
-        </div>
-
+          </div>
+          {!periodProjection && est && (
+            <p className="muted">
+              *Estimated from {est.semester} and reported period weights.
+              {est.blankExam ? " Blank exam omitted." : ""} Rounded totals limit
+              precision. Replaced when grades are available.
+            </p>
+          )}
+        </section>
+      );
+    return (
+      <>
+        {showQuarter && quarterSummary ? (
+          <div className="summary-pair">
+            {courseSummary}
+            {quarterSummary}
+          </div>
+        ) : (
+          <>
+            {courseSummary}
+            {quarterSummary}
+          </>
+        )}
         {hasChanges && !periodProjection && (
           <p className="muted">
             Changes apply to assignments only. A what-if course grade is
             unavailable.
           </p>
         )}
-        {separateSemester &&
-          (periodProjection || (showQuarter && scope.kind === "quarter")) && (
-            <section className="quarter-summary row">
-              <div className="section-heading">
-                <div className="period-grade-heading">
-                  <h2>{scope.label} Grade</h2>
-                  {periodProjection && (
-                    <span className="projection-badge">What-if</span>
-                  )}
-                </div>
-                {periodProjection ? (
-                  <WhatIfGrade
-                    label={
-                      scope.kind === "quarter"
-                        ? "What-If quarter grade"
-                        : "What-If period grade"
-                    }
-                    {...periodProjection}
-                  />
-                ) : est ? (
-                  <Grade
-                    percent={est.percent}
-                    digits={est.digits}
-                    estimate
-                    parentheses={false}
-                  />
-                ) : (
-                  <Grade {...c.grade} />
-                )}
-              </div>
-              {!periodProjection && est && (
-                <p className="muted">
-                  *Estimated from {est.semester} and reported period weights.
-                  {est.blankExam ? " Blank exam omitted." : ""} Rounded totals
-                  limit precision. Replaced when grades are available.
-                </p>
-              )}
-            </section>
-          )}
       </>
     );
   }
@@ -1885,6 +1879,7 @@ export default function App() {
   const locked = !status?.authenticated && !cachedUnlocked;
   const gradesReady =
     fresh && !locked && (cachedUnlocked || status?.account === state.account);
+  const gradesHome = tab === "grades" && !selected && gradesReady;
   const schoologyConnected = !!(
     status?.schoologyConnected ?? status?.connected
   );
@@ -2022,7 +2017,15 @@ export default function App() {
             refresh={() => refresh(undefined, true)}
           />
           <div className="refresh-content" ref={refreshContent}>
-            <header className={selected ? "course-header" : undefined}>
+            <header
+              className={
+                selected
+                  ? "course-header"
+                  : gradesHome
+                    ? "grades-header"
+                    : undefined
+              }
+            >
               <div>
                 {selected && (
                   <button
@@ -2058,15 +2061,36 @@ export default function App() {
                   <X aria-hidden="true" />
                 </button>
               ) : (
-                <button
-                  className="icon desktop-refresh"
-                  aria-label="Refresh grades"
-                  aria-busy={busy}
-                  disabled={!canRefresh}
-                  onClick={() => void refresh(undefined, true).catch(() => {})}
-                >
-                  <RefreshIcon size={24} loading={busy} />
-                </button>
+                <div className="header-actions">
+                  {gradesHome &&
+                    (!usingCarmen ? (
+                      <GpaSummary
+                        key={state.account}
+                        courses={workspaceCourses}
+                        settings={state.gpa}
+                        save={saveDublinGpa}
+                      />
+                    ) : (
+                      <GpaSummary
+                        key={state.account + ":carmen"}
+                        policy="osu"
+                        courses={workspaceCourses}
+                        settings={state.carmenGpa}
+                        save={saveCarmenGpa}
+                      />
+                    ))}
+                  <button
+                    className="icon desktop-refresh"
+                    aria-label="Refresh grades"
+                    aria-busy={busy}
+                    disabled={!canRefresh}
+                    onClick={() =>
+                      void refresh(undefined, true).catch(() => {})
+                    }
+                  >
+                    <RefreshIcon size={24} loading={busy} />
+                  </button>
+                </div>
               )}
             </header>
             {update && tab !== "profile" && (
@@ -2614,23 +2638,6 @@ export default function App() {
                 )
               ) : !course ? (
                 <>
-                  {!usingCarmen && (
-                    <GpaSummary
-                      key={state.account}
-                      courses={workspaceCourses}
-                      settings={state.gpa}
-                      save={saveDublinGpa}
-                    />
-                  )}
-                  {usingCarmen && (
-                    <GpaSummary
-                      key={state.account + ":carmen"}
-                      policy="osu"
-                      courses={workspaceCourses}
-                      settings={state.carmenGpa}
-                      save={saveCarmenGpa}
-                    />
-                  )}
                   <div className="courses">
                     {!usingCarmen &&
                       hiddenSchoology.length > 0 &&
@@ -2661,22 +2668,7 @@ export default function App() {
                                   age.fresh ? "updated fresh" : "updated"
                                 }
                               >
-                                <span className="updated-inline">
-                                  {age.text}
-                                  {age.fresh ? (
-                                    <CheckCircle2
-                                      size={14}
-                                      className="updated-icon"
-                                      aria-hidden="true"
-                                    />
-                                  ) : (
-                                    <Clock
-                                      size={14}
-                                      className="updated-icon"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </span>
+                                <UpdatedAge age={age} />
                               </small>
                             )}
                           </div>
@@ -2750,17 +2742,25 @@ export default function App() {
                   </div>
                   <section className="recent-assignments">
                     <h2>Recently graded</h2>
-                    {list(course)}
-                    <button
-                      className="secondary full view-all"
-                      onClick={() => {
-                        setView("assignments");
-                        setPeriod(course.id);
-                      }}
-                    >
-                      View All Assignments{" "}
-                      <ArrowRight size={20} aria-hidden="true" />
-                    </button>
+                    <div className="recent-card">{list(course)}</div>
+                    <div className="detail-actions">
+                      <button
+                        className="primary view-all"
+                        onClick={() => {
+                          setView("assignments");
+                          setPeriod(course.id);
+                        }}
+                      >
+                        View All Assignments{" "}
+                        <ArrowRight size={20} aria-hidden="true" />
+                      </button>
+                      <button
+                        className="secondary"
+                        onClick={() => setView("final")}
+                      >
+                        Final Grade Calculator
+                      </button>
+                    </div>
                   </section>
                 </>
               )}

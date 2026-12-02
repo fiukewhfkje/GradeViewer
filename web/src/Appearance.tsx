@@ -46,7 +46,7 @@ export function useAppearance() {
     const themeColor = document.querySelector<HTMLMetaElement>(
       'meta[name="theme-color"]',
     );
-    if (themeColor) themeColor.content = dark ? "#1d1d1c" : "#fcf9f2";
+    if (themeColor) themeColor.content = dark ? "#121211" : "#f6f4ef";
     if (reducedMotion) {
       for (const animation of document.getAnimations()) animation.cancel();
     }

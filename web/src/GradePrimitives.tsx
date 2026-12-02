@@ -7,24 +7,18 @@ export function Grade({
   letter,
   estimate = false,
   digits = 2,
-  parentheses = true,
 }: {
   percent?: number;
   letter?: string;
   estimate?: boolean;
   digits?: number;
-  parentheses?: boolean;
 }) {
   return (
     <span className="grade">
       {letter && <span>{letter}</span>}
       {(percent !== undefined || !letter) && (
-        <span>
-          {percent === undefined
-            ? "—"
-            : parentheses
-              ? `(${percentText(percent, digits)})`
-              : percentText(percent, digits)}
+        <span className={letter ? "grade-percent" : undefined}>
+          {percent === undefined ? "—" : percentText(percent, digits)}
           {estimate ? "*" : ""}
         </span>
       )}

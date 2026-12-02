@@ -30,22 +30,24 @@ export function FinalCalculator({ course }: { course: Course }) {
     overflowError = true;
   }
   return (
-    <section className="final-calc">
-      {(
-        [
-          ["Current grade (%)", current, setCurrentDraft],
-          ["Target grade (%)", target, setTarget],
-        ] as const
-      ).map(([label, val, set]) => (
-        <label key={label}>
-          {label}
-          <input
-            inputMode="decimal"
-            value={val}
-            onChange={(e) => set(e.target.value)}
-          />
-        </label>
-      ))}
+    <section className="final-calc final-card">
+      <div className="final-grade-fields">
+        {(
+          [
+            ["Current grade (%)", current, setCurrentDraft],
+            ["Target grade (%)", target, setTarget],
+          ] as const
+        ).map(([label, val, set]) => (
+          <label key={label}>
+            {label}
+            <input
+              inputMode="decimal"
+              value={val}
+              onChange={(e) => set(e.target.value)}
+            />
+          </label>
+        ))}
+      </div>
       <div className="final-weight-field">
         <label>
           Final weight (%)
@@ -53,13 +55,27 @@ export function FinalCalculator({ course }: { course: Course }) {
             inputMode="decimal"
             value={weight}
             aria-describedby={
-              invalidWeight
-                ? `${weightErrorId} ${weightHintId}`
-                : weightHintId
+              invalidWeight ? `${weightErrorId} ${weightHintId}` : weightHintId
             }
             onChange={(e) => setWeight(e.target.value)}
           />
         </label>
+        <div
+          className="final-weight-presets"
+          role="group"
+          aria-label="Final weight presets"
+        >
+          {[10, 15, 20, 25].map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              aria-pressed={weight === String(preset)}
+              onClick={() => setWeight(String(preset))}
+            >
+              {preset}%
+            </button>
+          ))}
+        </div>
         {invalidWeight && (
           <p id={weightErrorId} className="muted" role="status">
             Enter a final weight between 0 and 100%.

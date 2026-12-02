@@ -19,10 +19,23 @@ const ChartSvg = memo(function ChartSvg({
     <svg viewBox="0 0 1000 154" preserveAspectRatio="none" aria-hidden="true">
       <defs>
         <linearGradient id={`${id}-fill`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.2" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+          <stop offset="0%" stopColor="var(--grade)" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="var(--grade)" stopOpacity="0" />
         </linearGradient>
       </defs>
+      {[38.5, 77, 115.5].map((y) => (
+        <line
+          key={y}
+          x1="0"
+          x2="1000"
+          y1={y}
+          y2={y}
+          stroke="var(--line)"
+          strokeOpacity="0.6"
+          strokeDasharray="4 6"
+          vectorEffect="non-scaling-stroke"
+        />
+      ))}
       <path
         className="chart-area"
         d={`${path} L1000,154 L0,154 Z`}

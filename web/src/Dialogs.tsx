@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -41,6 +42,7 @@ export function Dialog({
   initialInput?: RefObject<HTMLInputElement | null>;
   dismissible?: boolean;
 }) {
+  const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const closing = useRef<Animation | undefined>(undefined);
@@ -105,11 +107,12 @@ export function Dialog({
         event.preventDefault();
         dismiss();
       }}
-      aria-label={title}
+      aria-labelledby={titleId}
     >
       <div className="dialog-heading">
-        <h2>{title}</h2>
+        <h2 id={titleId}>{title}</h2>
         <button
+          type="button"
           className="icon"
           onClick={() => dismiss()}
           disabled={!dismissible}
