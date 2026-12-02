@@ -15,6 +15,11 @@ import { descriptor, overall } from "./core/periods";
 const position = (x: number, rect: DOMRect) =>
   Math.max(0, Math.min(1, (x - rect.left) / Math.max(1, rect.width)));
 
+function startsScrub(dx: number, dy: number) {
+  const horizontal = Math.abs(dx);
+  return horizontal >= 8 && Math.abs(dy) <= horizontal * 2;
+}
+
 const ChartSvg = memo(function ChartSvg({
   id,
   path,
@@ -98,6 +103,24 @@ export const GradeGraph = memo(function GradeGraph({
       })),
     [curve],
   );
+  const hasPoints = curve.points.length > 0;
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !hasPoints) return;
+    const keepScrub = (event: TouchEvent) => {
+      const held = pointer.current;
+      if (!held || !event.cancelable || event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      if (
+        held.scrubbing ||
+        startsScrub(touch.clientX - held.x, touch.clientY - held.y)
+      ) {
+        event.preventDefault();
+      }
+    };
+    chart.addEventListener("touchmove", keepScrub, { passive: false });
+    return () => chart.removeEventListener("touchmove", keepScrub);
+  }, [hasPoints]);
   const cancelFrame = useCallback(() => {
     if (frame.current !== undefined) cancelAnimationFrame(frame.current);
     frame.current = undefined;
@@ -210,7 +233,7 @@ export const GradeGraph = memo(function GradeGraph({
           {descriptor(basis).kind === "semester" ? " overall" : ""}
         </span>
       </div>
-      {curve.points.length ? (
+      {hasPoints ? (
         <div
           ref={chartRef}
           className="chart"
@@ -240,9 +263,7 @@ export const GradeGraph = memo(function GradeGraph({
             if (held ? held.id !== e.pointerId : e.pointerType !== "mouse")
               return;
             if (held && !held.scrubbing) {
-              const dx = Math.abs(e.clientX - held.x);
-              const dy = Math.abs(e.clientY - held.y);
-              if (dx < 8 || dx < dy) return;
+              if (!startsScrub(e.clientX - held.x, e.clientY - held.y)) return;
               held.scrubbing = true;
             }
             const target = e.currentTarget;

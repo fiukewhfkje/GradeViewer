@@ -21,6 +21,8 @@ The Grade Progression tooltip follows the marker, flips above or below it to sta
 
 On Grades, the update notice sits above Semester GPA and gives Reload a filled action style. The browser update check verified placement from 320px to 1440px and activated the update from that button. Grade Progression now keeps the touch selection while the browser is still resolving the gesture. Chromium touch emulation reproduced the old 10px drift dismissal and verified that the tooltip stays selected through small drift while a deliberate vertical swipe scrolls. Deployed `c492988` to the owner Worker at 100% traffic as version `363e9973-e630-46ca-a65e-c92d4a6731a1`. The live HTML, service worker, JavaScript and CSS matched tested build `3b7ce89354828632` byte for byte. Physical-device gesture verification is pending.
 
+Grade Progression gives diagonal drags priority once they move at least 8 CSS pixels sideways and no more than twice as far vertically. A chart-scoped touch handler keeps a recognized drag on the graph while mostly vertical swipes can start native scrolling. Chromium touch emulation reproduced cancellation on the previous build and verified marker movement during diagonal drags, small vertical drift, and scroll on a separate vertical swipe. Physical-device touch verification is pending.
+
 ## Core, Worker, and UI upgrade on dev — December 1, 2026
 
 The `dev` branch upgrades client modules, Worker reliability, asset routing, updater locking, and the UI while preserving version `0.2.9`, IndexedDB schema `1`, updater protocol `1`, and the Experimental CarmenCanvas boundary:

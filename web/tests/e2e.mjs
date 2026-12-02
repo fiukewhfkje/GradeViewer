@@ -1956,6 +1956,28 @@ try {
             `A ${dy}px drift before a scrub should retain the tooltip`,
           );
         }
+        for (const [dx, dy] of [
+          [14, 24],
+          [22, 39],
+          [30, 50],
+        ]) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: box.x + 30 + dx, y: box.y + 70 - dy }],
+          });
+          assert.equal(
+            await page.locator(".chart-tooltip").count(),
+            1,
+            "A diagonal drag should stay on the graph",
+          );
+        }
+        await page.waitForFunction(() => {
+          const chart = document.querySelector(".chart");
+          const edge = chart
+            .querySelector(".chart-highlight")
+            .getBoundingClientRect().right;
+          return edge - chart.getBoundingClientRect().left > 55;
+        });
         for (const dy of [18, -24, 32, -15]) {
           await touch.send("Input.dispatchTouchEvent", {
             type: "touchMove",
