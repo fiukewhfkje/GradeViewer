@@ -4,9 +4,9 @@
 
 The semester projection includes weighted What-if edits from both quarters and shows the same value in Course Detail and on either quarter tab. Reset clears local What-if edits for that course's semester. The actual grade numbers move into place as soon as the projection clears. Reduce Motion updates the numbers immediately.
 
-The production build, 398 unit tests, 44 Chromium CI browser checks, 43 WebKit browser checks, 11 standalone Chromium client checks, Wrangler dry-run, and source packaging passed locally. The browser regression used synthetic grades and sampled reset motion at a phone viewport. Live provider and physical-device checks remain open.
+The production build, 398 unit tests, 44 Chromium CI browser checks, 43 WebKit browser checks, 11 standalone Chromium client checks, Wrangler dry-run, and source packaging passed locally. The browser regression used synthetic grades and sampled reset motion at a phone viewport. Broader physical-device and live provider checks remain open.
 
-Deployed the fix to the [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev) for testing. Build `15f9132a444e5cc8` serves 100% of traffic as Worker version `42c0da8d-4a8e-45f1-b6ee-d23d45e60c0b`. The live HTML, service worker, JavaScript, and CSS match the tested build byte for byte. Anonymous status remains locked and non-cacheable. The stable release is still a draft.
+The owner confirmed the fix on the [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev). Build `15f9132a444e5cc8` serves 100% of traffic as Worker version `42c0da8d-4a8e-45f1-b6ee-d23d45e60c0b`. The live HTML, service worker, JavaScript, and CSS match the tested build byte for byte. Anonymous status remains locked and non-cacheable.
 
 ## UI/UX polish and GPA redesign on dev — December 2, 2026
 
@@ -33,11 +33,11 @@ Grade Progression gives diagonal drags priority once they move at least 8 CSS pi
 
 Buttons and disclosure controls now suppress the focus outline after a pointer action while retaining focus restoration and keyboard outlines. The GPA dialog reproduced the lingering blue outline in WebKit. Headless Chromium and WebKit checks verified that clicking Close returns focus without an outline and pressing Escape restores the keyboard outline. Physical-device verification is pending.
 
-## v0.2.10 release withdrawn for testing — December 2, 2026
+## Current stable release — v0.2.10 (December 2, 2026)
 
-The official tag workflow published v0.2.10 from PR #31's merge commit `8c81d49`. The public source archive matched a fresh local package byte for byte, and GitHub provenance verified against the official workflow, tag and commit. The release was moved back to a draft while the Course What-if fix on `dev` is tested. The public latest-release endpoint returns `v0.2.9`. The replacement source package was built locally from `de10fb5` and awaits owner testing and signed publication.
+The tag workflow published [stable v0.2.10](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.10) from `dev` commit `0dc9055` after the owner confirmed the Course What-if fix. The original release from `8c81d49` is archived as a draft with its assets. The public latest manifest identifies the corrected commit, the 108-file archive matches the local package byte for byte, and GitHub provenance verifies against the official workflow and tag. Chromium and WebKit verification passed on the release commit. [Release workflow](https://github.com/fiukewhfkje/GradeViewer/actions/runs/46940254708).
 
-At withdrawal, the owner Worker still served build `164d38c2e532ea50` as Worker version `d2c78cff-80ae-4bb6-9e42-f236fb3fb2c6`. Its HTML, service worker, JavaScript and CSS had matched the original release build byte for byte. Physical-device and live provider acceptance remain open.
+Copies running the original v0.2.10 build can run **Update GradeViewer** with version `0.2.10` explicitly selected to apply the corrected source.
 
 ## Core, Worker, and UI upgrade on dev — December 1, 2026
 
