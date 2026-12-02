@@ -292,9 +292,10 @@ async function captureLoadingPreview(page) {
       "position:fixed;left:0;top:0;z-index:9999;width:400px;height:180px;display:grid;grid-template-columns:1fr 1fr";
     for (const dark of [false, true]) {
       const cell = document.createElement("div");
-      cell.style.cssText = `display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:${dark ? "#1d1d1c" : "#fcf9f2"};color:${dark ? "#b1afa7" : "#6d6b63"};font:13px system-ui`;
-      cell.style.setProperty("--grade", dark ? "#4dd112" : "#52bd29");
+      cell.style.cssText = `display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:${dark ? "#121211" : "#f6f4ef"};color:${dark ? "#9f9c94" : "#67645c"};font:13px system-ui`;
+      cell.style.setProperty("--grade", dark ? "#49d15e" : "#22a849");
       const clone = icon.cloneNode(true);
+      clone.style.color = "var(--grade)";
       clone.setAttribute("width", "52");
       clone.setAttribute("height", "52");
       const label = document.createElement("span");
@@ -1737,12 +1738,56 @@ try {
   await check(
     "semester GPA settings survive a refresh and reload",
     async () => {
-      const card = page.locator(".gpa-card");
-      await card.locator("summary").click();
-      await card.getByRole("button", { name: "Use Dublin GPA scale" }).click();
-      await card.getByRole("button", { name: "Edit courses" }).click();
-      const biology = card.getByRole("group", { name: "AP Biology" });
-      const creditToggle = card.getByRole("switch", {
+      const trigger = page.locator(".gpa-trigger");
+      const dialog = page.getByRole("dialog", { name: "Semester GPA" });
+      const edit = dialog.getByRole("button", { name: "Edit courses" });
+      const actual = dialog.getByRole("status", {
+        name: "Semester GPA estimate",
+      });
+      const projected = dialog.getByRole("status", {
+        name: "What-if GPA estimate",
+      });
+      const waitForActual = async (surface) => {
+        await surface.getByText("4.50", { exact: true }).waitFor();
+        await surface.getByText("4.00", { exact: true }).waitFor();
+      };
+      const checkContainment = async (view) => {
+        for (const [width, height] of [
+          [320, 568],
+          [390, 844],
+          [768, 1024],
+          [1440, 900],
+        ]) {
+          await page.setViewportSize({ width, height });
+          const { scrollWidth, clientWidth } = await dialog.evaluate(
+            (node) => ({
+              scrollWidth: node.scrollWidth,
+              clientWidth: node.clientWidth,
+            }),
+          );
+          const box = await dialog.boundingBox();
+          const size = `${view} at ${width}×${height}`;
+          assert.ok(
+            scrollWidth <= clientWidth + 1,
+            `${size} overflows horizontally`,
+          );
+          assert.ok(
+            box &&
+              box.x >= 0 &&
+              box.y >= 0 &&
+              box.x + box.width <= width &&
+              box.y + box.height <= height,
+            `${size} extends outside the viewport`,
+          );
+        }
+        await page.setViewportSize({ width: 390, height: 844 });
+      };
+
+      await trigger.click();
+      await dialog.getByRole("button", { name: "Use Dublin GPA scale" }).click();
+      await edit.click();
+      const biology = dialog.getByRole("group", { name: "AP Biology" });
+      const creditToggle = dialog.getByRole("switch", {
         name: "Weight by semester credits",
       });
       await creditToggle.focus();
@@ -1750,51 +1795,54 @@ try {
       assert.equal(await creditToggle.isChecked(), true);
       await biology.getByLabel("Level").selectOption("honors");
       await biology.getByLabel("Semester credits").fill("0.5");
-      const physics = card.getByRole("group", { name: "AP Physics 1" });
-      await physics.getByText("Exclude from GPA", { exact: true }).click();
-      assert.equal(await physics.getByRole("switch").isChecked(), true);
-      await card.getByRole("button", { name: "Save GPA settings" }).click();
-      await card
-        .getByText("Credits needed", { exact: false })
-        .first()
-        .waitFor();
-      assert.match(await card.locator("summary").innerText(), /4\.50 \/ 4\.00/);
-      await card
-        .getByRole("button", { name: "What-if GPA", exact: true })
-        .click();
-      const projected = card.getByRole("status", {
-        name: "What-if GPA estimate",
-      });
-      await card
+      const excludePhysics = dialog
+        .getByRole("group", { name: "AP Physics 1" })
+        .getByRole("switch", { name: "Exclude from GPA" });
+      await excludePhysics.check();
+      await dialog.getByRole("button", { name: "Save GPA settings" }).click();
+      await dialog.getByText("Credits needed").first().waitFor();
+      await waitForActual(actual);
+      await waitForActual(trigger);
+      await checkContainment("Semester GPA");
+
+      await dialog
         .getByLabel("What-if grade for AP Biology", { exact: true })
         .selectOption("B+");
-      assert.match(await projected.innerText(), /3\.83 \/ 3\.33/);
-      assert.match(await card.locator("summary").innerText(), /4\.50 \/ 4\.00/);
+      await projected.getByText("3.83", { exact: true }).waitFor();
+      await projected.getByText("3.33", { exact: true }).waitFor();
+      await waitForActual(trigger);
       assert.equal(
-        await card.getByLabel("What-if grade for AP Physics 1").count(),
+        await dialog.getByLabel("What-if grade for AP Physics 1").count(),
         0,
       );
       await page.screenshot({ path: directory + "/semester-gpa-what-if.png" });
+      await checkContainment("What-if GPA");
+      await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+      await waitForActual(actual);
+
       const refreshed = page.waitForResponse(
         (r) => r.url().endsWith("/api/scan/commit") && r.ok(),
       );
       await page.reload();
-      await card.getByText("4.50 / 4.00").waitFor();
+      await waitForActual(trigger);
       await refreshed;
-      await card.locator("summary").click();
+      await trigger.click();
+      await dialog.waitFor();
       await page.screenshot({ path: directory + "/semester-gpa.png" });
       assert.equal(await projected.count(), 0);
-      await card.getByRole("button", { name: "Edit courses" }).click();
-      assert.equal(await physics.getByRole("switch").isChecked(), true);
+      await edit.click();
+      assert.equal(await excludePhysics.isChecked(), true);
       assert.equal(await biology.getByLabel("Level").inputValue(), "honors");
       assert.equal(
         await biology.getByLabel("Semester credits").inputValue(),
         "0.5",
       );
-      await card.locator("summary").click();
-      await page.waitForFunction(
-        () => !document.querySelector(".desktop-refresh")?.disabled,
-      );
+      await checkContainment("Edit courses");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.getByLabel("Close dialog", { exact: true }).click();
+      await page
+        .locator(".desktop-refresh:not([disabled])")
+        .waitFor({ state: "attached" });
     },
   );
   await check("same home/detail overall and graph", async () => {
@@ -2164,6 +2212,7 @@ try {
   await check("final calculator and categories navigation", async () => {
     await page.getByLabel("Course options", { exact: true }).click();
     await page
+      .locator(".menu[open]")
       .getByRole("button", { name: "Final Grade Calculator", exact: true })
       .click();
     await page.getByLabel("Current grade (%)", { exact: true }).fill("80");
@@ -3117,14 +3166,19 @@ try {
           data: { enabled: false },
         });
       }
-      await page.locator(".gpa-card").evaluate((card) => {
-        card.open = true;
-      });
-      const icGpa = page
-        .locator(".gpa-card li")
+      await page.locator(".gpa-trigger").click();
+      const dialog = page.getByRole("dialog", { name: "Semester GPA" });
+      const icGpa = dialog
+        .locator(".gpa-course-list li")
         .filter({ hasText: "Synthetic IC-only course" });
-      assert.match(await icGpa.innerText(), /A-/);
+      assert.equal(
+        await icGpa
+          .locator(".gpa-grade-pill-label, .gpa-grade-static")
+          .innerText(),
+        "A-",
+      );
       assert.doesNotMatch(await icGpa.innerText(), /No semester grade/);
+      await dialog.getByLabel("Close dialog", { exact: true }).click();
       await ic.click();
       assert.match(await page.locator(".summary").innerText(), /S1 overall/);
       assert.match(await page.locator(".summary .grade").innerText(), /90/);
@@ -3568,25 +3622,25 @@ try {
         .first()
         .waitFor();
       await page.getByLabel("Close course", { exact: true }).click();
-      await page
-        .locator(".gpa-card summary")
-        .filter({ hasText: "Ohio State semester GPA" })
-        .click();
-      await page
+      const gpaTrigger = page
+        .locator(".gpa-trigger")
+        .filter({ hasText: "Ohio State semester GPA" });
+      await gpaTrigger.click();
+      const dialog = page.getByRole("dialog", {
+        name: "Ohio State semester GPA",
+      });
+      await dialog
         .getByRole("button", { name: "Use Ohio State GPA scale", exact: true })
         .click();
-      await page
+      await dialog
         .getByRole("button", { name: "Edit courses", exact: true })
         .click();
-      await page.getByLabel("Semester credits", { exact: true }).fill("3");
-      await page
+      await dialog.getByLabel("Semester credits", { exact: true }).fill("3");
+      await dialog
         .getByRole("button", { name: "Save GPA settings", exact: true })
         .click();
-      await page.waitForFunction(() =>
-        [...document.querySelectorAll(".gpa-card summary")].some((e) =>
-          e.textContent.includes("3.00"),
-        ),
-      );
+      await gpaTrigger.getByText("3.00", { exact: true }).waitFor();
+      await dialog.getByLabel("Close dialog", { exact: true }).click();
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await context.request.post(base + "/api/fixture/carmen", {
         data: { failure: true },
@@ -3648,7 +3702,7 @@ try {
           .account,
         status.account,
       );
-      assert.match(await page.locator(".gpa-card summary").innerText(), /3.00/);
+      assert.match(await gpaTrigger.innerText(), /3\.00/);
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page
         .getByRole("button", { name: "Disconnect CarmenCanvas", exact: true })
@@ -3707,7 +3761,11 @@ try {
       assert.ok(second.x > first.x);
       assert.ok((await page.locator(".app").boundingBox()).width > 900);
       assert.equal(await page.locator(".sidebar-courses").isVisible(), true);
-      assert.equal(await page.locator("header").innerText(), "My grades");
+      assert.equal(await page.locator("header h1").innerText(), "My grades");
+      const gpaTrigger = page.locator(".gpa-trigger");
+      assert.equal(await gpaTrigger.isVisible(), true);
+      const gpaBox = await gpaTrigger.boundingBox();
+      assert.ok(gpaBox && gpaBox.width < 420);
       assert.doesNotMatch(
         await page.locator("footer").innerText(),
         /GradeViewer|at a glance/,

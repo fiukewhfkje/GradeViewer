@@ -80,11 +80,12 @@ async function openBiology(page) {
 }
 
 async function editGpa(page) {
-  const card = page.locator(".gpa-card");
-  await card.locator("summary").click();
-  await card.getByRole("button", { name: "Use Dublin GPA scale" }).click();
-  await card.getByRole("button", { name: "Edit courses" }).click();
-  return card;
+  await page.locator(".gpa-trigger").click();
+  const dialog = page.getByRole("dialog", { name: "Semester GPA" });
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "Use Dublin GPA scale" }).click();
+  await dialog.getByRole("button", { name: "Edit courses" }).click();
+  return dialog;
 }
 
 try {
@@ -169,8 +170,8 @@ try {
   await check(
     "GPA Save migrates edited rows and preserves settings after a semester date shift",
     async (page) => {
-      const card = await editGpa(page);
-      const biology = card.getByRole("group", { name: "AP Biology" });
+      const dialog = await editGpa(page);
+      const biology = dialog.getByRole("group", { name: "AP Biology" });
       const level = biology.getByLabel("Level");
       await level.selectOption("honors");
       const oldKey = (await level.getAttribute("name")).replace(/:level$/, "");
@@ -194,8 +195,8 @@ try {
         ]);
       }, oldKey);
       assert.notEqual(oldKey, newKey);
-      await card.getByRole("button", { name: "Save GPA settings" }).click();
-      await card.getByRole("button", { name: "Edit courses" }).waitFor();
+      await dialog.getByRole("button", { name: "Save GPA settings" }).click();
+      await dialog.getByRole("button", { name: "Edit courses" }).waitFor();
       assert.deepEqual(
         await page.evaluate(async () => {
           const { load } = await import("/src/repository.ts");
@@ -209,8 +210,8 @@ try {
   await check(
     "GPA Save keeps the form open and reports a hidden edited course",
     async (page) => {
-      const card = await editGpa(page);
-      const level = card
+      const dialog = await editGpa(page);
+      const level = dialog
         .getByRole("group", { name: "AP Biology" })
         .getByLabel("Level");
       await level.selectOption("honors");
@@ -226,13 +227,13 @@ try {
           hidden: [physicalKey(biology)],
         });
       });
-      const save = card.getByRole("button", { name: "Save GPA settings" });
+      const save = dialog.getByRole("button", { name: "Save GPA settings" });
       await save.click();
-      const error = card.locator("form").getByRole("alert");
+      const error = dialog.locator("form").getByRole("alert");
       await error.waitFor();
       assert.match(await error.innerText(), /course list changed/);
       assert.equal(await level.inputValue(), "honors");
-      await card.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       assert.equal(await error.count(), 0);
     },
   );
@@ -338,6 +339,7 @@ try {
       await trigger.click();
       await page.locator(".menu[open]").waitFor();
       await page
+        .locator(".menu[open]")
         .getByRole("button", { name: "Final Grade Calculator", exact: true })
         .evaluate((button) => {
           const summary = button.closest(".menu").querySelector("summary");
@@ -387,69 +389,54 @@ try {
   );
 
   await check(
-    "phone GPU disclosure slides GPA and category cards cleanly without layout animation",
+    "phone GPA dialog and category disclosure use GPU motion without layout animation",
     async (page) => {
-      const gpaResult = await page.evaluate(async () => {
-        const card = document.querySelector(".gpa-card");
-        const summary = card.querySelector("summary");
-        const surface = card.querySelector(":scope > .disclosure-surface");
-        const clip = card.querySelector(":scope > .disclosure-clip");
-        const body = clip.querySelector(":scope > .disclosure-body");
-        const courses = document.querySelector(".courses");
-        const start = courses.getBoundingClientRect().top;
-        summary.click();
-        const animations = document
-          .querySelector("main")
-          .getAnimations({ subtree: true });
-        const slide = courses
-          .getAnimations()
-          .find((a) => "transform" in a.effect.getKeyframes()[0]);
-        const layoutMotion = animations.some((animation) =>
-          animation.effect
-            .getKeyframes()
-            .some(
-              (frame) =>
-                "height" in frame ||
-                "maxHeight" in frame ||
-                "clipPath" in frame,
-            ),
-        );
-        const sliding = card.hasAttribute("data-disclosure-slide");
-        const positions = [];
-        for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
-          for (const animation of animations) {
-            animation.pause();
-            animation.currentTime =
-              Number(animation.effect.getTiming().duration) * progress;
-          }
-          positions.push(courses.getBoundingClientRect().top);
-        }
-        for (const animation of animations) animation.finish();
-        await Promise.allSettled(animations.map((a) => a.finished));
-        return {
-          open: card.open,
-          sliding,
-          layoutMotion,
-          slidDown:
-            Math.abs(start - positions[0]) < 1 &&
-            positions.every((top, i) => !i || top > positions[i - 1]),
-          duration: slide?.effect.getTiming().duration,
-          settled: !card.hasAttribute("data-disclosure-slide"),
-          willChangeCleared:
-            surface.style.willChange === "" &&
-            body.style.willChange === "" &&
-            courses.style.willChange === "",
-        };
-      });
+      const gpaResult = await page
+        .locator(".gpa-trigger")
+        .evaluate(async (trigger) => {
+          trigger.click();
+          await new Promise(requestAnimationFrame);
+          const dialog = document.querySelector("dialog[open]");
+          const readMotion = (from, to) => {
+            const keyframes = dialog
+              .getAnimations({ subtree: true })
+              .map((animation) => animation.effect.getKeyframes());
+            return {
+              transformOpacity: keyframes.some((frames) => {
+                const start = frames[0];
+                const end = frames.at(-1);
+                return (
+                  start?.opacity === from &&
+                  end?.opacity === to &&
+                  start.transform !== end.transform &&
+                  frames.every((frame) =>
+                    frame.transform?.startsWith("translate3d("),
+                  )
+                );
+              }),
+              layoutMotion: keyframes.flat().some(
+                (frame) =>
+                  "height" in frame ||
+                  "maxHeight" in frame ||
+                  "clipPath" in frame,
+              ),
+            };
+          };
+          const opening = readMotion("0", "1");
+          for (const animation of dialog.getAnimations()) animation.finish();
+          dialog.querySelector('[aria-label="Close dialog"]').click();
+          return {
+            opening,
+            closing: readMotion("1", "0"),
+            openDuringClose: dialog.open,
+          };
+        });
       assert.deepEqual(gpaResult, {
-        open: true,
-        sliding: true,
-        layoutMotion: false,
-        slidDown: true,
-        duration: 210,
-        settled: true,
-        willChangeCleared: true,
+        opening: { transformOpacity: true, layoutMotion: false },
+        closing: { transformOpacity: true, layoutMotion: false },
+        openDuringClose: true,
       });
+      await page.locator("dialog").waitFor({ state: "detached" });
 
       await openBiology(page);
       await page.locator(".view-all").click();
