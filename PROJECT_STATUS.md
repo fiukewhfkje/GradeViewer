@@ -31,11 +31,11 @@ Grade Progression gives diagonal drags priority once they move at least 8 CSS pi
 
 Buttons and disclosure controls now suppress the focus outline after a pointer action while retaining focus restoration and keyboard outlines. The GPA dialog reproduced the lingering blue outline in WebKit. Headless Chromium and WebKit checks verified that clicking Close returns focus without an outline and pressing Escape restores the keyboard outline. Physical-device verification is pending.
 
-## Latest published stable release — v0.2.10 (December 2, 2026)
+## v0.2.10 release withdrawn for testing — December 2, 2026
 
-The official tag workflow published [v0.2.10](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.10) from PR #31's merge commit `8c81d49`. The earlier draft for `4e8ef98` was archived. The public source archive matched a fresh local package byte for byte, and GitHub provenance verified against the official workflow, tag and commit. The build, 398 unit tests, Chromium and WebKit E2E, and Wrangler dry-run passed. Copies already on an older `0.2.10` build can select `0.2.10` explicitly in the **Update GradeViewer** workflow to apply the published package.
+The official tag workflow published v0.2.10 from PR #31's merge commit `8c81d49`. The public source archive matched a fresh local package byte for byte, and GitHub provenance verified against the official workflow, tag and commit. The release was moved back to a draft while the Course What-if fix on `dev` is tested. The public latest-release endpoint returns `v0.2.9`. The replacement source package was built locally from `de10fb5` and awaits owner testing and signed publication.
 
-The owner Worker already serves build `164d38c2e532ea50` as version `d2c78cff-80ae-4bb6-9e42-f236fb3fb2c6`. Its HTML, service worker, JavaScript and CSS matched the release build byte for byte. Publishing required no separate Worker deployment. Physical-device and live provider acceptance remain open.
+At withdrawal, the owner Worker still served build `164d38c2e532ea50` as Worker version `d2c78cff-80ae-4bb6-9e42-f236fb3fb2c6`. Its HTML, service worker, JavaScript and CSS had matched the original release build byte for byte. Physical-device and live provider acceptance remain open.
 
 ## Core, Worker, and UI upgrade on dev — December 1, 2026
 
