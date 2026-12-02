@@ -1614,9 +1614,10 @@ try {
     },
   );
   async function expandAssignmentGroups() {
-    for (const group of await page.locator(".assignment-group").all())
-      if (!(await group.evaluate((el) => el.open)))
-        await group.locator(":scope > summary").click();
+    for (const trigger of await page.locator(".assignment-group-trigger").all()) {
+      if ((await trigger.getAttribute("aria-expanded")) !== "true")
+        await trigger.click();
+    }
   }
   let cId, assignmentTitle;
   await check("course and assignment menus open one at a time", async () => {
@@ -1631,8 +1632,10 @@ try {
     await courseOptions.click();
     await first.press("Enter");
     const courseAndAssignment = await page.locator(".menu[open]").count();
-    await second.click();
+    assert.equal(await first.evaluate((node) => node.parentElement.open), true);
+    await second.press("Enter");
     const adjacentAssignments = await page.locator(".menu[open]").count();
+    assert.equal(await second.evaluate((node) => node.parentElement.open), true);
     assert.deepEqual([courseAndAssignment, adjacentAssignments], [1, 1]);
     await page.keyboard.press("Escape");
     assert.equal(await page.locator(".menu[open]").count(), 0);
@@ -1649,7 +1652,9 @@ try {
     );
     const menuBox = await page.locator(".menu[open] .menu-items").boundingBox();
     assert.ok(menuBox && menuBox.x >= 0);
-    await page.getByRole("heading", { name: "Recently graded" }).click();
+    await page
+      .getByRole("heading", { name: "Recently graded" })
+      .click({ position: { x: 4, y: 8 } });
     assert.equal(await page.locator(".menu[open]").count(), 0);
     await page.getByLabel("Close course", { exact: true }).click();
   });
@@ -1666,6 +1671,11 @@ try {
       const score = assignment.locator(".score");
       const original = await score.innerText();
       await menu.click();
+      const reset = assignment.getByRole("button", {
+        name: "Reset Assignment",
+        exact: true,
+      });
+      assert.equal(await reset.isDisabled(), true);
       await page
         .getByRole("button", { name: "Edit Grade", exact: true })
         .click();
@@ -1725,9 +1735,8 @@ try {
         .click();
       await page.locator(".assignment.dropped").waitFor();
       await menu.click();
-      await page
-        .getByRole("button", { name: "Reset Assignment", exact: true })
-        .click();
+      assert.equal(await reset.isEnabled(), true);
+      await reset.click();
       await page.locator(".assignment.dropped").waitFor({ state: "detached" });
       assert.equal(await score.innerText(), original);
       assert.equal(await page.locator(".summary .grade").innerText(), baseline);
@@ -2074,7 +2083,10 @@ try {
         .getByRole("button", { name: "View All Assignments", exact: true })
         .last()
         .click();
-      assert.equal(await page.locator(".assignment-group[open]").count(), 0);
+      assert.equal(
+        await page.locator('.assignment-group[data-open="true"]').count(),
+        0,
+      );
       assert.match(await page.locator(".summary").innerText(), /S1 overall/);
       await page
         .getByRole("heading", { name: "Q2 Grade", exact: true })
@@ -2126,9 +2138,12 @@ try {
     await page
       .getByLabel("Options for " + assignmentTitle, { exact: true })
       .click();
-    await page
-      .getByRole("button", { name: "Reset Assignment", exact: true })
-      .click();
+    const reset = page.getByRole("button", {
+      name: "Reset Assignment",
+      exact: true,
+    });
+    assert.equal(await reset.isEnabled(), true);
+    await reset.click();
     await page.waitForFunction(
       () =>
         ![...document.querySelectorAll(".rows")].some((el) =>
@@ -2140,13 +2155,18 @@ try {
       /-1\.25|\/25\.5/,
     );
     assert.equal(await page.locator(".what-if").count(), 0);
+    await page
+      .getByLabel("Options for " + assignmentTitle, { exact: true })
+      .click();
+    assert.equal(await reset.isDisabled(), true);
+    await page.keyboard.press("Escape");
   });
   await check("direct Add Grade, extra credit and removal", async () => {
     const assessments = page.locator(".assignment-group").filter({
       has: page.getByLabel("Assessments", { exact: true }),
     });
     const summary = assessments.getByLabel("Assessments", { exact: true });
-    if (await assessments.evaluate((group) => group.open))
+    if ((await assessments.getAttribute("data-open")) === "true")
       await summary.click();
     await openAddGrade(page, "Assessments");
     await page
@@ -2210,17 +2230,114 @@ try {
     await page.getByRole("button", { name: "Q2", exact: true }).click();
   });
   await check("final calculator and categories navigation", async () => {
-    await page.getByLabel("Course options", { exact: true }).click();
+    const courseOptions = page.getByLabel("Course options", { exact: true });
+    const dialog = page.getByRole("dialog", {
+      name: "Final grade",
+      exact: true,
+    });
+    const current = dialog.getByLabel("Current grade (%)", { exact: true });
+    const scroller = page.locator(".app-scroll");
+    await expandAssignmentGroups();
+    for (const [width, height] of [
+      [320, 568],
+      [1440, 900],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await scroller.evaluate((node) => (node.scrollTop = 40));
+      await courseOptions.click();
+      const scrollTop = await scroller.evaluate((node) => node.scrollTop);
+      if (width === 320) assert.ok(scrollTop > 0);
+      await page
+        .locator(".menu[open]")
+        .getByRole("button", { name: "Final Grade Calculator", exact: true })
+        .click();
+      await dialog.waitFor();
+      assert.equal(
+        await dialog.evaluate(
+          (node) => node instanceof HTMLDialogElement && node.matches(":modal"),
+        ),
+        true,
+      );
+      assert.equal(
+        await page.locator(".course-header h1").innerText(),
+        "Assignments",
+      );
+      assert.equal(
+        await page.locator('.pills button[aria-pressed="true"]').innerText(),
+        "Q2",
+      );
+      await current.fill("80");
+      await dialog.getByLabel("Target grade (%)", { exact: true }).fill("90");
+      await dialog.getByLabel("Final weight (%)", { exact: true }).fill("20");
+      await dialog.getByText("130%", { exact: true }).waitFor();
+      const contained = await dialog.evaluate((node) => {
+        const { left, right } = node.getBoundingClientRect();
+        const background = document.querySelector(".app-scroll");
+        return (
+          document.documentElement.scrollWidth <= window.innerWidth &&
+          background.scrollWidth <= background.clientWidth &&
+          node.scrollWidth <= node.clientWidth &&
+          left >= 0 &&
+          right <= window.innerWidth
+        );
+      });
+      assert.equal(contained, true, `horizontal overflow at ${width}px`);
+      assert.equal(
+        await scroller.evaluate((node) => node.scrollTop),
+        scrollTop,
+      );
+      await dialog.getByLabel("Close dialog", { exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      await page
+        .getByRole("heading", { name: "Assignments", exact: true })
+        .waitFor();
+      assert.equal(
+        await scroller.evaluate((node) => node.scrollTop),
+        scrollTop,
+      );
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByLabel("Back", { exact: true }).click();
+    const courseHeading = page.getByRole("heading", {
+      name: "AP Biology",
+      exact: true,
+    });
+    await courseHeading.waitFor();
+    const resetCourse = page.locator(".summary").getByRole("button", {
+      name: "Reset",
+      exact: true,
+    });
+    assert.equal(await resetCourse.count(), 0);
+    const assignment = page.locator(".recent-card .assignment").first();
+    const score = assignment.locator(".score");
+    const originalScore = await score.innerText();
+    await assignment.locator(".menu summary").click();
+    await page.getByRole("button", { name: "Edit Grade", exact: true }).click();
+    await page.getByLabel("Score", { exact: true }).fill("4");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    const whatIf = page.getByLabel("What-If grade", { exact: true });
+    await whatIf.waitFor();
+    const projected = await whatIf.locator(":scope > span").innerText();
+    const projectedPercent = Number(projected.replace("%", ""));
     await page
-      .locator(".menu[open]")
+      .locator(".detail-actions")
       .getByRole("button", { name: "Final Grade Calculator", exact: true })
       .click();
-    await page.getByLabel("Current grade (%)", { exact: true }).fill("80");
-    await page.getByLabel("Target grade (%)", { exact: true }).fill("90");
-    await page.getByLabel("Final weight (%)", { exact: true }).fill("20");
-    await page.getByText("130%", { exact: true }).waitFor();
-    await page.getByLabel("Back", { exact: true }).click();
-    await page.getByLabel("Course options", { exact: true }).click();
+    assert.notEqual(Number(await current.inputValue()), projectedPercent);
+    await dialog
+      .getByRole("button", { name: `Use what-if (${projected})`, exact: true })
+      .click();
+    assert.equal(Number(await current.inputValue()), projectedPercent);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await courseHeading.waitFor();
+    assert.equal(await resetCourse.isEnabled(), true);
+    await resetCourse.click();
+    await resetCourse.waitFor({ state: "detached" });
+    assert.equal(await whatIf.count(), 0);
+    assert.equal(await score.innerText(), originalScore);
+
+    await courseOptions.click();
     await page.getByRole("button", { name: "Categories", exact: true }).click();
     await page.getByText("30% weight", { exact: true }).waitFor();
     await page.getByText("70% weight", { exact: true }).waitFor();
@@ -2230,6 +2347,7 @@ try {
       .getByRole("button", { name: /AP Biology/ })
       .waitFor();
   });
+
   await check(
     "phone layout, dark mode, personal URL and installation help",
     async () => {
