@@ -1945,6 +1945,17 @@ try {
         const scrollTop = await page
           .locator(".app-scroll")
           .evaluate((node) => node.scrollTop);
+        for (const dy of [7, 10, 12]) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: box.x + 34, y: box.y + 70 - dy }],
+          });
+          assert.equal(
+            await page.locator(".chart-tooltip").count(),
+            1,
+            `A ${dy}px drift before a scrub should retain the tooltip`,
+          );
+        }
         for (const dy of [18, -24, 32, -15]) {
           await touch.send("Input.dispatchTouchEvent", {
             type: "touchMove",
@@ -1993,9 +2004,29 @@ try {
           type: "touchEnd",
           touchPoints: [],
         });
-        await touch.detach();
         assert.equal(await page.locator(".chart-tooltip").count(), 0);
         assert.equal(await highlight.count(), 0);
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [{ x: box.x + 60, y: box.y + 100 }],
+        });
+        await page.locator(".chart-tooltip").waitFor();
+        for (const dy of [9, 24, 55, 85]) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: box.x + 62, y: box.y + 100 - dy }],
+          });
+        }
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+        await page.waitForFunction(
+          (before) => document.querySelector(".app-scroll").scrollTop > before,
+          scrollTop,
+        );
+        assert.equal(await page.locator(".chart-tooltip").count(), 0);
+        await touch.detach();
       }
     },
   );
@@ -2847,21 +2878,29 @@ try {
         await page
           .getByRole("button", { name: "Reload to update", exact: true })
           .waitFor();
-        const notice = await page.locator(".update").evaluate((node) => {
-          const box = node.getBoundingClientRect();
-          const parent = node.parentElement.getBoundingClientRect();
-          return {
-            compact: box.width < Math.min(280, parent.width * 0.9),
-            contained: box.left >= parent.left && box.right <= parent.right,
-          };
-        });
-        assert.deepEqual(notice, { compact: true, contained: true });
-        await page
-          .getByRole("button", { name: "Settings", exact: true })
-          .click();
+        const viewport = page.viewportSize();
+        for (const width of [320, 390, 768, 1440]) {
+          await page.setViewportSize({ ...viewport, width });
+          const notice = await page.locator(".update").evaluate((node) => {
+            const box = node.getBoundingClientRect();
+            const parent = node.closest("main").getBoundingClientRect();
+            const gpa = document.querySelector(".gpa-trigger").getBoundingClientRect();
+            return {
+              aboveGpa: box.bottom <= gpa.top,
+              compact: box.width < Math.min(280, parent.width * 0.9),
+              contained: box.left >= parent.left && box.right <= parent.right,
+            };
+          });
+          assert.deepEqual(
+            notice,
+            { aboveGpa: true, compact: true, contained: true },
+            `${width}px viewport`,
+          );
+        }
+        await page.setViewportSize(viewport);
         await Promise.all([
           page.waitForNavigation({ waitUntil: "load" }),
-          page.getByRole("button", { name: "Update now", exact: true }).click(),
+          page.getByRole("button", { name: "Reload to update", exact: true }).click(),
         ]);
         assert.equal(
           await page

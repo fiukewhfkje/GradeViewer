@@ -2273,6 +2273,25 @@ export default function App() {
       setSwitchingLms(false);
     }
   }
+  const updateNotice = update && tab !== "profile" && (
+    <aside className="update" aria-label="App update">
+      <strong>{applyingUpdate ? "Installing…" : "Update ready"}</strong>
+      <button
+        aria-label="Reload to update"
+        aria-busy={applyingUpdate}
+        disabled={busy || applyingUpdate || !!modal || finalOpen}
+        onClick={activateUpdate}
+      >
+        <RefreshIcon size={16} loading={applyingUpdate} />
+        {applyingUpdate ? "Updating…" : "Reload"}
+      </button>
+      {updateProblem && (
+        <p className="update-result" role="status">
+          {updateProblem}
+        </p>
+      )}
+    </aside>
+  );
   return (
     <>
       <div
@@ -2355,6 +2374,7 @@ export default function App() {
                   </button>
                 ) : (
                   <div className="header-actions">
+                    {gradesHome && updateNotice}
                     {gradesHome &&
                       (!usingCarmen ? (
                         <GpaSummary
@@ -2389,25 +2409,7 @@ export default function App() {
                   </div>
                 )}
               </header>
-              {update && tab !== "profile" && (
-                <aside className="update" aria-label="App update">
-                  <span>{applyingUpdate ? "Installing…" : "Update ready"}</span>
-                  <button
-                    aria-label="Reload to update"
-                    aria-busy={applyingUpdate}
-                    disabled={busy || applyingUpdate || !!modal || finalOpen}
-                    onClick={activateUpdate}
-                  >
-                    <RefreshIcon size={16} loading={applyingUpdate} />
-                    {applyingUpdate ? "Updating…" : "Reload"}
-                  </button>
-                  {updateProblem && (
-                    <p className="update-result" role="status">
-                      {updateProblem}
-                    </p>
-                  )}
-                </aside>
-              )}
+              {!gradesHome && updateNotice}
               {error && (
                 <p role="alert" className="notice error">
                   {error}

@@ -242,11 +242,7 @@ export const GradeGraph = memo(function GradeGraph({
             if (held && !held.scrubbing) {
               const dx = Math.abs(e.clientX - held.x);
               const dy = Math.abs(e.clientY - held.y);
-              if (Math.max(dx, dy) < 8) return;
-              if (dy > dx) {
-                clearSelection();
-                return;
-              }
+              if (dx < 8 || dx < dy) return;
               held.scrubbing = true;
             }
             const target = e.currentTarget;
