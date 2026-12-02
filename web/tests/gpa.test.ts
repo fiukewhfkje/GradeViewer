@@ -184,4 +184,56 @@ describe("Dublin semester GPA", () => {
       "regular",
     ]);
   });
+
+  it("assigns an IC semester once and keeps it separate when overlap is ambiguous", () => {
+    const first = semester("1", "Schoology One", { letter: "B" });
+    const second = semester(
+      "2",
+      "Schoology Two",
+      { letter: "A" },
+      {
+        term: { ...first.term, start: Date.parse("2026-08-20") },
+      },
+    );
+    const campus = semester(
+      "3",
+      "Campus",
+      { percent: 90 },
+      {
+        fields: { provider: "campus", physical_key: "campus:synthetic:1:3" },
+      },
+    );
+    const quarter = {
+      ...campus,
+      id: "campus:quarter",
+      term: {
+        id: "quarter",
+        name: "Quarter 1",
+        start: Date.parse("2026-08-24"),
+        end: Date.parse("2026-10-15"),
+      },
+    };
+    const assertRosters = (
+      courses: Course[],
+      expected: Record<string, string[]>,
+    ) => {
+      const rosters = Object.fromEntries(
+        gpaSemesters(courses, now).map((term) => [
+          term.course.title,
+          estimateGpa(courses, term, { weighting: "equal", courses: {} })
+            .rows.map((row) => row.title)
+            .sort(),
+        ]),
+      );
+      expect(rosters).toEqual(expected);
+    };
+    assertRosters([first, campus], {
+      "Schoology One": ["Campus", "Schoology One"],
+    });
+    assertRosters([first, quarter, campus, second], {
+      Campus: ["Campus"],
+      "Schoology One": ["Schoology One"],
+      "Schoology Two": ["Schoology Two"],
+    });
+  });
 });

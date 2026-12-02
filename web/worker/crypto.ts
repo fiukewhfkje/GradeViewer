@@ -1,9 +1,14 @@
 import { pbkdf2Sync } from "node:crypto";
 
 const encoder = new TextEncoder();
-export const bytes = (s: string) => encoder.encode(s);
-export const base64 = (b: ArrayBuffer | Uint8Array) =>
-  btoa(String.fromCharCode(...new Uint8Array(b)));
+const bytes = (s: string) => encoder.encode(s);
+export function base64(b: ArrayBuffer | Uint8Array) {
+  const source = b instanceof Uint8Array ? b : new Uint8Array(b);
+  let binary = "";
+  for (let offset = 0; offset < source.length; offset += 32768)
+    binary += String.fromCharCode(...source.subarray(offset, offset + 32768));
+  return btoa(binary);
+}
 const unbase64 = (s: string) =>
   Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 export const random = () =>
@@ -144,13 +149,9 @@ export async function authorization(
     oauth_token: "",
     oauth_version: "1.0",
   };
-  const pairs = [...url.searchParams.entries(), ...Object.entries(params)]
-    .map(([k, v]) => [encode(k), encode(v)])
-    .sort(
-      (a, b) =>
-        a[0].localeCompare(b[0], "en", { sensitivity: "variant" }) ||
-        a[1].localeCompare(b[1], "en", { sensitivity: "variant" }),
-    );
+  const pairs = [...url.searchParams.entries(), ...Object.entries(params)].map(
+    ([k, v]) => [encode(k), encode(v)],
+  );
 
   pairs.sort((a, b) =>
     a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0,

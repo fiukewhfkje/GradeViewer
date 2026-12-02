@@ -9,12 +9,22 @@ import {
   canvasRejection,
 } from "./canvas";
 
-import { campusURL, campusLogin, campusHome } from "./campus-url";
-export { campusURL } from "./campus-url";
+import {
+  campusURL,
+  campusLogin,
+  campusHome,
+  campusCaptureHome,
+} from "./campus-url";
 import { Cookie, CookieJar } from "tough-cookie";
 import { seal, unseal, hash, random, type Envelope } from "./crypto";
-import { ApiError, retryAfterSeconds, type Fetcher } from "./provider";
+import {
+  ApiError,
+  cancelBody,
+  retryAfterSeconds,
+  type Fetcher,
+} from "./provider";
 import { campusChoices, campusStudent, parseCampus } from "../src/core/campus";
+import { nonempty, object } from "../src/core/parser";
 import {
   carmenEvent,
   carmenFailure,
@@ -26,8 +36,11 @@ import {
   type CarmenRecoveryStep,
 } from "../src/core/carmen-diagnostics";
 import {
+  boundedBrowser,
   browserQuotaRetryAfter,
+  closeBrowserSession,
   portalBrowser,
+  PortalBrowserError,
   type PortalBrowser,
   type BrowserState,
   type PortalBinding,
@@ -39,7 +52,7 @@ import {
   type CarmenCompatibilityReport,
 } from "./carmen-compatibility";
 
-export interface PortalConnection {
+interface PortalConnection {
   portal: string;
   account?: string;
   subject?: string;
@@ -65,6 +78,12 @@ export interface PortalConnection {
   renewalAfter?: number;
   profileAccount?: string;
   completed?: { attempt: string; firstConnection: boolean };
+  closing?: {
+    id: string;
+    started: number;
+    attempts: number;
+    recovery?: boolean;
+  };
   pending?: {
     id: string;
     attempt?: string;
@@ -73,27 +92,60 @@ export interface PortalConnection {
     error?: string;
   };
 }
-interface PortalStore {
-  connection?: PortalConnection;
+interface BrowserBudget {
   browserDay?: string;
   browserMs: number;
   renewalMs?: number;
   recoveryHistory?: { at: number; ms: number }[];
 }
+interface PortalStore extends BrowserBudget {
+  connection?: PortalConnection;
+}
+interface PortalBackground {
+  acquisitionPending(): boolean;
+  schedule(task: Promise<() => Promise<void>>): void;
+}
+function portalBudget({
+  browserDay,
+  browserMs,
+  renewalMs,
+  recoveryHistory,
+}: BrowserBudget) {
+  return { browserDay, browserMs, renewalMs, recoveryHistory };
+}
+interface PortalReadContext {
+  stage: CarmenStage;
+  httpStatus?: number;
+  rejection?: CarmenDiagnostics["lastHttpRejection"];
+}
+const portalActions = new Set([
+  "status",
+  "progress",
+  "maintenance",
+  "disconnect",
+  "cancel",
+  "start",
+  "finish",
+  "check",
+  "courses",
+  "select",
+  "snapshot",
+]);
+function districtCookie(domain: string, hostname: string) {
+  domain = domain.replace(/^\./, "");
+  return hostname === domain || hostname.endsWith("." + domain);
+}
 export function browserJar(state: BrowserState, origin: string) {
   if (state.cookies.length > 400) throw new ApiError(502, "malformedCampus");
-  const jar = new CookieJar();
+  const jar = new CookieJar(),
+    hostname = new URL(origin).hostname;
   for (const c of state.cookies) {
     if (c.expires >= 0 && c.expires <= Date.now() / 1000) continue;
     if (c.name.length + c.value.length > 10000)
       throw new ApiError(502, "malformedCampus");
     const domain = c.domain.replace(/^\./, "");
 
-    if (
-      new URL(origin).hostname !== domain &&
-      !new URL(origin).hostname.endsWith("." + domain)
-    )
-      continue;
+    if (!districtCookie(domain, hostname)) continue;
     jar.setCookieSync(
       new Cookie({
         key: c.name,
@@ -112,27 +164,94 @@ export function browserJar(state: BrowserState, origin: string) {
   return jar;
 }
 
-async function campusProfileAccount(browser: PortalBrowser, origin: string) {
-  const number = await browser.studentNumber?.(origin);
+async function captureCampusSession(browser: PortalBrowser, origin: string) {
+  const before = await browser.state();
+  if (!browser.studentNumber)
+    return { state: before, profileAccount: undefined };
+  const number = await browser.studentNumber(origin);
+  const after = await browser.state();
+  const hostname = new URL(origin).hostname;
+  const cookies = (state: BrowserState) =>
+    state.cookies
+      .filter((c) => districtCookie(c.domain, hostname))
+      .map((c) =>
+        JSON.stringify([
+          c.name,
+          c.value,
+          c.domain,
+          c.path,
+          c.expires,
+          c.httpOnly,
+          c.secure,
+          c.sameSite,
+        ]),
+      )
+      .sort();
+  const initial = cookies(before),
+    final = cookies(after);
+  if (initial.length !== final.length || initial.some((c, i) => c !== final[i]))
+    throw new ApiError(401, "portalSessionUnverified");
+  return {
+    state: after,
+    profileAccount: await campusProfileAccount(origin, number),
+  };
+}
+
+async function campusProfileAccount(
+  origin: string,
+  number: string | undefined,
+) {
   return number
     ? (await hash(origin + "\0profile\0" + number)).replace(/[^a-zA-Z0-9]/g, "")
     : undefined;
 }
+function campusRosterNumber(roster: unknown) {
+  const numbers = new Set<string>();
+  const ids = new Set<string>();
+  const entries: unknown[] = Array.isArray(roster) ? roster : [roster];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry))
+      throw new ApiError(502, "malformedCampus");
+    const { studentNumber, personID, studentID, student } = object(entry);
+    const nested =
+      student && typeof student === "object" && !Array.isArray(student)
+        ? object(student)
+        : undefined;
+    for (const number of [studentNumber, nested?.studentNumber]) {
+      if (number == null) continue;
+      const value = nonempty(number);
+      if (!value) throw new ApiError(502, "malformedCampus");
+      numbers.add(value);
+    }
+    const id = nonempty(personID ?? studentID ?? nested?.personID);
+    if (id) ids.add(id);
+  }
+  if (numbers.size > 1 || ids.size > 1)
+    throw new ApiError(409, "portalMultipleStudents");
+  return numbers.values().next().value;
+}
 
 export class PortalService {
+  static supports(action: string) {
+    return portalActions.has(action);
+  }
   constructor(
     protected storage: DurableObjectStorage,
     protected password: string,
     protected binding?: PortalBinding,
     protected upstream: Fetcher = fetch,
     protected kind: "campus" | "carmen" = "campus",
+    private background?: PortalBackground,
   ) {}
   private requests = 0;
   private bytes = 0;
   private trigger: CarmenTrigger = "foreground";
-  private stage: CarmenStage = "profile";
-  private httpStatus?: number;
+  private context: PortalReadContext = { stage: "profile" };
+  private failureContexts = new WeakMap<Error, PortalReadContext>();
+  private preparedSnapshot?: PortalStore;
+  private savedBudget?: string;
   private recordedError?: unknown;
+  private lateAcquisition?: Promise<() => Promise<void>>;
   private compatibility?: CarmenCompatibilityAttempt;
   private diagnostics(c: PortalConnection) {
     return (c.diagnostics ??= newCarmenDiagnostics(Date.now()));
@@ -151,7 +270,7 @@ export class PortalService {
       at: Date.now(),
       type,
       trigger: this.trigger,
-      stage: this.stage,
+      stage: this.context.stage,
       ...extra,
     });
     if (c.incidentHistory) {
@@ -171,11 +290,19 @@ export class PortalService {
   private failure(c: PortalConnection, error: unknown) {
     if (this.recordedError === error) return;
     this.recordedError = error;
+    const { stage, httpStatus, rejection } = this.failureContext(error);
+    if (rejection) this.diagnostics(c).lastHttpRejection = rejection;
     const detail = carmenFailure(
       error instanceof ApiError ? error.code : "unexpectedFailure",
-      this.httpStatus,
+      httpStatus,
     );
-    this.event(c, "failure", { ...detail, httpStatus: this.httpStatus });
+    this.event(c, "failure", { ...detail, stage, httpStatus });
+  }
+  private failureContext(error: unknown) {
+    return (
+      (error instanceof Error && this.failureContexts.get(error)) ||
+      this.context
+    );
   }
   private resetBudget(s: PortalStore) {
     const today = new Date().toISOString().slice(0, 10);
@@ -229,7 +356,9 @@ export class PortalService {
               }
             }),
     };
-    if (JSON.stringify(filtered).length > 1_000_000)
+    if (
+      new TextEncoder().encode(JSON.stringify(filtered)).byteLength > 1_000_000
+    )
       throw new ApiError(502, "portalTooLarge");
     return filtered;
   }
@@ -237,14 +366,14 @@ export class PortalService {
     c.jar = jar.serializeSync();
     if (!c.state) return;
     const host = this.portalURL(c.portal).hostname;
-    const matches = (domain: string) =>
-      host === domain.replace(/^\./, "") ||
-      host.endsWith("." + domain.replace(/^\./, ""));
     c.state.cookies = [
-      ...c.state.cookies.filter((x) => !matches(x.domain)),
-      ...(jar.serializeSync()?.cookies ?? [])
+      ...c.state.cookies.filter((x) => !districtCookie(x.domain, host)),
+      ...(c.jar?.cookies ?? [])
         .map((x) => Cookie.fromJSON(x))
-        .filter((x): x is Cookie => !!x && !!x.domain && matches(x.domain))
+        .filter(
+          (x): x is Cookie =>
+            !!x && !!x.domain && districtCookie(x.domain, host),
+        )
         .map((x) => ({
           name: x.key,
           value: x.value,
@@ -263,8 +392,13 @@ export class PortalService {
         })),
     ];
   }
-  protected async browser(saved?: BrowserState, id?: string, recovery = false) {
-    if (!this.binding) throw new ApiError(503, "browserUnavailable");
+  protected async browser(
+    saved?: BrowserState,
+    id?: string,
+    recovery = false,
+    onLateSession?: (late: Promise<string>) => void,
+  ) {
+    if (!this.binding) throw new PortalBrowserError(503, "browserUnavailable");
     return portalBrowser(
       this.binding,
       saved,
@@ -282,6 +416,7 @@ export class PortalService {
             .catch(() => {});
       },
       recovery ? 30_000 : 240_000,
+      onLateSession,
     );
   }
   private async load(): Promise<PortalStore> {
@@ -294,12 +429,8 @@ export class PortalService {
         throw new ApiError(409, "portalPasswordChanged");
       }
     }
-    let budget = await this.storage.get<
-      Pick<
-        PortalStore,
-        "browserDay" | "browserMs" | "renewalMs" | "recoveryHistory"
-      >
-    >("portal-browser-budget");
+    let budget = await this.storage.get<BrowserBudget>("portal-browser-budget");
+    this.savedBudget = budget && JSON.stringify(portalBudget(budget));
     if (!budget) {
       const legacy =
         this.kind === "carmen"
@@ -317,43 +448,49 @@ export class PortalService {
           };
         }
       }
-      budget = {
-        browserMs: used.browserMs,
-        browserDay: used.browserDay,
-        renewalMs: used.renewalMs,
-        recoveryHistory: used.recoveryHistory,
-      };
+      budget = portalBudget(used);
     }
     if (!budget.recoveryHistory && budget.renewalMs)
       budget.recoveryHistory = [{ at: Date.now(), ms: budget.renewalMs }];
     return { ...local, ...budget };
   }
-  private async arm(next: number) {
-    const current = await this.storage.getAlarm?.();
-    if (!current || next < current) await this.storage.setAlarm(next);
+  private async arm(
+    next: number,
+    storage: Pick<DurableObjectStorage, "getAlarm" | "setAlarm"> = this.storage,
+  ) {
+    const current = await storage.getAlarm?.();
+    if (!current || next < current) await storage.setAlarm(next);
   }
-  private async save(s: PortalStore) {
-    await this.storage.put(`portal-${this.kind}`, await seal(s, this.password));
+  private async save(s: PortalStore, cleanupAt = Date.now() + 30_000) {
+    const entries: Record<string, unknown> = {
+      [`portal-${this.kind}`]: await seal(s, this.password),
+    };
+    const diagnosticsKey = `${this.kind}-diagnostics`;
     if (s.connection?.diagnostics) {
       const { diagnostics, incidentHistory } = s.connection;
-      await this.storage.put(`${this.kind}-diagnostics`, {
+      entries[diagnosticsKey] = {
         ...diagnostics,
         ...(incidentHistory && { incidentHistory }),
-      });
-    } else await this.storage.delete(`${this.kind}-diagnostics`);
-    await this.storage.put("portal-browser-budget", {
-      browserDay: s.browserDay,
-      browserMs: s.browserMs,
-      renewalMs: s.renewalMs,
-      recoveryHistory: s.recoveryHistory,
-    });
+      };
+    }
+    const budget = portalBudget(s);
+    const budgetFingerprint = JSON.stringify(budget);
+    if (budgetFingerprint !== this.savedBudget)
+      entries["portal-browser-budget"] = budget;
     const deadlines = [
-      s.connection?.pending?.expires,
-      s.connection?.keepConnected && !s.connection.pending
+      s.connection?.closing ? cleanupAt : s.connection?.pending?.expires,
+      s.connection?.keepConnected &&
+      !s.connection.pending &&
+      !s.connection.closing
         ? s.connection.nextMaintenance
         : undefined,
     ].filter((x): x is number => typeof x === "number");
-    if (deadlines.length) await this.arm(Math.min(...deadlines));
+    await this.storage.transaction(async (storage) => {
+      await storage.put(entries);
+      if (!s.connection?.diagnostics) await storage.delete(diagnosticsKey);
+      if (deadlines.length) await this.arm(Math.min(...deadlines), storage);
+    });
+    this.savedBudget = budgetFingerprint;
   }
   private campusOutage(c?: PortalConnection): PortalStatus["recentOutage"] {
     if (this.kind !== "campus" || !c?.diagnostics) return;
@@ -384,7 +521,7 @@ export class PortalService {
       recoveryBlocked: this.kind === "carmen" ? c?.recoveryBlocked : undefined,
     };
   }
-  async status(): Promise<PortalStatus> {
+  async status(prepareSnapshot = false): Promise<PortalStatus> {
     try {
       const s = await this.load(),
         c = s.connection;
@@ -394,6 +531,7 @@ export class PortalService {
         c.jar &&
         !deadline &&
         !c.pending &&
+        !c.closing &&
         !c.needsReconnect &&
         !c.maintenancePaused &&
         (this.kind === "campus" ||
@@ -405,11 +543,14 @@ export class PortalService {
         c &&
         deadline &&
         !c.pending &&
+        !c.closing &&
         !c.needsReconnect &&
         !c.maintenancePaused
       ) {
         await this.arm(Math.max(Date.now(), deadline));
       }
+      if (c?.closing) await this.arm(Date.now() + 30_000);
+      if (prepareSnapshot) this.preparedSnapshot = s;
       return this.connectionStatus(c);
     } catch (error) {
       if (error instanceof ApiError && error.code === "portalPasswordChanged")
@@ -420,32 +561,139 @@ export class PortalService {
   async compatibilityReport() {
     return (await this.load()).connection?.compatibilityReport ?? null;
   }
-  private async close(s: PortalStore) {
-    const p = s.connection?.pending;
-    if (!p) return;
+  async revokeSignIn() {
+    let s: PortalStore;
     try {
-      if (this.binding) await this.binding.closeSession(p.id);
-      else {
-        const browser = await this.browser(undefined, p.id);
-        await browser.close();
-      }
-    } catch {}
-    if (s.browserDay === new Date(p.started).toISOString().slice(0, 10))
-      s.browserMs = Math.max(
-        0,
-        s.browserMs -
-          240_000 +
-          Math.min(240_000, Math.max(0, Date.now() - p.started)),
+      s = await this.load();
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "portalPasswordChanged")
+        return { pendingCleanup: false };
+      throw error;
+    }
+    const c = s.connection;
+    if (!c?.pending && !c?.closing) return { pendingCleanup: false };
+    if (c.pending) {
+      const { id, started } = c.pending;
+      c.closing ??= { id, started, attempts: 0 };
+      delete c.pending;
+      delete c.completed;
+      await this.save(s, Date.now());
+    }
+    await this.close(s);
+    await this.save(s);
+    return { pendingCleanup: !!c.closing };
+  }
+  private async close(
+    s: PortalStore,
+    acquired?: PortalBrowser,
+    timeout = acquired && s.connection?.closing?.recovery ? 3000 : 5000,
+  ) {
+    const c = s.connection;
+    const session = c?.closing ?? c?.pending;
+    if (!c || !session) return;
+    try {
+      await boundedBrowser(
+        acquired
+          ? acquired.close()
+          : this.binding
+            ? closeBrowserSession(this.binding, session.id, timeout)
+            : this.browser(undefined, session.id).then((browser) =>
+                browser.close(),
+              ),
+        timeout,
       );
-    if (this.kind === "campus")
+    } catch {
+      c.closing = {
+        ...c.closing,
+        id: session.id,
+        started: session.started,
+        attempts: (c.closing?.attempts ?? 0) + 1,
+      };
+      return;
+    }
+    const recovery = c.closing?.recovery ?? false;
+    this.recordBrowserTime(s, session.started, recovery);
+    delete c.pending;
+    delete c.closing;
+    if (this.kind === "campus" && !recovery)
       await this.storage.delete("portal-campus-discovered");
-    delete s.connection!.pending;
+  }
+  private recordBrowserTime(
+    s: PortalStore,
+    started: number,
+    recovery: boolean,
+    acquired = true,
+  ) {
+    const reserved = recovery ? 60_000 : 240_000;
+    const used = acquired
+      ? Math.min(reserved, Math.max(1, Date.now() - started))
+      : 0;
+    const sameDay = s.browserDay === new Date(started).toISOString().slice(0, 10);
+    if (sameDay) s.browserMs = Math.max(0, s.browserMs - reserved + used);
+    if (recovery) {
+      const reservation = s.recoveryHistory?.find((x) => x.at === started);
+      if (reservation) {
+        if (sameDay)
+          s.renewalMs = Math.max(0, (s.renewalMs ?? 0) - reservation.ms + used);
+        reservation.ms = used;
+      }
+    }
+  }
+  private get acquisitionPending() {
+    return this.background?.acquisitionPending() ?? !!this.lateAcquisition;
+  }
+  private trackAcquisition(portal: string, started: number, recovery = false) {
+    const settle = async (id?: string) => {
+      const s = await this.load();
+      this.resetBudget(s);
+      if (id === undefined) this.recordBrowserTime(s, started, recovery, false);
+      else {
+        const c = (s.connection ??= { portal, selected: [] });
+        c.closing = { id, started, attempts: 0, ...(recovery && { recovery }) };
+        await this.close(s, undefined, 3000);
+        if (c.closing && recovery) {
+          c.maintenancePaused = true;
+          delete c.nextMaintenance;
+          this.event(c, "recoveryFailed", {
+            stage: "browser",
+            ...carmenFailure("recoveryCleanupFailed"),
+          });
+        }
+      }
+      await this.save(s);
+    };
+    return (late: Promise<string>) => {
+      const task = late.then(
+        (id) => () => settle(id),
+        () => () => settle(),
+      );
+      if (this.background) this.background.schedule(task);
+      else this.lateAcquisition = task;
+    };
+  }
+  private async finalizeLateAcquisition() {
+    const task = this.lateAcquisition;
+    this.lateAcquisition = undefined;
+    if (task) await (await task)();
+  }
+  private async captureBrowser<T>(c: PortalConnection, run: () => Promise<T>) {
+    const pending = c.pending!;
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "portalSessionUnverified")
+        throw error;
+      c.closing = { id: pending.id, started: pending.started, attempts: 0 };
+      throw new ApiError(502, "portalBrowserCaptureFailed");
+    }
   }
   private recoveryTarget(c: PortalConnection) {
     if (
       !c.keepConnected ||
       c.maintenancePaused ||
       c.pending ||
+      c.closing ||
+      this.acquisitionPending ||
       !c.entry ||
       !c.state ||
       c.recoveryBlocked
@@ -479,22 +727,28 @@ export class PortalService {
       });
       return false;
     }
-    const reservation = { at: began, ms: 60_000 };
-    s.recoveryHistory.push(reservation);
+    s.recoveryHistory.push({ at: began, ms: 60_000 });
     s.browserMs += 60_000;
     s.renewalMs = (s.renewalMs ?? 0) + 60_000;
     if (this.kind === "carmen") c.renewalAfter = began + 5 * 60_000;
+    c.nextMaintenance = began + 30_000;
     this.event(c, "recoveryStarted", { stage: "browser" });
     await this.save(s);
     let browser: PortalBrowser | undefined,
+      failedSession: string | undefined,
       stopped = false,
       timer: ReturnType<typeof setTimeout> | undefined;
-    this.stage = "browser";
-    this.httpStatus = undefined;
-    const opening = this.browser(target.state, undefined, true);
+    this.context = { stage: "browser" };
+    const opening = this.browser(
+      target.state,
+      undefined,
+      true,
+      this.trackAcquisition(c.portal, began, true),
+    );
     void opening.then(
       (late) => {
-        if (stopped && !browser) void late.close().catch(() => {});
+        if (stopped && !browser)
+          void boundedBrowser(late.close(), 3000).catch(() => {});
       },
       () => {},
     );
@@ -506,23 +760,28 @@ export class PortalService {
         const origin = this.portalURL(c.portal).origin;
         await open.navigate(target.entry);
         await open.ready(origin);
-        const state = await open.state(),
-          jar = browserJar(state, origin);
-        const profile =
+        const { state, profileAccount: profile } =
           this.kind === "campus" && c.profileAccount
-            ? await campusProfileAccount(open, origin)
-            : undefined;
+            ? await captureCampusSession(open, origin)
+            : { state: await open.state(), profileAccount: undefined };
+        const jar = browserJar(state, origin);
+        const gradeJar = profile ? browserJar(state, origin) : jar;
         if (stopped) throw new ApiError(502, "recoveryTimedOut");
         const candidate = { ...c };
         this.diagnostics(c).profileChecks++;
         if (this.trigger === "alarm") this.diagnostics(c).backgroundChecks++;
-        if (this.kind === "campus" && c.profileAccount) {
+        if (this.kind === "campus" && c.profileAccount && c.account) {
           if (!profile) throw new ApiError(502, "campusIdentityUnsupported");
           if (profile !== c.profileAccount)
             throw new ApiError(409, "portalAccountChanged");
-          campusChoices(await this.read(candidate, this.summaryPath, jar));
+          await this.verifyCampusProfile(candidate, jar);
+          campusChoices(await this.read(candidate, this.summaryPath, gradeJar));
         } else await this.verify(candidate, jar, false);
-        return { state: this.retainState(state, c.portal), jar, candidate };
+        return {
+          state: this.retainState(state, c.portal),
+          jar: gradeJar,
+          candidate,
+        };
       })();
       const recovered = await Promise.race([
         work,
@@ -550,12 +809,16 @@ export class PortalService {
       return true;
     } catch (error) {
       stopped = true;
-      if (
-        this.kind === "campus" &&
-        error instanceof ApiError &&
-        error.code === "portalRateLimited"
-      )
-        c.cooldown = Date.now() + (error.retryAfter ?? 60) * 1000;
+      if (error instanceof PortalBrowserError) {
+        failedSession = error.sessionID;
+        if (!failedSession && !error.acquisitionPending)
+          this.recordBrowserTime(s, began, true, false);
+      }
+      if (error instanceof ApiError && error.code === "portalRateLimited")
+        c.cooldown = Math.max(
+          c.cooldown ?? 0,
+          Date.now() + (error.retryAfter ?? 60) * 1000,
+        );
       let step: CarmenRecoveryStep = "unknown";
       if (browser?.recoveryStep) {
         let stop: ReturnType<typeof setTimeout> | undefined;
@@ -582,52 +845,46 @@ export class PortalService {
               : error instanceof ApiError
                 ? error.code
                 : "recoveryUnknown";
+      const { httpStatus } = this.failureContext(error);
       this.event(c, "recoveryFailed", {
         stage: "browser",
-        ...carmenFailure(code, this.httpStatus),
-        httpStatus: this.httpStatus,
+        ...carmenFailure(code, httpStatus),
+        httpStatus,
         durationMs: Date.now() - began,
       });
       return false;
     } finally {
       stopped = true;
       clearTimeout(timer);
-      if (browser) {
-        let closeTimer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            browser.close(),
-            new Promise<never>((_, reject) => {
-              closeTimer = setTimeout(
-                () => reject(new Error("closeTimeout")),
-                3000,
-              );
-            }),
-          ]);
-          const used = Math.min(60_000, Math.max(1, Date.now() - began));
-          s.browserMs -= reservation.ms - used;
-          s.renewalMs = Math.max(0, (s.renewalMs ?? 0) - reservation.ms + used);
-          reservation.ms = used;
-        } catch {
+      const id = browser?.id ?? failedSession;
+      if (id) {
+        c.closing = { id, started: began, attempts: 0, recovery: true };
+        if (browser) await this.close(s, browser);
+        if (c.closing) {
           c.maintenancePaused = true;
           delete c.nextMaintenance;
           this.event(c, "recoveryFailed", {
             stage: "browser",
             ...carmenFailure("recoveryCleanupFailed"),
           });
-        } finally {
-          clearTimeout(closeTimer);
         }
       }
     }
   }
-  private async expireMaintenance() {
+  async expire() {
     this.requests = 0;
     this.bytes = 0;
     this.trigger = "alarm";
+    this.context = { stage: "profile" };
     this.recordedError = undefined;
     const s = await this.load(),
       c = s.connection;
+    if (c?.closing) {
+      this.resetBudget(s);
+      await this.close(s);
+      await this.save(s);
+      return;
+    }
     if (c?.pending) {
       this.resetBudget(s);
       await this.monitorSignIn(s);
@@ -648,14 +905,24 @@ export class PortalService {
         delete c.nextMaintenance;
         return;
       }
-      let jar = CookieJar.deserializeSync(c.jar);
+      const jar = CookieJar.deserializeSync(c.jar);
+      let identityVerified = false;
       try {
         if (this.kind === "campus" && c.profileAccount) {
           this.diagnostics(c).profileChecks++;
           this.diagnostics(c).backgroundChecks++;
+          await this.verifyCampusProfile(c, jar);
+          identityVerified = true;
           campusChoices(await this.read(c, this.summaryPath, jar));
-          this.event(c, "httpSuccess", { stage: "courses", httpStatus: 200 });
-        } else await this.verify(c, jar);
+          this.event(c, "httpSuccess", {
+            stage: "courses",
+            httpStatus: 200,
+          });
+        } else {
+          await this.verify(c, jar);
+          identityVerified = true;
+          if (this.kind === "carmen") this.retainJar(c, jar);
+        }
         c.lastKeepalive = Date.now();
         c.maintenanceFailures = 0;
         c.needsReconnect = false;
@@ -669,7 +936,7 @@ export class PortalService {
           error.code === "portalSignInRequired" &&
           (await this.recover(s, c))
         ) {
-          jar = CookieJar.deserializeSync(c.jar!);
+          identityVerified = false;
           c.lastKeepalive = Date.now();
           return;
         }
@@ -698,14 +965,12 @@ export class PortalService {
           c.nextMaintenance = Date.now() + Math.max(60_000, delay);
         }
       } finally {
-        this.retainJar(c, jar);
+        if (this.kind === "campus" && identityVerified) this.retainJar(c, jar);
       }
     } finally {
       await this.save(s);
+      await this.finalizeLateAcquisition();
     }
-  }
-  async expire() {
-    return this.expireMaintenance();
   }
   private async monitorSignIn(s: PortalStore) {
     const c = s.connection,
@@ -722,18 +987,17 @@ export class PortalService {
     await this.arm(p.expires);
     if (p.attempt && !p.error) {
       try {
-        const result = await this.handle("finish", {}, true);
+        const result = await this.handle("finish", {}, true, undefined, s);
         if ("state" in result && result.state === "waiting")
           await this.arm(Math.min(p.expires, Date.now() + 4000));
       } catch (error) {
-        const current = await this.load();
-        const pending = current.connection?.pending;
+        const pending = s.connection?.pending;
         if (pending && pending.attempt === p.attempt) {
           pending.error =
             error instanceof ApiError
               ? error.code
               : "portalBrowserCaptureFailed";
-          await this.save(current);
+          await this.save(s);
         }
       }
     }
@@ -742,40 +1006,49 @@ export class PortalService {
     c: PortalConnection,
     path: string,
     jar: CookieJar,
+    shouldStop?: () => boolean,
   ): Promise<unknown> {
     const first = new URL(
       this.kind === "carmen" ? path : "/campus/" + path,
       this.portalURL(c.portal),
     );
+    const context: PortalReadContext = {
+      stage: /\/(profile|roster)$/.test(first.pathname)
+        ? "profile"
+        : /\/(courses|grades)$/.test(first.pathname)
+          ? "courses"
+          : "assignments",
+    };
+    if (!shouldStop) this.context = context;
     let u: URL | undefined = first,
       output: unknown[] | undefined;
     const seen = new Set<string>();
-    while (u) {
-      if (seen.has(u.href) || seen.size >= 20)
-        throw new ApiError(502, "malformedCanvas");
-      seen.add(u.href);
-      const { data, link } = await this.readPage(c, u, jar);
-      if (this.kind !== "carmen" || !Array.isArray(data)) {
-        if (output) throw new ApiError(502, "malformedCanvas");
-        return data;
+    try {
+      while (u && !shouldStop?.()) {
+        if (seen.has(u.href) || seen.size >= 20)
+          throw new ApiError(502, "malformedCanvas");
+        seen.add(u.href);
+        const { data, link } = await this.readPage(u, jar, context);
+        if (this.kind !== "carmen" || !Array.isArray(data)) {
+          if (output) throw new ApiError(502, "malformedCanvas");
+          return data;
+        }
+        output ??= [];
+        output.push(...data);
+        u = canvasNext(link, u, first);
       }
-      output ??= [];
-      output.push(...data);
-      u = canvasNext(link, u, first);
+      return output;
+    } catch (error) {
+      if (error instanceof Error) this.failureContexts.set(error, context);
+      throw error;
     }
-    return output;
   }
   private async readPage(
-    c: PortalConnection,
     u: URL,
     jar: CookieJar,
+    context: PortalReadContext,
   ): Promise<{ data: unknown; link: string | null }> {
-    this.stage = /\/(profile|roster)$/.test(u.pathname)
-      ? "profile"
-      : /\/(courses|grades)$/.test(u.pathname)
-        ? "courses"
-        : "assignments";
-    this.httpStatus = undefined;
+    context.httpStatus = undefined;
     if (++this.requests > 45) throw new ApiError(502, "portalTooLarge");
     const path = u.pathname.replace(/^\/campus\//, "");
     if (
@@ -816,7 +1089,7 @@ export class PortalService {
           : "portalUnavailable",
       );
     }
-    this.httpStatus = r.status;
+    context.httpStatus = r.status;
     const resource = this.compatibility && compatibilityResource(u.pathname);
     if (this.compatibility && resource)
       observeCompatibility(this.compatibility, resource, r.status);
@@ -852,22 +1125,26 @@ export class PortalService {
       throw new ApiError(502, r.ok ? "malformedCampus" : "portalUnavailable");
     }
     if (this.kind === "campus" && r.status >= 500) {
-      await r.body?.cancel();
+      await cancelBody(r.body);
       throw new ApiError(502, "portalUnavailable");
     }
-    for (const cookie of this.kind === "campus" && !r.ok
-      ? []
-      : r.headers.getSetCookie()) {
-      try {
-        jar.setCookieSync(cookie, u.href);
-      } catch {
-        throw new ApiError(502, "malformedCampus");
-      }
+    if (r.status === 429) {
+      await cancelBody(r.body);
+      throw new ApiError(
+        429,
+        "portalRateLimited",
+        Math.min(3600, retryAfterSeconds(r.headers.get("Retry-After"))),
+      );
     }
     if ([301, 302, 303, 307, 308].includes(r.status)) {
       const location = r.headers.get("Location");
-      await r.body?.cancel();
-      const target = location ? new URL(location, u) : undefined;
+      await cancelBody(r.body);
+      let target: URL | undefined;
+      try {
+        target = location ? new URL(location, u) : undefined;
+      } catch {
+        throw new ApiError(502, "invalidPortalRedirect");
+      }
       if (
         !target ||
         !(this.kind === "carmen"
@@ -875,30 +1152,24 @@ export class PortalService {
               /^\/(login|saml2|SAML2)(?:\/|$)/i.test(target.pathname)) ||
             target.origin === "https://webauth.service.ohio-state.edu"
           : target.origin === u.origin &&
-            /\/campus\/(portal|SSO|verify)/.test(target.pathname))
+            /^\/campus\/(?:SSO(?:\/|$)|verify(?:[/.]|$)|portal\/(?:students\/[\w-]+\.jsp|(?:login|signin|index)(?:\.jsp)?\/?$))/.test(
+              target.pathname,
+            ))
       )
         throw new ApiError(502, "invalidPortalRedirect");
       throw new ApiError(401, "portalSignInRequired");
     }
     if (r.status === 401) {
-      await r.body?.cancel();
+      await cancelBody(r.body);
       throw new ApiError(401, "portalSignInRequired");
-    }
-    if (r.status === 429) {
-      await r.body?.cancel();
-      throw new ApiError(
-        429,
-        "portalRateLimited",
-        Math.min(3600, retryAfterSeconds(r.headers.get("Retry-After"))),
-      );
     }
     if (!r.ok) {
       if (r.status === 403 && this.kind === "carmen") {
         const rejection = await canvasRejection(r),
           cookies = jar.getCookiesSync(u.href);
-        this.diagnostics(c).lastHttpRejection = {
+        context.rejection = {
           at: Date.now(),
-          stage: this.stage,
+          stage: context.stage,
           httpStatus: r.status,
           ...rejection,
           sessionCookiePresent: cookies.some((x) =>
@@ -915,7 +1186,7 @@ export class PortalService {
             : "portalRequestBlocked",
         );
       }
-      await r.body?.cancel();
+      await cancelBody(r.body);
       if (r.status === 404 && path === "resources/portal/roster")
         throw new ApiError(502, "campusIdentityUnsupported");
       throw new ApiError(
@@ -924,7 +1195,7 @@ export class PortalService {
       );
     }
     if (!r.headers.get("Content-Type")?.includes("application/json")) {
-      await r.body?.cancel();
+      await cancelBody(r.body);
       throw new ApiError(502, "malformedCampus");
     }
     const reader = r.body?.getReader();
@@ -932,19 +1203,26 @@ export class PortalService {
     let text = "",
       size = 0;
     const decoder = new TextDecoder();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      this.bytes += value.length;
-      if (size > 2_000_000 || this.bytes > 4_000_000) {
-        await reader.cancel();
-        throw new ApiError(502, "portalTooLarge");
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        this.bytes += value.byteLength;
+        if (size > 2_000_000 || this.bytes > 4_000_000)
+          throw new ApiError(502, "portalTooLarge");
+        text += decoder.decode(value, { stream: true });
       }
-      text += decoder.decode(value, { stream: true });
+    } catch (error) {
+      try {
+        await reader.cancel();
+      } catch {}
+      throw error;
     }
     try {
       const data: unknown = JSON.parse(text + decoder.decode());
+      for (const cookie of r.headers.getSetCookie())
+        jar.setCookieSync(cookie, u.href);
       if (this.compatibility && resource)
         observeCompatibility(this.compatibility, resource, r.status, data);
       return {
@@ -955,7 +1233,12 @@ export class PortalService {
       throw new ApiError(502, "malformedCampus");
     }
   }
-  private async verify(c: PortalConnection, jar: CookieJar, observe = true) {
+  private async verify(
+    c: PortalConnection,
+    jar: CookieJar,
+    observe = true,
+    profileAccount?: string,
+  ) {
     if (this.compatibility) this.compatibility.phase = "profile";
     if (observe) {
       this.diagnostics(c).profileChecks++;
@@ -967,9 +1250,34 @@ export class PortalService {
         ? "/api/v1/users/self/profile"
         : "resources/portal/roster",
       jar,
-    );
-    const subject =
-      this.kind === "carmen" ? canvasStudent(roster) : campusStudent(roster);
+    ).catch((error) => {
+      if (
+        !c.account &&
+        profileAccount &&
+        error instanceof ApiError &&
+        error.code === "campusIdentityUnsupported"
+      )
+        return [];
+      throw error;
+    });
+    let subject: string;
+    if (this.kind === "campus") {
+      const number = campusRosterNumber(roster);
+      if (profileAccount && number)
+        await this.matchCampusProfile(c, number, profileAccount);
+      try {
+        subject = campusStudent(roster);
+      } catch (error) {
+        if (
+          !c.account &&
+          profileAccount &&
+          error instanceof Error &&
+          error.message === "campusIdentityUnsupported"
+        )
+          return profileAccount;
+        throw error;
+      }
+    } else subject = canvasStudent(roster);
     const account = (
       await hash(this.portalURL(c.portal).origin + "\0" + subject)
     ).replace(/[^a-zA-Z0-9]/g, "");
@@ -989,11 +1297,11 @@ export class PortalService {
     const profileBound =
       this.kind === "campus" && !!c.profileAccount && !!c.account;
     if (profileBound) this.diagnostics(c).profileChecks++;
+    let identityVerified = false;
     try {
-      const account =
-        this.kind === "campus" && c.profileAccount && c.account
-          ? c.account
-          : await this.verify(c, jar);
+      if (profileBound) await this.verifyCampusProfile(c, jar);
+      const account = profileBound ? c.account! : await this.verify(c, jar);
+      identityVerified = true;
       if (this.compatibility) this.compatibility.phase = "courses";
       const summary = await this.read(c, this.summaryPath, jar);
       const choices = this.choices(summary),
@@ -1013,26 +1321,62 @@ export class PortalService {
 
       return { account, summary, choices, details, jar };
     } finally {
-      this.retainJar(c, jar);
+      if (this.kind === "campus" && identityVerified) this.retainJar(c, jar);
     }
+  }
+  private async verifyCampusProfile(c: PortalConnection, jar: CookieJar) {
+    let roster: unknown;
+    try {
+      roster = await this.read(c, "resources/portal/roster", jar);
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.code === "campusIdentityUnsupported"
+      )
+        return;
+      throw error;
+    }
+    const number = campusRosterNumber(roster);
+    if (number) {
+      await this.matchCampusProfile(c, number, c.profileAccount!);
+      c.lastIdentityVerified = Date.now();
+    }
+  }
+  private async matchCampusProfile(
+    c: PortalConnection,
+    number: string,
+    expected: string,
+  ) {
+    if (
+      (await campusProfileAccount(this.portalURL(c.portal).origin, number)) !==
+      expected
+    )
+      throw new ApiError(409, "portalAccountChanged");
   }
   async handle(
     action: string,
     b: Record<string, unknown> = {},
     automatic = false,
     reportStatus?: (status: PortalStatus) => void,
+    loaded?: PortalStore,
   ) {
+    if (!PortalService.supports(action)) throw new ApiError(404, "notFound");
+    if (action === "status") return this.status();
     this.requests = 0;
     this.bytes = 0;
     this.trigger = action === "check" ? "manual" : "foreground";
+    this.context = { stage: "profile" };
     this.recordedError = undefined;
     let s: PortalStore;
     try {
-      s = await this.load();
+      s = loaded ?? this.preparedSnapshot ?? (await this.load());
+      this.preparedSnapshot = undefined;
     } catch (error) {
       if (action !== "disconnect") throw error;
-      await this.storage.delete(`portal-${this.kind}`);
-      await this.storage.delete(`${this.kind}-diagnostics`);
+      await this.storage.delete([
+        `portal-${this.kind}`,
+        `${this.kind}-diagnostics`,
+      ]);
       return { ok: true };
     }
     let c = s.connection;
@@ -1068,11 +1412,19 @@ export class PortalService {
       throw new ApiError(409, "portalMaintenanceAutomatic");
     try {
       this.resetBudget(s);
-      if (c?.pending && c.pending.expires < Date.now()) await this.close(s);
-      if (action === "status") return this.status();
+      if (
+        c?.pending &&
+        !c.closing &&
+        c.pending.expires < Date.now() &&
+        !["start", "disconnect", "cancel"].includes(action)
+      )
+        await this.close(s);
       if (action === "disconnect") {
         await this.close(s);
         s = {
+          connection: c?.closing
+            ? { portal: c.portal, selected: [], closing: c.closing }
+            : undefined,
           browserMs: s.browserMs,
           browserDay: s.browserDay,
           renewalMs: s.renewalMs,
@@ -1087,6 +1439,12 @@ export class PortalService {
         return { ok: true };
       }
       if (action === "start") {
+        if (this.acquisitionPending)
+          throw new ApiError(503, "browserUnavailable");
+        if (c?.closing) {
+          await this.close(s);
+          if (c.closing) throw new ApiError(503, "browserUnavailable");
+        }
         const requested = b.portal ?? c?.portal;
         const portal =
           this.kind === "campus" &&
@@ -1122,9 +1480,9 @@ export class PortalService {
               throw error;
           }
         }
-        this.stage = "browser";
-        this.httpStatus = undefined;
+        this.context = { stage: "browser" };
         if (c?.pending) await this.close(s);
+        if (c?.closing) throw new ApiError(503, "browserUnavailable");
         if (s.browserMs + 240_000 > 540_000)
           throw new ApiError(
             429,
@@ -1139,9 +1497,19 @@ export class PortalService {
         await this.save(s);
         let browser;
         try {
-          browser = await this.browser(c.state);
+          browser = await this.browser(
+            c.state,
+            undefined,
+            false,
+            this.trackAcquisition(portal, began),
+          );
         } catch (error) {
-          s.browserMs -= 240_000;
+          if (error instanceof PortalBrowserError && error.sessionID)
+            c.closing = { id: error.sessionID, started: began, attempts: 0 };
+          else if (
+            !(error instanceof PortalBrowserError && error.acquisitionPending)
+          )
+            this.recordBrowserTime(s, began, false, false);
           throw error;
         }
         c.pending = {
@@ -1150,10 +1518,14 @@ export class PortalService {
           started: began,
           expires: began + 240_000,
         };
-        await this.save(s);
-
-        await this.storage.delete(`portal-${this.kind}-entry`);
         try {
+          await this.save(s);
+        } catch (error) {
+          await this.close(s, browser);
+          throw error;
+        }
+        try {
+          await this.storage.delete(`portal-${this.kind}-entry`);
           const destination = c.account && c.entry ? c.entry : portal;
           const [, url] = await Promise.all([
             browser.navigate(destination, "commit"),
@@ -1166,15 +1538,24 @@ export class PortalService {
             attempt: c.pending.attempt,
           };
         } catch (error) {
-          await this.close(s);
+          await this.close(s, browser);
           if (error instanceof ApiError && error.code === "portalUnavailable") {
-            this.httpStatus = error.status;
+            this.context.httpStatus = error.status;
             throw error;
           }
           throw new ApiError(502, "browserUnavailable");
         }
       }
       if (!c) throw new ApiError(409, "portalConnectRequired");
+      if (action === "finish" && c.closing) {
+        if (c.completed && c.pending?.attempt === c.completed.attempt)
+          return {
+            state: "connected",
+            firstConnection: c.completed.firstConnection,
+            selected: c.selected,
+          };
+        throw new ApiError(503, "browserUnavailable");
+      }
       if (action === "finish" && this.kind === "carmen") {
         if (!c.pending) {
           if (c.completed)
@@ -1187,7 +1568,12 @@ export class PortalService {
         const pending = c.pending,
           firstConnection = !c.account;
         if (automatic && this.binding) {
-          const targets = await this.binding.devtools.listTargets(pending.id);
+          const targets = await this.captureBrowser(c, () =>
+            boundedBrowser(
+              this.binding!.devtools.listTargets(pending.id),
+              5000,
+            ),
+          );
           if (
             !targets.some((t) => {
               if (t.type !== "page") return false;
@@ -1204,11 +1590,13 @@ export class PortalService {
           )
             return { state: "waiting" };
         }
-        const browser = await this.browser(undefined, pending.id);
+        const browser = await this.captureBrowser(c, () =>
+          this.browser(undefined, pending.id),
+        );
         try {
           if (automatic && !this.binding && !(await browser.studentPortal?.()))
             return { state: "waiting" };
-          const state = await browser.state();
+          const state = await this.captureBrowser(c, () => browser.state());
           const portal = c.portal;
           const candidate = { ...c, portal };
           if (this.kind === "carmen")
@@ -1218,12 +1606,7 @@ export class PortalService {
           if (this.compatibility) this.compatibility.phase = "courses";
           this.choices(await this.read(candidate, this.summaryPath, jar));
           const retained = this.retainState(state, portal);
-          const entry = await this.storage.get<string>(
-            `portal-${this.kind}-entry`,
-          );
           Object.assign(c, candidate);
-          if (entry && new URL(entry).origin === this.portalURL(portal).origin)
-            c.entry = entry;
           c.portal = portal;
           c.state = retained;
           c.account = account;
@@ -1241,7 +1624,11 @@ export class PortalService {
           c.completed = { attempt: pending.attempt!, firstConnection };
           await this.close(s);
           if (this.compatibility) this.compatibility.result = "ok";
-          return { state: "connected", firstConnection, selected: c.selected };
+          return {
+            state: "connected",
+            firstConnection,
+            selected: c.selected,
+          };
         } catch (error) {
           if (
             automatic &&
@@ -1251,7 +1638,10 @@ export class PortalService {
             return { state: "waiting" };
           throw error;
         } finally {
-          if (c.pending) await browser.detach?.().catch(() => {});
+          if (c.pending && !c.closing && browser.detach)
+            await this.captureBrowser(c, () =>
+              boundedBrowser(browser.detach!(), 3000),
+            ).catch(() => {});
         }
       }
       if (action === "finish") {
@@ -1265,38 +1655,41 @@ export class PortalService {
             };
           throw new ApiError(409, "portalSignInExpired");
         }
+        const discovered = await this.storage.get<{
+          portal: string;
+          sessionID: string;
+        }>("portal-campus-discovered");
+        const observed =
+          discovered?.sessionID === p.id ? discovered.portal : undefined;
         let home: string | undefined;
         if (automatic && this.binding) {
-          try {
-            const targets = await this.binding.devtools.listTargets(p.id);
-            home = [...targets]
-              .reverse()
-              .filter((t) => t.type === "page")
-              .map((t) => campusHome(t.url))
-              .find(Boolean);
-          } catch {
-            throw new ApiError(502, "portalBrowserCaptureFailed");
-          }
+          const targets = await this.captureBrowser(c, () =>
+            boundedBrowser(this.binding!.devtools.listTargets(p.id), 5000),
+          );
+          home = [...targets]
+            .reverse()
+            .filter((t) => t.type === "page")
+            .map((t) => {
+              const modern = campusHome(t.url);
+              if (modern) return modern;
+              const legacy = campusCaptureHome(t.url);
+              if (legacy && (legacy === c!.portal || legacy === observed))
+                return legacy;
+            })
+            .find(Boolean);
           if (!home) return { state: "waiting" };
         }
-        let browser;
-        try {
-          browser = await this.browser(undefined, p.id);
-        } catch {
-          throw new ApiError(502, "portalBrowserCaptureFailed");
-        }
+        const browser = await this.captureBrowser(c, () =>
+          this.browser(undefined, p.id),
+        );
         let profileAccount: string | undefined;
         try {
-          const discovered = await this.storage.get<{
-            portal: string;
-            sessionID: string;
-          }>("portal-campus-discovered");
           const found =
             home ??
             (await browser.studentPortal?.()) ??
-            (discovered?.sessionID === p.id ? discovered.portal : undefined) ??
+            observed ??
             (c.portal !== campusLogin ? c.portal : undefined);
-          if (!found || (automatic && !campusHome(found))) {
+          if (!found || (automatic && !campusCaptureHome(found))) {
             if (automatic) return { state: "waiting" };
             throw new ApiError(409, "portalChooseStudent");
           }
@@ -1304,16 +1697,14 @@ export class PortalService {
           const origin = campusURL(portal).origin;
           if (c.account && campusURL(c.portal).origin !== origin)
             throw new ApiError(409, "portalDisconnectFirst");
-          let state: BrowserState;
-          try {
-            state = await browser.state();
-          } catch {
-            throw new ApiError(502, "portalBrowserCaptureFailed");
-          }
+          const session = await this.captureBrowser(c, () =>
+            captureCampusSession(browser, origin),
+          );
+          const { state } = session;
+          profileAccount = session.profileAccount;
           const jar = browserJar(state, origin);
           const candidate = { ...c, portal };
           let account: string;
-          profileAccount = await campusProfileAccount(browser, origin);
           if (c.profileAccount) {
             if (!profileAccount) {
               if (automatic) return { state: "waiting" };
@@ -1321,10 +1712,11 @@ export class PortalService {
             }
             if (profileAccount !== c.profileAccount)
               throw new ApiError(409, "portalAccountChanged");
+            await this.verifyCampusProfile(candidate, jar);
             account = c.account!;
           } else {
             try {
-              account = await this.verify(candidate, jar);
+              account = await this.verify(candidate, jar, true, profileAccount);
             } catch (error) {
               const noRosterIdentity =
                 error instanceof Error &&
@@ -1336,13 +1728,12 @@ export class PortalService {
                 !profileAccount
               )
                 return { state: "waiting" };
-              if (c.account || !profileAccount || !noRosterIdentity)
-                throw error;
-              account = profileAccount;
+              throw error;
             }
           }
+          const gradeJar = profileAccount ? browserJar(state, origin) : jar;
           const courses = campusChoices(
-            await this.read(candidate, "resources/portal/grades", jar),
+            await this.read(candidate, this.summaryPath, gradeJar),
           );
           const retained = this.retainState(state, portal);
           const entry = await this.storage.get<string>("portal-campus-entry");
@@ -1352,7 +1743,7 @@ export class PortalService {
           c.state = retained;
           c.account = account;
           if (account === profileAccount) c.profileAccount = profileAccount;
-          c.jar = jar.serializeSync();
+          this.retainJar(c, gradeJar);
           c.needsReconnect = false;
           c.lastVerified = Date.now();
           c.maintenanceFailures = 0;
@@ -1360,7 +1751,10 @@ export class PortalService {
           delete c.renewalAfter;
           delete c.recoveryBlocked;
           this.startMaintenance(c);
-          this.event(c, "connected", { trigger: "manual", stage: "profile" });
+          this.event(c, "connected", {
+            trigger: "manual",
+            stage: "profile",
+          });
           if (p.attempt) c.completed = { attempt: p.attempt, firstConnection };
 
           await this.save(s);
@@ -1377,13 +1771,21 @@ export class PortalService {
             error.code === "portalSignInRequired"
           ) {
             if (automatic && !profileAccount) return { state: "waiting" };
-            throw new ApiError(401, "portalSessionUnverified");
+            const wrapped = new ApiError(401, "portalSessionUnverified");
+            this.failureContexts.set(wrapped, this.failureContext(error));
+            throw wrapped;
           }
-          if (error instanceof ApiError && error.code === "portalUnavailable")
-            throw new ApiError(502, "portalVerificationUnavailable");
+          if (error instanceof ApiError && error.code === "portalUnavailable") {
+            const wrapped = new ApiError(502, "portalVerificationUnavailable");
+            this.failureContexts.set(wrapped, this.failureContext(error));
+            throw wrapped;
+          }
           throw error;
         } finally {
-          if (c.pending) await browser.detach?.().catch(() => {});
+          if (c.pending && !c.closing && browser.detach)
+            await this.captureBrowser(c, () =>
+              boundedBrowser(browser.detach!(), 3000),
+            ).catch(() => {});
         }
       }
       if (!c.account) throw new ApiError(409, "portalConnectRequired");
@@ -1408,6 +1810,8 @@ export class PortalService {
         if (this.kind === "campus" || !(await this.recover(s, c))) throw error;
         fresh = await this.fetch(c);
       }
+      if (this.kind === "carmen" && action !== "snapshot")
+        this.retainJar(c, fresh.jar);
       if (action === "check")
         return { ok: true, courseCount: fresh.choices.length };
       if (action === "courses")
@@ -1433,9 +1837,9 @@ export class PortalService {
         if (live.length > 20) throw new ApiError(400, "portalTooManyCourses");
 
         try {
-          let aggregate = JSON.stringify(fresh.summary).length;
           let cursor = 0;
           let failure: { error: unknown } | undefined;
+          const shouldStop = () => !!failure;
           const fail = (error: unknown) => {
             const limited =
               error instanceof ApiError && error.code === "portalRateLimited";
@@ -1458,23 +1862,23 @@ export class PortalService {
                     c!,
                     `/api/v1/courses/${x.id}/assignment_groups?include[]=assignments&include[]=submission&per_page=100`,
                     fresh.jar,
+                    shouldStop,
                   );
+                  if (shouldStop()) return;
                   fresh.details[x.id + ":enrollments"] = await this.read(
                     c!,
                     `/api/v1/courses/${x.id}/enrollments?user_id=${c!.subject}&type[]=StudentEnrollment&per_page=100`,
                     fresh.jar,
+                    shouldStop,
                   );
                   continue;
                 }
-                const detail = await this.read(
+                fresh.details[x.section] = await this.read(
                   c!,
                   "resources/portal/grades/detail/" + x.section,
                   fresh.jar,
+                  shouldStop,
                 );
-                aggregate += JSON.stringify(detail).length;
-                if (aggregate > 4_000_000)
-                  throw new ApiError(502, "portalTooLarge");
-                fresh.details[x.section] = detail;
               } catch (error) {
                 fail(error);
               }
@@ -1484,8 +1888,10 @@ export class PortalService {
             Array.from({ length: Math.min(3, live.length) }, run),
           );
           if (failure) throw failure.error;
+          if (live.length)
+            this.context = { stage: "assignments", httpStatus: 200 };
         } finally {
-          this.retainJar(c, fresh.jar);
+          if (this.kind === "campus") this.retainJar(c, fresh.jar);
         }
         if (this.compatibility) this.compatibility.phase = "normalize";
         const fetched = Date.now();
@@ -1507,6 +1913,7 @@ export class PortalService {
               );
         c.lastVerified = fetched;
         c.needsReconnect = false;
+        if (this.kind === "carmen") this.retainJar(c, fresh.jar);
         if (this.compatibility) this.compatibility.result = "ok";
         return { account: fresh.account, courses };
       }
@@ -1521,16 +1928,23 @@ export class PortalService {
       }
       if (c) this.failure(c, error);
       if (error instanceof ApiError && error.code === "portalRateLimited" && c)
-        c.cooldown = Date.now() + (error.retryAfter ?? 60) * 1000;
+        c.cooldown = Math.max(
+          c.cooldown ?? 0,
+          Date.now() + (error.retryAfter ?? 60) * 1000,
+        );
       if (error instanceof ApiError) {
         if (
           c &&
-          ["portalSignInRequired", "portalAccountChanged"].includes(error.code)
+          [
+            "portalSignInRequired",
+            "portalAccountChanged",
+            "portalMultipleStudents",
+          ].includes(error.code)
         ) {
           const queued =
             this.kind === "campus" &&
             error.code === "portalSignInRequired" &&
-            this.stage !== "assignments" &&
+            this.failureContext(error).stage !== "assignments" &&
             this.recoveryTarget(c);
           c.needsReconnect = !queued;
           if (queued) c.nextMaintenance = Date.now();
@@ -1565,6 +1979,7 @@ export class PortalService {
       }
       this.compatibility = undefined;
       await this.save(s);
+      await this.finalizeLateAcquisition();
       reportStatus?.(this.connectionStatus(s.connection));
     }
   }

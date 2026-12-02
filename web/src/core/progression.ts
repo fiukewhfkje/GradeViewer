@@ -4,14 +4,18 @@ import {
   calculationSource,
   graded,
 } from "./model";
-import { calculate, calculatePrefixes, reliable } from "./calculator";
+import {
+  calculate,
+  calculatePrefixes,
+  contributingRows,
+  reliable,
+} from "./calculator";
 import {
   assignmentPeriods,
   includesHistory,
   overall,
   descriptor,
-  related,
-  semester,
+  semesterComponents,
   ordered,
   contains,
   boundary,
@@ -40,12 +44,13 @@ export function calculatedPoints(
           },
         ]
       : [];
-  const rows = c.assignments.filter((a) => a.score.earned !== undefined);
+  const rows = contributingRows(c).filter((a) => a.score.earned !== undefined);
   if (
     !rows.length ||
     rows.some(
       (a) =>
-        (a.updated ?? a.due) === undefined || (a.updated ?? a.due)! > c.fetched,
+        !Number.isFinite(a.updated ?? a.due) ||
+        (a.updated ?? a.due)! > c.fetched,
     )
   )
     return current;
@@ -154,17 +159,7 @@ export function progression(c: Course, all: Course[]): GraphPoint[] {
       percent: basis.grade.percent,
       calculated: true,
     });
-  const children = ordered(
-    related(basis, all).filter(
-      (p) =>
-        ["quarter", "exam"].includes(descriptor(p).kind) &&
-        semester(p, all)?.id === basis.id &&
-        p.term.weight !== 0 &&
-        (p.grade.percent !== undefined ||
-          !!p.grade.letter ||
-          p.assignments.some(graded)),
-    ),
-  );
+  const children = ordered(semesterComponents(basis, all));
   if (
     !children.length ||
     basis.assignments.some(graded) ||

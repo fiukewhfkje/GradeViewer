@@ -36,11 +36,66 @@ await writeFile(
   `const BUILD='${build}';
 const CACHE='gradeviewer-'+BUILD;
 const ASSETS=${JSON.stringify(assets)};
-self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS))));
-self.addEventListener('message',event=>{if(event.data?.type==='ACTIVATE')self.skipWaiting();if(event.data?.type==='SHELL_INFO')event.ports[0]?.postMessage({build:BUILD});});
-self.addEventListener('activate',event=>event.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(clients=>clients.length>1?undefined:caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('gradeviewer-')&&key!==CACHE).map(key=>caches.delete(key))))).then(()=>self.clients.claim())));
-self.addEventListener('fetch',event=>{const url=new URL(event.request.url);if(event.request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/')||url.search)return;
- if(event.request.mode==='navigate'){event.respondWith(caches.open(CACHE).then(cache=>cache.match('/')).then(saved=>saved||fetch(event.request)));return;}
- if(url.pathname.startsWith('/assets/')||ASSETS.includes(url.pathname))event.respondWith(caches.open(CACHE).then(cache=>cache.match(event.request)).then(saved=>saved||caches.match(event.request)).then(saved=>saved||fetch(event.request)));
+const clientBuilds = new Map();
+async function cleanupCaches(build) {
+  const clients = await self.clients.matchAll({type:'window',includeUncontrolled:true});
+  const live = new Set(clients.map(client=>client?.id));
+  for (const id of clientBuilds.keys()) if (!live.has(id)) clientBuilds.delete(id);
+  if (build ? clients.some(client=>clientBuilds.get(client.id)!==BUILD) : clients.length > 1) return;
+  const keys = await caches.keys();
+  if (self.registration.installing || self.registration.waiting) return;
+  await Promise.all(keys.filter(key=>key.startsWith('gradeviewer-')&&key!==CACHE).map(key=>caches.delete(key)));
+}
+const mediaTypes = {
+  js: /javascript/i,
+  mjs: /javascript/i,
+  css: /text\\/css/i,
+  svg: /image\\/svg\\+xml/i,
+  png: /image\\/png/i,
+  webmanifest: /manifest\\+json|application\\/json/i,
+};
+async function cacheAssets() {
+  const responses = await Promise.all(ASSETS.map(async (path) => {
+    const response = await fetch(path, {cache:'reload'});
+    const mediaType = mediaTypes[path.split('.').pop()];
+    if (!response.ok ||
+        (path === '/' && !(await response.clone().text()).includes('<meta name="gradeviewer-build" content="' + BUILD + '"')) ||
+        (mediaType && !mediaType.test(response.headers.get('Content-Type') || '')))
+      throw new Error('Invalid GradeViewer asset: ' + path);
+    return response;
+  }));
+  const cache = await caches.open(CACHE);
+  await Promise.all(ASSETS.map((path, index) => cache.put(path, responses[index])));
+}
+self.addEventListener('install',event=>event.waitUntil(cacheAssets()));
+self.addEventListener('message',event=>{
+  if(event.data?.type==='ACTIVATE')event.waitUntil(self.skipWaiting());
+  if(event.data?.type==='SHELL_INFO')event.ports[0]?.postMessage({build:BUILD});
+  if(event.data?.type==='CLEANUP_CACHES' && event.source?.type==='window') {
+    const build = event.data.build;
+    if (typeof build === 'string' && build) clientBuilds.set(event.source.id, build);
+    event.waitUntil(cleanupCaches(build));
+  }
+});
+self.addEventListener('activate',event=>event.waitUntil(cleanupCaches().then(()=>self.clients.claim())));
+self.addEventListener('fetch', event => {
+  const { request } = event;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin ||
+      url.pathname.startsWith('/api/') || url.search) return;
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(caches.open(CACHE)
+      .then(cache => cache.match(request))
+      .then(saved => saved || caches.match(request))
+      .then(saved => saved || fetch(request)));
+  } else if (request.mode === 'navigate') {
+    event.respondWith(caches.open(CACHE)
+      .then(cache => cache.match('/'))
+      .then(saved => saved || fetch(request)));
+  } else if (ASSETS.includes(url.pathname)) {
+    event.respondWith(caches.open(CACHE)
+      .then(cache => cache.match(request))
+      .then(saved => saved || fetch(request)));
+  }
 });\n`,
 );

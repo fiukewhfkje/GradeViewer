@@ -1,15 +1,32 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { createHmac } from "node:crypto";
-import { seal, unseal, authorization, encode } from "../worker/crypto";
+import {
+  seal,
+  unseal,
+  authorization,
+  encode,
+  base64,
+  type Envelope,
+} from "../worker/crypto";
+import { canvasAllowed } from "../worker/canvas";
 import {
   safeURL,
   nextPage,
   readProvider,
   retryAfterSeconds,
+  ApiError,
 } from "../worker/provider";
-import { CredentialVault, type Env } from "../worker/index";
+import worker, { CredentialVault, type Env } from "../worker/index";
+import { PortalService } from "../worker/portal";
+import type { PortalBinding } from "../worker/portal-browser";
 const password = "synthetic-password-at-least-20-characters";
 describe("vault cryptography", () => {
+  it("preserves base64 compatibility for large envelopes and views", async () => {
+    const input = Buffer.alloc(930_057, 231).subarray(1, 930_056);
+    expect(base64(input)).toBe(input.toString("base64"));
+    const value = { state: "é".repeat(400_000) };
+    expect(await unseal(await seal(value, password), password)).toEqual(value);
+  });
   it("encrypts credentials, randomizes nonces and rejects tampering/wrong roots", async () => {
     const value = { key: "synthetic-key", secret: "synthetic-secret" },
       a = await seal(value, password),
@@ -60,7 +77,84 @@ describe("read-only provider transport", () => {
     expect(retryAfterSeconds("Thu, 12 Nov 2026 11:00:00 GMT", now)).toBe(1);
     expect(retryAfterSeconds("invalid", now)).toBe(60);
     expect(retryAfterSeconds(null, now)).toBe(60);
+    expect(retryAfterSeconds("-1", now)).toBe(60);
+    expect(retryAfterSeconds("9".repeat(400), now)).toBe(86400);
+    expect(retryAfterSeconds("Sat, 14 Nov 2026 12:00:00 GMT", now)).toBe(86400);
   });
+  it("rejects duplicate scalar parameters and preserves allowed Canvas arrays", () => {
+    for (const key of ["limit", "start", "offset", "section_id"])
+      expect(() =>
+        safeURL(
+          `https://api.schoology.com/v1/users/1/grades?${key}=1&${key}=2`,
+        ),
+      ).toThrow();
+    const path = "https://osu.instructure.com/api/v1/courses?";
+    for (const key of ["page", "per_page"])
+      expect(canvasAllowed(new URL(`${path}${key}=1&${key}=2`))).toBe(false);
+    expect(
+      canvasAllowed(
+        new URL(path + "include[]=term&include[]=teachers&type[]=A&type[]=B"),
+      ),
+    ).toBe(true);
+  });
+  it.each([
+    [undefined, "invalidRedirect"],
+    ["http://[", "invalidRedirect"],
+    ["https://other.test/v1/users/1/grades?section_id=5", "unsafeProviderURL"],
+    ["/v1/users/1/grades?section_id=6", "invalidRedirect"],
+  ])(
+    "cancels a rejected redirect body to %s and preserves the error",
+    async (location, code) => {
+      const cancel = vi.fn(() => {
+        throw new Error("synthetic close failure");
+      });
+      const fetcher = vi.fn(
+        async () =>
+          new Response(new ReadableStream({ cancel }), {
+            status: 302,
+            headers: location ? { Location: location } : {},
+          }),
+      );
+      await expect(
+        readProvider(
+          "users/1/grades?section_id=5",
+          { key: "test", secret: "test" },
+          fetcher,
+        ),
+      ).rejects.toMatchObject({ code });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(fetcher).toHaveBeenCalledOnce();
+    },
+  );
+  it("preserves a cooldown enforced by the shared transport", async () => {
+    const rateLimit = new ApiError(429, "rateLimited", 12);
+    await expect(
+      readProvider("users/me", { key: "test", secret: "test" }, async () => {
+        throw rateLimit;
+      }),
+    ).rejects.toBe(rateLimit);
+  });
+  it.each(["start", "offset", "limit"])(
+    "rejects a same-path redirect changing %s",
+    async (key) => {
+      const path = "users/1/grades?section_id=5";
+      const fetcher = vi.fn(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: { Location: `/v1/${path}&${key}=20` },
+          }),
+      );
+      await expect(
+        readProvider(
+          `${path}&${key}=10`,
+          { key: "test", secret: "test" },
+          fetcher,
+        ),
+      ).rejects.toMatchObject({ code: "invalidRedirect" });
+      expect(fetcher).toHaveBeenCalledOnce();
+    },
+  );
   it("rejects unsafe provider URLs", () => {
     for (const url of [
       "http://api.schoology.com/v1/users/me",
@@ -143,19 +237,41 @@ describe("read-only provider transport", () => {
   });
 });
 function harness() {
+  let vaultWrites = 0;
+  let alarm: number | undefined;
   const values = new Map<string, unknown>(),
     storage = {
       get: async (k: string) => structuredClone(values.get(k)),
-      put: async (k: string, v: unknown) => {
-        values.set(k, structuredClone(v));
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string"
+          ? ([[key, value]] as const)
+          : Object.entries(key)) {
+          if (k === "vault") vaultWrites++;
+          values.set(k, structuredClone(v));
+        }
       },
-      delete: async (k: string) => values.delete(k),
+      delete: async (keys: string | string[]) => {
+        for (const key of [keys].flat()) values.delete(key);
+      },
+      async transaction(
+        fn: (storage: DurableObjectTransaction) => Promise<unknown>,
+      ) {
+        return fn(this as unknown as DurableObjectTransaction);
+      },
+      getAlarm: async () => alarm,
+      setAlarm: async (at: number) => {
+        alarm = at;
+      },
     };
   const env = { APP_PASSWORD: password } as Env;
   let upstreamCalls = 0;
+  let override:
+    ((req: Request) => Response | Promise<Response> | undefined) | undefined;
   class TestVault extends CredentialVault {
     protected upstream = async (req: Request) => {
       upstreamCalls++;
+      const response = await override?.(req);
+      if (response) return response;
       const u = new URL(req.url);
       if (u.pathname.endsWith("/users/me"))
         return Response.json({ uid: "student" });
@@ -194,6 +310,16 @@ function harness() {
     send,
     values,
     env,
+    alarm: () => alarm,
+    runAlarm: () => {
+      alarm = undefined;
+      return instance.alarm();
+    },
+    respond: (response: typeof override) => {
+      override = response;
+    },
+    fetch: (request: Request) => instance.fetch(request),
+    writes: () => vaultWrites,
     get cookie() {
       return cookie;
     },
@@ -208,7 +334,408 @@ function harness() {
     },
   };
 }
+
+it.each(["namespace", "stub"])(
+  "returns a secured API response when Durable Object %s dispatch fails",
+  async (failure) => {
+    const error = new Error("synthetic private storage failure");
+    const response = await worker.fetch(
+      new Request("https://app.test/api/status"),
+      {
+        APP_PASSWORD: password,
+        ASSETS: { fetch: vi.fn() },
+        VAULT: {
+          idFromName: () => {
+            if (failure === "namespace") throw error;
+            return {};
+          },
+          get: () => ({
+            fetch: async () => {
+              throw error;
+            },
+          }),
+        } as unknown as Env["VAULT"],
+      },
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(await response.json()).toEqual({ error: "requestFailed" });
+  },
+);
+
+it.each(["standalone", "combined"])(
+  "stops queued Schoology requests in %s refresh when 429 body cancellation is pending",
+  async (mode) => {
+    const h = harness();
+    await h.send("login", { password });
+    const { scan } = await (
+      await h.send("scan/start", {
+        key: "synthetic-key",
+        secret: "synthetic-secret",
+      })
+    ).json<{ scan: string }>();
+    await h.send("scan/read", { scan, resource: "sections" });
+    expect((await h.send("scan/commit", { scan })).status).toBe(200);
+    const sections = Array.from({ length: 8 }, (_, i) => String(i + 100));
+    const jobs = sections.map((section) => ({ resource: "section", section }));
+    const peers: ((response: Response) => void)[] = [];
+    const paths: string[] = [];
+    let cancelStarted!: () => void, finishCancel!: () => void;
+    const started = new Promise<void>((resolve) => {
+      cancelStarted = resolve;
+    });
+    const halted = new Promise<void>((resolve) => {
+      finishCancel = resolve;
+    });
+    h.respond((request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/users/student/sections")
+        return Response.json({ section: sections.map((id) => ({ id })) });
+      if (mode === "combined" && path === "/v1/users/student/grades")
+        return Response.json({
+          section: sections.map((section_id) => ({ section_id, period: [] })),
+        });
+      if (!path.startsWith("/v1/sections/")) return;
+      paths.push(path);
+      if (paths.length > 5) return Response.json({});
+      return new Promise<Response>((resolve) => peers.push(resolve));
+    });
+    let request;
+    if (mode === "standalone") {
+      const { scan } = await (
+        await h.send("scan/start", {})
+      ).json<{ scan: string }>();
+      await h.send("scan/read", { scan, resource: "sections" });
+      request = h.send("scan/read-batch", { scan, jobs });
+    } else {
+      request = h.send("refresh/start", {
+        provider: "schoology",
+        includeRoots: true,
+        prefetchMetadata: true,
+      });
+    }
+    await expect.poll(() => peers.length).toBe(5);
+    peers.shift()!(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelStarted();
+            return halted;
+          },
+        }),
+        { status: 429, headers: { "Retry-After": "60" } },
+      ),
+    );
+    try {
+      await started;
+      for (const finish of peers)
+        finish(
+          Response.json({
+            assignment: [],
+            grading_period: [],
+            grading_category: [],
+          }),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(paths).toHaveLength(5);
+    } finally {
+      finishCancel();
+    }
+    const data = await (
+      await request
+    ).json<{
+      results?: unknown[];
+      schoology?: { value: { prefetched: { results: unknown[] } } };
+    }>();
+    const results =
+      mode === "standalone"
+        ? data.results
+        : data.schoology?.value.prefetched.results;
+    expect(results).toContainEqual(
+      expect.objectContaining({ error: "rateLimited", status: 429 }),
+    );
+    expect(await (await h.send("status")).json()).toMatchObject({
+      cooldown: expect.any(Number),
+    });
+    expect(paths).toHaveLength(5);
+  },
+);
+
+it.each(
+  ["password", "reset secret"].flatMap((mode) =>
+    ["closed", "closing", "rejected"].map((closure) => ({ mode, closure })),
+  ),
+)(
+  "revokes and attempts to close both Live Views before $mode rotation returns when close is $closure",
+  async ({ mode, closure }) => {
+    const h = harness();
+    const check = async (kind: string) =>
+      (
+        await unseal<{ connection: unknown }>(
+          h.values.get("portal-" + kind) as Envelope,
+          password,
+        )
+      ).connection;
+    const beforeClose = new Map<string, unknown>();
+    let firstCampusClose = true;
+    const closeSession = vi.fn<PortalBinding["closeSession"]>(async (id) => {
+      const kind = id.split("-")[0];
+      beforeClose.set(kind, await check(kind));
+      if (kind === "campus" && firstCampusClose) {
+        firstCampusClose = false;
+        if (closure === "rejected") throw new Error("synthetic close failure");
+        if (closure === "closing") return { status: "closing" };
+      }
+      return { status: "closed" };
+    });
+    h.env.BROWSER = { closeSession } as unknown as PortalBinding;
+    await h.send("login", { password });
+    const vault = h.values.get("vault") as { account?: string };
+    vault.account = "synthetic-schoology";
+    const began = Date.now();
+    const verified = {
+      account: "synthetic-verified-account",
+      jar: {
+        cookies: [{ key: "synthetic-session", value: "synthetic-verified" }],
+      },
+      selected: [],
+      keepConnected: true,
+      nextMaintenance: began + 90 * 60_000,
+    };
+    for (const kind of ["campus", "carmen"]) {
+      const portal =
+        kind === "campus"
+          ? "https://fixture.infinitecampus.org/campus/portal/students/fixture.jsp"
+          : "https://osu.instructure.com/";
+      h.values.set(
+        "portal-" + kind,
+        await seal(
+          {
+            browserDay: new Date(began).toISOString().slice(0, 10),
+            browserMs: 480_000,
+            connection: {
+              ...verified,
+              portal,
+              pending: {
+                id: kind + "-live",
+                attempt: kind + "-old-attempt",
+                started: began,
+                expires: began + 240_000,
+              },
+            },
+          },
+          password,
+        ),
+      );
+    }
+    const newPassword = "synthetic-new-portal-owner-password";
+    if (mode === "reset secret") h.env.APP_PASSWORD_RESET = newPassword;
+    const result =
+      mode === "password"
+        ? await h.send("password", { currentPassword: password, newPassword })
+        : await h.send("login", { password: newPassword });
+    expect(result.status).toBe(200);
+    expect(closeSession.mock.calls).toEqual([["campus-live"], ["carmen-live"]]);
+    const pending = closure !== "closed";
+    const resultBody = await result.json();
+    if (pending) {
+      expect(resultBody).toMatchObject({ portalCleanupPending: true });
+      expect(h.alarm()).toBeLessThanOrEqual(Date.now() + 30_000);
+    } else {
+      expect(resultBody).not.toHaveProperty("portalCleanupPending");
+    }
+    for (const kind of ["campus", "carmen"]) {
+      expect(beforeClose.get(kind)).toMatchObject({
+        ...verified,
+        closing: { id: kind + "-live" },
+      });
+      expect(beforeClose.get(kind)).not.toHaveProperty("pending");
+      const connection = await check(kind);
+      expect(connection).toMatchObject(verified);
+      expect(connection).not.toHaveProperty("pending");
+      if (pending && kind === "campus")
+        expect(connection).toHaveProperty("closing.id", "campus-live");
+      else
+        expect(connection).not.toHaveProperty("closing");
+      expect(
+        (await h.send(kind + "/progress", { attempt: kind + "-old-attempt" }))
+          .status,
+      ).toBe(409);
+    }
+    if (pending) {
+      await h.runAlarm();
+      expect(closeSession.mock.calls).toEqual([
+        ["campus-live"], ["carmen-live"], ["campus-live"],
+      ]);
+      expect(await check("campus")).not.toHaveProperty("closing");
+    }
+  },
+);
+it.each(["password", "reset secret"])(
+  "completes %s rotation and Carmen cleanup even when Campus ciphertext uses an older key",
+  async (mode) => {
+    const h = harness();
+    const closeSession = vi.fn<PortalBinding["closeSession"]>(async () => ({
+      status: "closed",
+    }));
+    h.env.BROWSER = { closeSession } as unknown as PortalBinding;
+    await h.send("login", { password });
+    const began = Date.now();
+    h.values.set(
+      "portal-campus",
+      await seal(
+        {
+          browserMs: 0,
+          connection: {
+            portal: "https://fixture.infinitecampus.org/",
+            selected: [],
+          },
+        },
+        "previous-owner-password-for-campus",
+      ),
+    );
+    h.values.set(
+      "portal-carmen",
+      await seal(
+        {
+          browserDay: new Date(began).toISOString().slice(0, 10),
+          browserMs: 240_000,
+          connection: {
+            account: "synthetic-verified-account",
+            jar: { cookies: [] },
+            selected: [],
+            portal: "https://osu.instructure.com/",
+            pending: {
+              id: "carmen-live",
+              attempt: "carmen-attempt",
+              started: began,
+              expires: began + 240_000,
+            },
+          },
+        },
+        password,
+      ),
+    );
+    const newPassword = "synthetic-new-owner-password-after-campus-mismatch";
+    if (mode === "reset secret") h.env.APP_PASSWORD_RESET = newPassword;
+    const response =
+      mode === "password"
+        ? await h.send("password", { currentPassword: password, newPassword })
+        : await h.send("login", { password: newPassword });
+    expect(response.status).toBe(200);
+    expect(closeSession).toHaveBeenCalledTimes(1);
+    expect(closeSession).toHaveBeenCalledWith("carmen-live");
+  },
+);
 describe("owner authentication and persistent lifecycle", () => {
+  it("returns 404 for unknown portal actions before provider work", async () => {
+    const h = harness();
+    await h.send("login", { password });
+    for (const area of ["campus", "carmen"]) {
+      const response = await h.send(area + "/missing", {});
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "notFound" });
+    }
+  });
+  it("runs both portal alarms and preserves an earlier retry deadline", async () => {
+    const now = Date.now();
+    let alarm: number | undefined;
+    const storage = {
+      getAlarm: async () => alarm,
+      setAlarm: async (at: number) => {
+        alarm = at;
+      },
+    } as unknown as DurableObjectStorage;
+    const calls: string[] = [];
+    class Vault extends CredentialVault {
+      protected portals(kind: "campus" | "carmen") {
+        const portal = new PortalService(storage, password);
+        portal.expire = async () => {
+          calls.push(kind);
+          if (kind === "campus") throw new Error("synthetic storage failure");
+        };
+        return portal;
+      }
+    }
+    const vault = new Vault(
+      { storage } as DurableObjectState,
+      { APP_PASSWORD: password } as Env,
+    );
+    await vault.alarm();
+    expect(calls).toEqual(["campus", "carmen"]);
+    expect(alarm).toBeGreaterThanOrEqual(now + 60_000);
+    expect(alarm).toBeLessThanOrEqual(Date.now() + 60_000);
+    alarm = now + 30_000;
+    await vault.alarm();
+    expect(alarm).toBe(now + 30_000);
+  });
+  it("does not queue behind a slow POST and cancels its read after ten seconds", async () => {
+    const h = harness();
+    await h.send("login", { password });
+    vi.useFakeTimers();
+    try {
+      const cancel = vi.fn();
+      const stalled = h.fetch(
+        new Request("https://app.test/api/scan/start", {
+          method: "POST",
+          headers: {
+            Origin: "https://app.test",
+            Cookie: h.cookie,
+            "Content-Type": "application/json",
+          },
+          body: new ReadableStream({ cancel }),
+          duplex: "half",
+        } as RequestInit),
+      );
+      expect((await h.send("status")).status).toBe(200);
+      expect(cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await stalled).status).toBe(400);
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("applies the UTF-8 limit after deployment, method, origin and authentication checks", async () => {
+    const h = harness();
+    const oversized = { padding: "é".repeat(4096) };
+    h.env.APP_PASSWORD = "";
+    expect(
+      (await h.send("scan/start", oversized, "https://other.test")).status,
+    ).toBe(503);
+    h.env.APP_PASSWORD = password;
+    expect(
+      (
+        await h.fetch(
+          new Request("https://app.test/api/scan/start", { method: "PUT" }),
+        )
+      ).status,
+    ).toBe(405);
+    expect(
+      (await h.send("scan/start", oversized, "https://other.test")).status,
+    ).toBe(403);
+    expect((await h.send("scan/start", oversized)).status).toBe(401);
+    await h.send("login", { password });
+    expect((await h.send("scan/start", oversized)).status).toBe(413);
+    expect((await h.send("scan/start", "invalid object")).status).toBe(400);
+  });
+  it("sanitizes stored cooldowns once and skips unchanged vault writes", async () => {
+    const h = harness();
+    await h.send("login", { password });
+    for (const cooldown of [-1, Infinity, NaN]) {
+      const vault = h.values.get("vault") as { cooldown: number };
+      h.values.set("vault", { ...vault, cooldown });
+      const writes = h.writes();
+      expect(await (await h.send("status")).json()).toMatchObject({
+        cooldown: 0,
+      });
+      expect(await (await h.send("status")).json()).toMatchObject({
+        cooldown: 0,
+      });
+      expect(h.writes()).toBe(writes + 1);
+    }
+  });
   it("unlocks with a 12-character deployment password and rejects shorter configuration", async () => {
     const h = harness();
     for (const value of ["", "test-only12"]) {
@@ -337,10 +864,27 @@ describe("owner authentication and persistent lifecycle", () => {
     await h.send("scan/read", { scan, resource: "sections" });
     expect((await h.send("scan/commit", { scan })).status).toBe(200);
     h.restart();
-    expect(((await (await h.send("status")).json()) as any).connected).toBe(
-      true,
+    expect(await (await h.send("status")).json()).toMatchObject({
+      connected: true,
+      committedScan: scan,
+    });
+    const committed = h.values.get("vault") as { credentials: unknown };
+    const next = (await (await h.send("scan/start", {})).json()) as {
+      scan: string;
+    };
+    const current = h.values.get("vault") as {
+      scans: Record<string, { credentials: unknown }>;
+    };
+    expect(current.scans[next.scan].credentials).toEqual(committed.credentials);
+    await h.send("logout", {});
+    expect(await (await h.send("status")).json()).not.toHaveProperty(
+      "committedScan",
     );
-    expect((await h.send("scan/start", {})).status).toBe(200);
+    await h.send("login", { password });
+    await h.send("schoology/disconnect", {});
+    expect(await (await h.send("status")).json()).not.toHaveProperty(
+      "committedScan",
+    );
   });
   it("disconnect revokes all sessions and ciphertext", async () => {
     const h = harness();
@@ -382,7 +926,10 @@ describe("shared Schoology visibility", () => {
     const h = harness();
     await h.send("login", { password });
     const { scan } = (await (
-      await h.send("scan/start", { key: "test", secret: "synthetic-secret" })
+      await h.send("scan/start", {
+        key: "test",
+        secret: "synthetic-secret",
+      })
     ).json()) as { scan: string };
     await h.send("scan/read", { scan, resource: "sections" });
     expect((await h.send("scan/commit", { scan })).status).toBe(200);

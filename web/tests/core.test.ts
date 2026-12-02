@@ -24,6 +24,10 @@ import {
 } from "../src/core/parser";
 import { reconcile, resolveGrades } from "../src/core/reconcile";
 import { syntheticPayload } from "./schoology-fixture";
+import { parseCampus } from "../src/core/campus";
+import { parseCanvas } from "../src/core/canvas";
+import { campusDetail, campusSummary } from "./campus-fixture";
+import { canvasCourses, canvasDetails } from "./canvas-fixture";
 import {
   estimateQuarter,
   latestGradeUpdate,
@@ -693,4 +697,441 @@ describe("real update dates only", () => {
       Date.parse("2026-10-16T12:30:10.125Z"),
     );
   });
+});
+
+it.each(["points", "percent"] as const)(
+  "applies category drops to %s aggregation and rejects incomplete rules",
+  (method) => {
+    const c = source([
+      { ...score(10, 100, "low"), categoryID: "a" },
+      { ...score(80, 100, "high"), categoryID: "a" },
+      { ...score(20, 50, "other"), categoryID: "b" },
+    ]);
+    c.method = method;
+    c.categories = [
+      { id: "a", name: "A", method, dropLowest: 1, excluded: false },
+      { id: "b", name: "B", method, dropLowest: 0, excluded: false },
+    ];
+    expect(calculate(c)).toBeCloseTo(method === "points" ? 200 / 3 : 60);
+    expect(calculatePrefixes(c, c.assignments)).toBeUndefined();
+    c.assignments[2].categoryID = undefined;
+    expect(() => calculate(c)).toThrow("incompleteData");
+    c.categories[1].dropLowest = -1;
+    expect(() => calculate(c)).toThrow("invalidInput");
+  },
+);
+
+it.each(["weightedCategories", "equalCategories"] as const)(
+  "matches incremental %s calculations for every prefix",
+  (method) => {
+    const c = source([
+      { ...score(5, 0, "credit"), categoryID: "a" },
+      { ...score(20, 25, "b"), categoryID: "b", multiplier: 2 },
+      { ...score(70, 100, "a"), categoryID: "a" },
+      { ...score(10, 50, "b2"), categoryID: "b" },
+      { ...score(20, 50, "a2"), categoryID: "a" },
+    ]);
+    c.method = method;
+    c.categories = [
+      {
+        id: "a",
+        name: "A",
+        method: "points",
+        weight: 4,
+        dropLowest: 0,
+        excluded: false,
+      },
+      {
+        id: "b",
+        name: "B",
+        method: "percent",
+        weight: 1,
+        dropLowest: 0,
+        excluded: false,
+      },
+    ];
+    const prefixes = calculatePrefixes(c, c.assignments);
+    expect(prefixes).toHaveLength(c.assignments.length);
+    for (const [i, value] of prefixes!.entries()) {
+      const prefix = { ...c, assignments: c.assignments.slice(0, i + 1) };
+      if (i < 2) {
+        expect(value).toBeUndefined();
+        expect(() => calculate(prefix)).toThrow("noGradedAssignments");
+      } else expect(value).toBeCloseTo(calculate(prefix));
+    }
+  },
+);
+
+it("does not validate contributions from a weighted category with a declared zero weight", () => {
+  const c = source([
+    { ...score(80), categoryID: "active" },
+    {
+      ...score(undefined, 0, "letter"),
+      categoryID: "zero",
+      score: { letter: "P", excused: false },
+    },
+    {
+      ...score(10, 0, "missing-points"),
+      categoryID: "zero",
+      score: { earned: 10, excused: false },
+    },
+  ]);
+  c.method = "weightedCategories";
+  c.categories = [
+    {
+      id: "active",
+      name: "Active",
+      method: "points",
+      weight: 100,
+      dropLowest: 0,
+      excluded: false,
+    },
+    {
+      id: "zero",
+      name: "Zero",
+      method: "points",
+      weight: 0,
+      dropLowest: 2,
+      excluded: false,
+    },
+  ];
+  expect(calculate(c)).toBe(80);
+  expect(calculatePrefixes(c, c.assignments)).toEqual([80, 80, 80]);
+  c.categories[1].weight = undefined;
+  expect(() => calculate(c)).toThrow("incompleteData");
+  c.assignments = [c.assignments[0]];
+  c.categories[0].weight = undefined;
+  expect(() => calculate(c)).toThrow("unknownRules");
+});
+
+it("deduplicates assignment contributions before calculating quarter and semester totals", () => {
+  const [q, , semester] = periods();
+  q.grade = semester.grade = {};
+  q.assignments = [
+    { ...score(20), updated: 50 },
+    { ...score(70), updated: 100 },
+    { ...score(100), updated: 100 },
+    score(60, 100, "different"),
+  ];
+  const saved = reconcile([q, semester]);
+  expect(
+    saved.map((row) => [row.id, row.grade.percent, row.history.length]),
+  ).toEqual([
+    ["q1", 80, 0],
+    ["s", 80, 0],
+  ]);
+  expect(saved[0].assignments.map((row) => row.score.earned)).toEqual([
+    100, 60,
+  ]);
+});
+
+it("resolves indexed aliases once and applies late assignment grading metadata", () => {
+  const row = {
+    ...score(75),
+    fields: { assignment_id: "12", type: "assignment" },
+  };
+  expect(
+    assignmentMetadata(
+      { id: 12, title: "Synthetic work", factor: "2", count_in_grade: 0 },
+      row,
+    ),
+  ).toMatchObject({ multiplier: 2, excluded: true, score: row.score });
+  expect(
+    assignmentMetadata(
+      { id: 12, title: "Synthetic work" },
+      { ...row, multiplier: 3, excluded: true },
+    ),
+  ).toMatchObject({ multiplier: 3, excluded: true });
+  const p = { ...syntheticPayload(), owner: "100" };
+  const c = parseSection(p).find((x) => x.assignments.length)!;
+  const target = c.assignments.find((a) => a.score.earned !== undefined)!;
+  const id = target.fields.assignment_id;
+  p.items = [
+    {
+      id,
+      grade_item_id: "synthetic-distinct-grade-node",
+      type: target.fields.type,
+      title: "Synthetic alias",
+      grading_period: c.term.id.replace(/^p/, ""),
+    },
+  ];
+  const assignments = parseSection(p).find((x) => x.id === c.id)!.assignments;
+  expect(assignments.find((a) => a.id === target.id)?.title).toBe(
+    "Synthetic alias",
+  );
+  expect(
+    assignments.some((a) => a.id.endsWith("synthetic-distinct-grade-node")),
+  ).toBe(false);
+  p.items.push({ ...p.items[0], grade_item_id: "ambiguous-grade-node" });
+  expect(
+    parseSection(p)
+      .find((x) => x.id === c.id)!
+      .assignments.find((a) => a.id === target.id)?.title,
+  ).not.toBe("Synthetic alias");
+});
+
+it("counts compatible typed aliases once and retains a legacy saved assignment ID", () => {
+  const payload = { ...syntheticPayload(), owner: "100" };
+  const item = payload.items[0];
+  item.grade_item_id = "canonical-item";
+  const previous = reconcile(parseSection(payload));
+  const saved = previous.find((c) => c.term.id === "p1")!;
+  const oldID = saved.assignments.find(
+    (a) => a.fields.assignment_id === item.id,
+  )!.id;
+  for (const row of saved.assignments) {
+    delete row.fields.matched_item;
+    delete row.fields.matched_item_alias;
+  }
+  saved.removed = [oldID];
+  const sections = payload.grades.section as {
+    period: { assignment: { grade: Record<string, unknown>[] } }[];
+  }[];
+  const rows = sections[0].period[0].assignment.grade;
+  rows.push({
+    ...rows[0],
+    assignment_id: "canonical-item",
+    grade: 13,
+    timestamp: Number(rows[0].timestamp) + 1,
+  });
+  rows.push({
+    ...rows.at(-1),
+    type: "discussion",
+    grade: 11,
+  });
+  const sources = parseSection(payload);
+  const parsed = sources.find((c) => c.id === saved.id)!;
+  expect(
+    parsed.assignments.filter(
+      (a) => a.fields.matched_item === "assignment:canonical-item",
+    ),
+  ).toMatchObject([{ score: { earned: 13 } }]);
+  expect(parsed.assignments).toContainEqual(
+    expect.objectContaining({
+      id: expect.stringMatching(/:discussion:canonical-item$/),
+      score: expect.objectContaining({ earned: 11 }),
+    }),
+  );
+  const reconciled = reconcile(sources, previous).find(
+    (c) => c.id === saved.id,
+  )!;
+  expect(reconciled.removed).toEqual([oldID]);
+  expect(
+    reconciled.assignments.find((a) => a.id === oldID)?.score.earned,
+  ).toBe(13);
+  expect(
+    reconciled.assignments.some((a) =>
+      a.id.endsWith(":assignment:canonical-item"),
+    ),
+  ).toBe(false);
+});
+
+it("uses the verified IC percent when the progress score is numeric", () => {
+  const summary = structuredClone(campusSummary);
+  const task = summary[0].terms[0].courses[0].gradingTasks[0];
+  for (const progressScore of ["90", "90.00%", " A- "]) {
+    task.progressScore = progressScore;
+    const [c] = parseCampus(
+      summary,
+      { 100: campusDetail },
+      ["1:100"],
+      "student",
+    );
+    expect(c.grade).toEqual({
+      percent: 90,
+      letter: progressScore.trim() === "A-" ? "A-" : undefined,
+    });
+  }
+});
+
+it("clamps final-grade boundary noise and rejects overflow", () => {
+  expect(requiredFinal(80, 64 - 1e-11, 0.2)).toBe(0);
+  expect(requiredFinal(80, 84 + 1e-11, 0.2)).toBe(100);
+  expect(requiredFinal(80, 84 + 1e-5, 0.2)).toBeGreaterThan(100);
+  expect(() => requiredFinal(0, 100, Number.MIN_VALUE)).toThrow(
+    "invalidInput",
+  );
+});
+
+it("accepts declared weighting flags and treats unsupported values as unknown", () => {
+  const p = { ...syntheticPayload(), owner: "100" };
+  p.categories = [];
+  for (const [flag, method] of [
+    [true, "weightedCategories"],
+    [1, "weightedCategories"],
+    ["TrUe", "weightedCategories"],
+    [false, "points"],
+    [0, "points"],
+    ["FaLsE", "points"],
+    [null, "points"],
+    [undefined, "points"],
+    ["unsupported", "unknown"],
+    [2, "unknown"],
+    [{}, "unknown"],
+  ] as const) {
+    p.section.options = { weighted_grading_categories: flag };
+    expect(parseSection(p).every((c) => c.method === method)).toBe(true);
+  }
+});
+
+it("validates calendar title dates and normalizes only timezone-free Schoology midnight", () => {
+  for (const [text, expected] of [
+    ["2026-02-28T00:00:00.000", "true"],
+    ["2026-02-28 00:00:00.00", "true"],
+    ["2026-02-28T00:00:00.000Z", "false"],
+  ]) {
+    const p = { ...syntheticPayload(), owner: "100" };
+    p.periods[0].end = text;
+    const c = parseSection(p).find((c) => c.term.id === "p" + p.periods[0].id)!;
+    expect(c.fields.period_end_date_only).toBe(expected);
+  }
+  expect(
+    descriptor({
+      ...source(),
+      term: { id: "q", name: "Quarter 1 (2026-02-01 to 2026-02-30)" },
+    }).end,
+  ).toBeUndefined();
+});
+
+it("associates zoned periods by instant even when school calendar days overlap", () => {
+  const [, q, s, exam] = periods(0);
+  for (const c of [q, s, exam]) {
+    c.fields.period_start_date_only = c.fields.period_end_date_only = "false";
+    c.term.end = Date.parse("2026-12-20T15:00:00Z");
+  }
+  q.term.start = Date.parse("2026-10-16T10:00:00Z");
+  s.term.end = Date.parse("2026-12-20T13:00:00Z");
+  exam.term.end = Date.parse("2026-12-20T16:00:00Z");
+  expect(overall(q, [q, s]).id).toBe(q.id);
+  expect(exams(q, [q, exam])).toEqual([]);
+  s.term.end = exam.term.end = q.term.end;
+  expect(overall(q, [q, s]).id).toBe(s.id);
+  expect(exams(q, [q, exam])).toEqual([exam]);
+});
+
+it("requires a consistent semester baseline and distinguishes blank exams from real zeroes", () => {
+  const p = periods();
+  p[3].term.weight = undefined;
+  expect(estimateQuarter(p[1], p)).toMatchObject({ blankExam: true });
+  p[1].grade.percent = 70;
+  expect(semesterScale(p[1], p[2], p)).toBeCloseTo(35 / 75);
+  p[2].grade.percent! += 0.151;
+  expect(semesterScale(p[1], p[2], p)).toBeUndefined();
+  p[2].grade.percent! -= 0.151;
+  p[0].fields.overall_override = "true";
+  expect(semesterScale(p[1], p[2], p)).toBeUndefined();
+  delete p[0].fields.overall_override;
+  p[2].fields.overall_override = "true";
+  expect(semesterScale(p[1], p[2], p)).toBeCloseTo(35 / 75);
+  delete p[2].fields.overall_override;
+  p[3].grade.percent = 0;
+  expect(semesterScale(p[1], p[2], p)).toBeUndefined();
+  delete p[1].grade.percent;
+  expect(estimateQuarter(p[1], p)).toBeUndefined();
+});
+
+it("selects the current or latest graded window when term labels repeat across school years", () => {
+  const current = course(periods()[0]);
+  const old = structuredClone(current);
+  old.id = "earlier-q1";
+  old.term.start! -= 365 * 86400000;
+  old.term.end! -= 365 * 86400000;
+  expect(visibleCourses([old, current], Date.parse("2026-09-12"))).toEqual([
+    current,
+  ]);
+  expect(visibleCourses([old, current], Date.parse("2026-11-12"))).toEqual([
+    current,
+  ]);
+});
+
+it("selects a dated active period over a stronger undated grade and still shows undated-only courses", () => {
+  const current = course(periods()[0]);
+  current.grade = {};
+  current.assignments = [];
+  const undated = course({
+    ...current,
+    id: "undated",
+    term: { id: "legacy-quarter", name: "Quarter 1" },
+    grade: { percent: 100 },
+    assignments: [score(100)],
+  });
+  const other = {
+    ...undated,
+    id: "undated-only",
+    fields: { ...undated.fields, physical_key: "different-course" },
+  };
+  expect(
+    visibleCourses([undated, current, other], Date.parse("2026-09-12")).map(
+      (c) => c.id,
+    ),
+  ).toEqual([current.id, other.id]);
+});
+
+it("calculates a semester without zero-weight letter grades and keeps teacher override projections", () => {
+  const p = periods();
+  p[1].grade = { percent: 70 };
+  p[2].grade = {};
+  p[3].grade = { letter: "P" };
+  p[3].term.weight = 0;
+  const calculated = resolveGrades(p);
+  expect(calculated[2].grade.percent).toBeCloseTo(
+    (p[0].grade.percent! * 40 + 70 * 35) / 75,
+  );
+  p[3].term.weight = 25;
+  expect(resolveGrades(p)[2].grade.percent).toBeUndefined();
+  p[3].grade = { percent: 100 };
+  p[2].grade = { percent: 97 };
+  p[2].fields.overall_override = "true";
+  expect(semesterScale(p[1], p[2], p)).toBeCloseTo(0.35);
+});
+
+it("omits newly parsed and previously supplied assignment catalogs", () => {
+  expect(
+    parseSection({ ...syntheticPayload(), owner: "100" }).every(
+      (c) => c.catalog === undefined,
+    ),
+  ).toBe(true);
+  const legacy = { ...source(), catalog: [score(80)] };
+  expect(reconcile([legacy])[0].catalog).toBeUndefined();
+  expect(legacy.catalog).toHaveLength(1);
+});
+
+it("keeps portal teacher names and rejects duplicate categories and assignment identities", () => {
+  const campus = structuredClone(campusDetail);
+  const categories = campus.details[0].categories;
+  categories.push(structuredClone(categories[0]));
+  expect(() =>
+    parseCampus(campusSummary, { 100: campus }, ["1:100"], "student"),
+  ).toThrow("malformedCampus");
+  categories.pop();
+  categories[0].assignments.push(structuredClone(categories[0].assignments[0]));
+  expect(() =>
+    parseCampus(campusSummary, { 100: campus }, ["1:100"], "student"),
+  ).toThrow("malformedCampus");
+  const details = canvasDetails();
+  const groups = details["101:groups"];
+  expect(parseCanvas(canvasCourses, details, "student", "77")[0].teacher).toBe(
+    "Synthetic Instructor",
+  );
+  groups.push(structuredClone(groups[0]));
+  expect(() => parseCanvas(canvasCourses, details, "student", "77")).toThrow(
+    "malformedCanvas",
+  );
+  groups.pop();
+  (groups[1].assignments as unknown[]).push({
+    ...groups[0].assignments[0],
+    assignment_group_id: 12,
+  });
+  expect(() => parseCanvas(canvasCourses, details, "student", "77")).toThrow(
+    "malformedCanvas",
+  );
+});
+
+it("limits grade update dates to assignments in the related physical course", () => {
+  const c = source();
+  const unrelated = {
+    ...source([{ ...score(40), updated: 2000 }]),
+    fields: { section_id: "other" },
+  };
+  expect(latestGradeUpdate(c, [unrelated, c])).toBe(1000);
 });

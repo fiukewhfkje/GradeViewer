@@ -14,26 +14,30 @@ type Phase = "idle" | "pulling" | "refreshing" | "settling";
 export function PullRefresh({
   container,
   content,
+  active,
   enabled,
   refresh,
 }: {
   container: RefObject<HTMLElement | null>;
   content: RefObject<HTMLDivElement | null>;
+  active: boolean;
   enabled: boolean;
   refresh: () => Promise<void>;
 }) {
   const [state, setState] = useState({ distance: 0, phase: "idle" as Phase });
-  const latest = useRef({ enabled, refresh });
+  const latest = useRef({ active, enabled, refresh });
   const cancelPull = useRef<() => void>(() => {});
-  latest.current = { enabled, refresh };
+  const resetPull = useRef<() => void>(() => {});
+  latest.current = { active, enabled, refresh };
   useLayoutEffect(() => {
     const element = content.current;
     if (!element) return;
-    element.dataset.pulling = String(state.phase === "pulling");
-    element.style.transform = state.distance
-      ? `translateY(${state.distance}px)`
-      : "";
-  }, [content, state]);
+    element.dataset.pulling = String(!active || state.phase === "pulling");
+    element.style.transform =
+      active && state.distance
+        ? `translate3d(0, ${state.distance}px, 0)`
+        : "";
+  }, [active, content, state]);
   useEffect(() => {
     const element = container.current;
     if (!element) return;
@@ -48,7 +52,8 @@ export function PullRefresh({
         }
       | undefined;
     let phase: Phase = "idle",
-      disposed = false;
+      disposed = false,
+      refreshId = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
     const cancelFrame = () => {
@@ -71,6 +76,13 @@ export function PullRefresh({
       update(0, "settling");
       timer = setTimeout(() => update(0, "idle"), 240);
     };
+    const reset = () => {
+      refreshId++;
+      gesture = undefined;
+      cancelFrame();
+      clearTimeout(timer);
+      update(0, "idle");
+    };
     const cancel = () => {
       if (phase === "refreshing") return;
       if (phase === "pulling") settle();
@@ -80,15 +92,17 @@ export function PullRefresh({
       }
     };
     cancelPull.current = cancel;
+    resetPull.current = reset;
     const start = (event: TouchEvent) => {
       if (phase === "refreshing") return;
       if (gesture || phase === "pulling") settle();
       gesture = undefined;
       if (
         !phone.matches ||
+        !latest.current.active ||
         !latest.current.enabled ||
         event.touches.length !== 1 ||
-        element.scrollTop > 1
+        Math.abs(element.scrollTop) > 1
       )
         return;
       const target = event.target instanceof Element ? event.target : null;
@@ -124,9 +138,10 @@ export function PullRefresh({
     const move = (event: TouchEvent) => {
       if (!gesture) return;
       if (
+        !latest.current.active ||
         !latest.current.enabled ||
         event.touches.length !== 1 ||
-        element.scrollTop > 1
+        Math.abs(element.scrollTop) > 1
       )
         return cancel();
       const touch = event.touches[0];
@@ -134,14 +149,14 @@ export function PullRefresh({
       const dy = touch.clientY - gesture.y,
         dx = Math.abs(touch.clientX - gesture.x);
       if (!gesture.captured) {
-        if (dy < -6 || dx > Math.max(8, dy)) return cancel();
-        if (dy < 6) return;
+        if (dy < -4 || dx > Math.max(10, dy)) return cancel();
+        if (dy < 12) return;
 
         if (!event.cancelable) return cancel();
         gesture.captured = true;
       }
       if (event.cancelable) event.preventDefault();
-      gesture.distance = 96 * (1 - Math.exp(-Math.max(0, dy - 6) / 160));
+      gesture.distance = 96 * (1 - Math.exp(-Math.max(0, dy - 12) / 160));
       if (frame === undefined)
         frame = requestAnimationFrame(() => {
           frame = undefined;
@@ -153,18 +168,20 @@ export function PullRefresh({
       const ready =
         gesture.captured &&
         gesture.distance >= threshold &&
+        latest.current.active &&
         latest.current.enabled;
       gesture = undefined;
       cancelFrame();
       if (!ready && phase !== "pulling") return;
       if (!ready) return settle();
+      const id = ++refreshId;
       update(54, "refreshing");
 
       void Promise.resolve()
         .then(() => latest.current.refresh())
         .catch(() => {})
         .finally(() => {
-          if (!disposed) settle();
+          if (!disposed && id === refreshId) settle();
         });
     };
     const visibility = () => {
@@ -193,6 +210,9 @@ export function PullRefresh({
   useEffect(() => {
     if (!enabled) cancelPull.current();
   }, [enabled]);
+  useLayoutEffect(() => {
+    if (!active) resetPull.current();
+  }, [active]);
   const { distance, phase } = state;
   const refreshing = phase === "refreshing";
   return (
@@ -202,7 +222,7 @@ export function PullRefresh({
       aria-live="polite"
       data-visible={distance > 0}
       data-phase={phase}
-      style={{ transform: `translateY(${distance - 50}px)` }}
+      style={{ transform: `translate3d(0, ${distance - 50}px, 0)` }}
     >
       <LoadingIndicator
         size={22}

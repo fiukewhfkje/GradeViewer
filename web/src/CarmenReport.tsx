@@ -53,7 +53,7 @@ export function CarmenReport({
         disabled={!available || busy || copying}
         onClick={() => void copy()}
       >
-        <Copy size={17} />
+        <Copy size={17} aria-hidden="true" />
         {copying ? "Copying report…" : "Copy compatibility report"}
       </button>
       <small className="muted">

@@ -6,6 +6,33 @@ import { descriptor, overall } from "./core/periods";
 const position = (x: number, rect: DOMRect) =>
   Math.max(0, Math.min(1, (x - rect.left) / Math.max(1, rect.width)));
 
+const ChartSvg = memo(function ChartSvg({
+  id,
+  path,
+  dimmed,
+}: {
+  id: string;
+  path: string;
+  dimmed: boolean;
+}) {
+  return (
+    <svg viewBox="0 0 1000 154" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={`${id}-fill`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.2" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path
+        className="chart-area"
+        d={`${path} L1000,154 L0,154 Z`}
+        fill={`url(#${id}-fill)`}
+      />
+      <path className="chart-line" d={path} opacity={dimmed ? 0.35 : 1} />
+    </svg>
+  );
+});
+
 export const GradeGraph = memo(function GradeGraph({
   course,
   all,
@@ -17,10 +44,19 @@ export const GradeGraph = memo(function GradeGraph({
     () => gradeCurve(recentProgression(course, all)),
     [course, all],
   );
+  const basis = useMemo(() => overall(course, all), [course, all]);
   const [selection, setSelection] = useState<
-    { fraction: number; width: number; height: number } | undefined
+    | {
+        fraction: number;
+        width: number;
+        height: number;
+        source: "pointer" | "hover" | "keyboard";
+      }
+    | undefined
   >();
-  const pointer = useRef<{ id: number; rect: DOMRect } | undefined>(undefined),
+  const chartRef = useRef<HTMLDivElement>(null),
+    tipRef = useRef<HTMLOutputElement>(null),
+    pointer = useRef<{ id: number } | undefined>(undefined),
     frame = useRef<number | undefined>(undefined),
     pendingX = useRef(0);
   const labels = useMemo(
@@ -31,37 +67,76 @@ export const GradeGraph = memo(function GradeGraph({
       })),
     [curve],
   );
-  function clearSelection() {
+  function cancelFrame() {
     if (frame.current !== undefined) cancelAnimationFrame(frame.current);
     frame.current = undefined;
+  }
+  function clearSelection() {
+    cancelFrame();
     pointer.current = undefined;
     setSelection(undefined);
   }
-  useEffect(
-    () => () => {
-      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-    },
-    [],
-  );
+  useEffect(() => cancelFrame, []);
+  const hasSelection = selection !== undefined;
+  useEffect(() => {
+    const el = chartRef.current;
+    if (!hasSelection || !el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const rect = el.getBoundingClientRect();
+      setSelection((previous) =>
+        previous &&
+        (previous.width !== rect.width || previous.height !== rect.height)
+          ? { ...previous, width: rect.width, height: rect.height }
+          : previous,
+      );
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasSelection]);
   const id = useId().replaceAll(":", "");
   const index = Math.round(
       (selection?.fraction ?? 1) * (curve.points.length - 1),
     ),
-    { date, value } = labels[index] ?? {},
-    basis = overall(course, all);
-  function select(fraction: number, rect: DOMRect) {
+    { date, value } = labels[index] ?? {};
+  function select(
+    fraction: number,
+    rect: DOMRect,
+    source: "pointer" | "hover" | "keyboard",
+  ) {
     setSelection((previous) =>
-      previous?.fraction === fraction &&
-      previous.width === rect.width &&
-      previous.height === rect.height
+      (source === "hover" && previous?.source === "keyboard") ||
+      (previous?.fraction === fraction &&
+        previous.width === rect.width &&
+        previous.height === rect.height &&
+        previous.source === source)
         ? previous
-        : { fraction, width: rect.width, height: rect.height },
+        : { fraction, width: rect.width, height: rect.height, source },
     );
   }
   const x = selection ? selection.fraction * selection.width : 0;
   const y = selection
     ? ((curve.trace(selection.fraction) ?? 77) / 154) * selection.height
     : 0;
+  const tipWidth = selection
+    ? Math.min(
+        selection.width - 16,
+        Math.max(136, tipRef.current?.offsetWidth ?? 164),
+      )
+    : 164;
+  const tipHalf = tipWidth / 2;
+  const tipX = selection
+    ? Math.max(tipHalf + 8, Math.min(selection.width - tipHalf - 8, x))
+    : 0;
+  let tipTransform: string | undefined;
+  if (selection) {
+    if (y <= selection.height / 2) {
+      const belowY = Math.min(selection.height - 38, Math.max(8, y + 19));
+      tipTransform = `translate(calc(${tipX}px - 50%), ${belowY}px)`;
+    } else {
+      const aboveY = Math.max(38, y - 19);
+      tipTransform = `translate(calc(${tipX}px - 50%), calc(${aboveY}px - 100%))`;
+    }
+  }
   return (
     <section className="graph-section">
       <div className="section-heading">
@@ -73,6 +148,7 @@ export const GradeGraph = memo(function GradeGraph({
       </div>
       {curve.points.length ? (
         <div
+          ref={chartRef}
           className="chart"
           data-no-pull
           role="slider"
@@ -88,8 +164,8 @@ export const GradeGraph = memo(function GradeGraph({
             e.preventDefault();
             e.currentTarget.setPointerCapture(e.pointerId);
             const rect = e.currentTarget.getBoundingClientRect();
-            pointer.current = { id: e.pointerId, rect };
-            select(position(e.clientX, rect), rect);
+            pointer.current = { id: e.pointerId };
+            select(position(e.clientX, rect), rect, "pointer");
           }}
           onPointerMove={(e) => {
             const held = pointer.current;
@@ -97,16 +173,23 @@ export const GradeGraph = memo(function GradeGraph({
               return;
             const target = e.currentTarget;
             pendingX.current = e.clientX;
-
             if (frame.current === undefined)
               frame.current = requestAnimationFrame(() => {
                 frame.current = undefined;
-                const rect = held?.rect ?? target.getBoundingClientRect();
-                select(position(pendingX.current, rect), rect);
+                const rect = target.getBoundingClientRect();
+                select(
+                  position(pendingX.current, rect),
+                  rect,
+                  held ? "pointer" : "hover",
+                );
               });
           }}
           onPointerLeave={(e) => {
-            if (e.pointerType === "mouse" && !pointer.current) clearSelection();
+            cancelFrame();
+            if (e.pointerType === "mouse" && !pointer.current)
+              setSelection((previous) =>
+                previous?.source === "hover" ? undefined : previous,
+              );
           }}
           onPointerUp={(e) => {
             if (pointer.current?.id === e.pointerId) clearSelection();
@@ -120,7 +203,8 @@ export const GradeGraph = memo(function GradeGraph({
           onBlur={clearSelection}
           onKeyDown={(e) => {
             const step = 1 / Math.max(1, curve.points.length - 1);
-            let next = selection?.fraction ?? 1;
+            let next =
+              selection?.source === "keyboard" ? selection.fraction : 1;
             if (e.key === "ArrowLeft" || e.key === "ArrowDown") next -= step;
             else if (e.key === "ArrowRight" || e.key === "ArrowUp")
               next += step;
@@ -131,81 +215,57 @@ export const GradeGraph = memo(function GradeGraph({
               return;
             } else return;
             e.preventDefault();
+            cancelFrame();
             select(
               Math.max(0, Math.min(1, next)),
               e.currentTarget.getBoundingClientRect(),
+              "keyboard",
             );
           }}
         >
           <div className="chart-plot">
-            <svg
-              viewBox="0 0 1000 154"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <defs>
-                <linearGradient id={`${id}-fill`} x1="0" y1="0" x2="0" y2="1">
-                  <stop
-                    offset="0%"
-                    stopColor="currentColor"
-                    stopOpacity="0.2"
-                  />
-                  <stop
-                    offset="100%"
-                    stopColor="currentColor"
-                    stopOpacity="0"
-                  />
-                </linearGradient>
-              </defs>
-              <path
-                className="chart-area"
-                d={`${curve.path} L1000,154 L0,154 Z`}
-                fill={`url(#${id}-fill)`}
-              />
-              <path
-                className="chart-line"
-                d={curve.path}
-                opacity={selection === undefined ? 1 : 0.35}
-              />
-            </svg>
+            <ChartSvg
+              id={id}
+              path={curve.path}
+              dimmed={selection !== undefined}
+            />
             {selection !== undefined && (
-              <div
-                className="chart-highlight"
-                aria-hidden="true"
-                style={{
-                  transform: `translate3d(${x - selection.width}px, 0, 0)`,
-                }}
-              >
-                <svg
-                  viewBox="0 0 1000 154"
-                  preserveAspectRatio="none"
+              <>
+                <div
+                  className="chart-highlight"
+                  aria-hidden="true"
                   style={{
-                    transform: `translate3d(${selection.width - x}px, 0, 0)`,
+                    transform: `translate3d(${x - selection.width}px, 0, 0)`,
                   }}
                 >
-                  <path className="chart-line" d={curve.path} />
-                </svg>
-              </div>
+                  <svg
+                    viewBox="0 0 1000 154"
+                    preserveAspectRatio="none"
+                    style={{
+                      transform: `translate3d(${selection.width - x}px, 0, 0)`,
+                    }}
+                  >
+                    <path className="chart-line" d={curve.path} />
+                  </svg>
+                </div>
+                <span
+                  className="chart-marker"
+                  style={{
+                    transform: `translate(calc(${x}px - 50%), calc(${y}px - 50%))`,
+                  }}
+                />
+              </>
             )}
           </div>
           {selection !== undefined && (
-            <>
-              <span
-                className="chart-marker"
-                style={{
-                  transform: `translate(calc(${x}px - 50%), calc(${y}px - 50%))`,
-                }}
-              />
-              <output
-                className="chart-tooltip"
-                style={{
-                  transform: `translateX(calc(${Math.max(52, Math.min(selection.width - 52, x))}px - 50%))`,
-                }}
-              >
-                <strong>{value}</strong>
-                <span>{date}</span>
-              </output>
-            </>
+            <output
+              ref={tipRef}
+              className="chart-tooltip"
+              style={{ transform: tipTransform }}
+            >
+              <strong>{value}</strong>
+              <span>{date}</span>
+            </output>
           )}
         </div>
       ) : (

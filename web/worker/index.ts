@@ -13,11 +13,11 @@ import {
 } from "./crypto";
 import {
   ApiError,
+  cooldownFetcher,
   readProvider,
   rows,
   validID,
   nextPage,
-  retryAfterSeconds,
   origin as schoologyOrigin,
   type Fetcher,
 } from "./provider";
@@ -62,6 +62,7 @@ interface Vault {
   credentials?: Envelope;
   account?: string;
   workspace?: string;
+  lastCommittedScan?: string;
   revision: string;
   scans: Record<string, Scan>;
   cooldown: number;
@@ -158,7 +159,10 @@ function snapshotReady(scan: Scan) {
     )
   );
 }
-async function body(request: Request): Promise<Record<string, unknown>> {
+type PreReadBody =
+  { ok: true; value: Record<string, unknown> } | { ok: false; error: ApiError };
+
+async function readBody(request: Request): Promise<Record<string, unknown>> {
   if (
     !request.headers.get("Content-Type")?.startsWith("application/json") ||
     Number(request.headers.get("Content-Length")) > 8192
@@ -166,24 +170,37 @@ async function body(request: Request): Promise<Record<string, unknown>> {
     throw new ApiError(400, "invalidRequest");
   const reader = request.body?.getReader();
   if (!reader) throw new ApiError(400, "invalidRequest");
-  let s = "";
-  const decoder = new TextDecoder();
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    s += decoder.decode(value, { stream: true });
-    if (s.length > 8192) {
-      await reader.cancel();
-      throw new ApiError(413, "requestTooLarge");
-    }
-  }
-  if (s.length > 8192) throw new ApiError(413, "requestTooLarge");
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const v = JSON.parse(s);
+    const text = await Promise.race([
+      (async () => {
+        const decoder = new TextDecoder();
+        let s = "",
+          size = 0;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return s + decoder.decode();
+          size += value.byteLength;
+          if (size > 8192) throw new ApiError(413, "requestTooLarge");
+          s += decoder.decode(value, { stream: true });
+        }
+      })(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new ApiError(400, "invalidRequest")),
+          10000,
+        );
+      }),
+    ]);
+    const v = JSON.parse(text);
     ensure(v && typeof v === "object" && !Array.isArray(v));
     return v;
-  } catch {
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    if (error instanceof ApiError) throw error;
     throw new ApiError(400, "invalidRequest");
+  } finally {
+    clearTimeout(timer);
   }
 }
 function scanOptions(b: Record<string, unknown>) {
@@ -214,36 +231,78 @@ function scanOptions(b: Record<string, unknown>) {
 }
 export class CredentialVault {
   private queue: Promise<unknown> = Promise.resolve();
+  private portalAcquisitions = new Set<"campus" | "carmen">();
   constructor(
     private ctx: DurableObjectState,
     private env: Env,
   ) {}
   protected upstream: Fetcher = fetch;
+  private enqueue<T>(task: () => Promise<T>) {
+    const result = this.queue.then(task);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+  private schoologyFetcher(vault: Vault) {
+    return cooldownFetcher(
+      this.upstream,
+      () => vault.cooldown,
+      (until) => {
+        vault.cooldown = until;
+      },
+    );
+  }
+  private async revokePortalSignIns() {
+    const campus = await this.portals("campus").revokeSignIn();
+    const carmen = await this.portals("carmen").revokeSignIn();
+    return campus.pendingCleanup || carmen.pendingCleanup;
+  }
   protected portals(
     kind: "campus" | "carmen" = "campus",
     upstream: Fetcher = this.upstream,
   ) {
+    const waitUntil = this.ctx.waitUntil?.bind(this.ctx);
     return new PortalService(
       this.ctx.storage,
       this.env.APP_PASSWORD,
       this.env.BROWSER,
       upstream,
       kind,
+      waitUntil && {
+        acquisitionPending: () => this.portalAcquisitions.has(kind),
+        schedule: (task) => {
+          this.portalAcquisitions.add(kind);
+          waitUntil(
+            task.then((run) =>
+              this.enqueue(async () => {
+                try {
+                  await run();
+                } finally {
+                  this.portalAcquisitions.delete(kind);
+                }
+              }),
+            ),
+          );
+        },
+      },
     );
   }
   async alarm() {
-    const result = this.queue.then(async () => {
+    await this.enqueue(async () => {
+      let retry = false;
       for (const kind of ["campus", "carmen"] as const) {
         try {
           await this.portals(kind).expire();
         } catch (e) {
           if (!(e instanceof ApiError) || e.code !== "portalPasswordChanged")
-            throw e;
+            retry = true;
         }
       }
+      if (retry) {
+        const next = Date.now() + 60_000;
+        const current = await this.ctx.storage.getAlarm?.();
+        if (!current || next < current) await this.ctx.storage.setAlarm(next);
+      }
     });
-    this.queue = result.catch(() => {});
-    await result;
   }
   private async requirePassword(
     vault: Vault,
@@ -274,12 +333,13 @@ export class CredentialVault {
           previous.digest,
         ))
       ) {
+        const portalCleanupPending = await this.revokePortalSignIns();
         vault.loginVerifier = passwordVerifier(reset);
         vault.lastPasswordReset = vault.loginVerifier;
         vault.sessions = {};
         vault.scans = {};
         vault.failures = 0;
-        return password;
+        return { password, portalCleanupPending };
       }
     }
     const verifier = vault.loginVerifier;
@@ -293,7 +353,7 @@ export class CredentialVault {
         : await equal(password, this.env.APP_PASSWORD));
     if (valid) {
       vault.failures = 0;
-      return password;
+      return { password };
     }
     if (++vault.failures >= 5) {
       vault.blockedUntil = now + 15 * 60 * 1000;
@@ -301,17 +361,28 @@ export class CredentialVault {
     }
     throw new ApiError(401, "incorrectAppPassword");
   }
-  fetch(request: Request): Promise<Response> {
-    const result = this.queue.then(() => this.handle(request));
-    this.queue = result.catch(() => {});
-    return result;
+  async fetch(request: Request): Promise<Response> {
+    const preReadBody =
+      request.method === "POST"
+        ? await readBody(request).then<PreReadBody, PreReadBody>(
+            (value) => ({ ok: true, value }),
+            (error) => ({
+              ok: false,
+              error:
+                error instanceof ApiError
+                  ? error
+                  : new ApiError(400, "invalidRequest"),
+            }),
+          )
+        : undefined;
+    return this.enqueue(() => this.handle(request, preReadBody));
   }
   private async read(
     scan: Scan,
     vault: Vault,
     b: Record<string, unknown>,
     now: number,
-    upstream: Fetcher = this.upstream,
+    upstream: Fetcher = this.schoologyFetcher(vault),
     prefetched?: Record<string, unknown>,
     verifiedCredentials?: Credentials,
   ) {
@@ -387,11 +458,6 @@ export class CredentialVault {
     try {
       data = prefetched ?? (await readProvider(path, credentials, upstream));
     } catch (e) {
-      if (e instanceof ApiError && e.code === "rateLimited")
-        vault.cooldown = Math.max(
-          vault.cooldown,
-          Date.now() + (e.retryAfter ?? 60) * 1000,
-        );
       if (e instanceof ApiError && e.status === 403) {
         if (resource === "grades" && section)
           scan.done.push("gradesDenied:" + section);
@@ -466,7 +532,7 @@ export class CredentialVault {
     vault: Vault,
     now: number,
     verifiedCredentials?: Credentials,
-    upstream: Fetcher = this.upstream,
+    upstream: Fetcher = this.schoologyFetcher(vault),
   ) {
     if (now < vault.cooldown)
       throw new ApiError(
@@ -490,24 +556,29 @@ export class CredentialVault {
         upstream,
       ),
     ]);
+    let rateLimited: ApiError | undefined;
     for (const r of [sectionResult, gradeResult])
       if (
         r.status === "rejected" &&
         r.reason instanceof ApiError &&
         r.reason.code === "rateLimited"
-      )
-        vault.cooldown = Math.max(
-          vault.cooldown,
-          Date.now() + (r.reason.retryAfter ?? 60) * 1000,
-        );
+      ) {
+        if (
+          !rateLimited ||
+          (r.reason.retryAfter ?? 60) > (rateLimited.retryAfter ?? 60)
+        )
+          rateLimited = r.reason;
+      }
+    if (rateLimited) throw rateLimited;
     if (sectionResult.status === "rejected") throw sectionResult.reason;
 
+    const staged = structuredClone(scan);
     const sections = await this.read(
-      scan,
+      staged,
       vault,
       { resource: "sections" },
       now,
-      this.upstream,
+      upstream,
       sectionResult.value,
       credentials,
     );
@@ -517,11 +588,11 @@ export class CredentialVault {
       grades = {
         ok: true as const,
         value: await this.read(
-          scan,
+          staged,
           vault,
           { resource: "grades" },
           now,
-          this.upstream,
+          upstream,
           gradeResult.value,
           credentials,
         ),
@@ -536,14 +607,19 @@ export class CredentialVault {
         retryAfter: e.retryAfter,
       };
     }
-    return { sections, grades };
+    const value = { sections, grades };
+    const remainingBytes =
+      4_000_000 - new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    if (remainingBytes < 0) throw new ApiError(502, "providerTooLarge");
+    Object.assign(scan, staged);
+    return { value, remainingBytes };
   }
   private async readBatch(
     scan: Scan,
     vault: Vault,
     input: unknown,
     now: number,
-    provider: Fetcher = this.upstream,
+    provider: Fetcher = this.schoologyFetcher(vault),
     responseBudget = 4000000,
     verifiedCredentials?: Credentials,
   ) {
@@ -604,33 +680,68 @@ export class CredentialVault {
     const run = async () => {
       while (cursor < scheduled.length) {
         const index = scheduled[cursor++];
+        const job = jobs[index];
+        const section = String(job.section);
+        const key = job.resource + ":" + section + ":" + (job.extra ?? "");
+        const staged: Scan = {
+          ...scan,
+          done: [],
+          owners: {},
+          fingerprints: {},
+          cursors: {},
+          pages: {},
+          cachedOwners: undefined,
+        };
+        let result;
         try {
           const value = await this.read(
-            scan,
+            staged,
             vault,
-            jobs[index],
+            job,
             now,
             upstream,
             undefined,
             credentials,
           );
-          const bytes = new TextEncoder().encode(JSON.stringify(value)).length;
-          if (responseBytes + bytes > responseBudget)
-            throw new ApiError(502, "batchDeferred");
-          responseBytes += bytes;
-          results[index] = { ok: true, value };
+          result = { ok: true, value };
         } catch (error) {
           const e =
             error instanceof ApiError
               ? error
               : new ApiError(500, "requestFailed");
-          results[index] = {
+          result = {
             ok: false,
             error: e.code,
             status: e.status,
             retryAfter: e.retryAfter,
           };
         }
+        if (result.ok || staged.done.length) {
+          const bytes = new TextEncoder().encode(
+            JSON.stringify(result.ok ? result.value : result),
+          ).byteLength;
+          if (responseBytes + bytes > responseBudget) {
+            results[index] = {
+              ok: false,
+              error: "batchDeferred",
+              status: 502,
+            };
+            continue;
+          }
+          responseBytes += bytes;
+          for (const done of staged.done)
+            if (!scan.done.includes(done)) scan.done.push(done);
+          if (result.ok) {
+            if (staged.owners[section] !== undefined)
+              scan.owners[section] = staged.owners[section];
+            if (staged.fingerprints[section] !== undefined)
+              scan.fingerprints[section] = staged.fingerprints[section];
+          }
+          scan.pages[key] = staged.pages[key];
+          if (staged.cursors[key]) scan.cursors[key] = staged.cursors[key];
+          else delete scan.cursors[key];
+        }
+        results[index] = result;
       }
     };
     await Promise.all(
@@ -655,7 +766,7 @@ export class CredentialVault {
     vault: Vault,
     b: Record<string, unknown>,
     now: number,
-    provider: Fetcher = this.upstream,
+    provider: Fetcher = this.schoologyFetcher(vault),
     requestBudget = 44,
   ) {
     const { reuse, prefetch } = scanOptions(b);
@@ -712,7 +823,10 @@ export class CredentialVault {
       id,
       expires: now + 15 * 60 * 1000,
       account,
-      credentials: await seal(credentials, this.env.APP_PASSWORD),
+      credentials:
+        b.key === undefined && vault.credentials && vault.account === account
+          ? vault.credentials
+          : await seal(credentials, this.env.APP_PASSWORD),
       sections: [],
       owners: {},
       done: [],
@@ -725,10 +839,11 @@ export class CredentialVault {
       cachedOwners: [],
     };
     const scan = vault.scans[id];
-    const roots =
+    const rootRead =
       b.includeRoots === true
         ? await this.roots(scan, vault, Date.now(), credentials, upstream)
         : undefined;
+    const roots = rootRead?.value;
 
     if (roots)
       for (const section of reuse)
@@ -737,6 +852,7 @@ export class CredentialVault {
     let prefetched;
     if (
       b.prefetchMetadata === true &&
+      rootRead &&
       roots &&
       !roots.sections.next &&
       roots.grades.ok &&
@@ -771,8 +887,7 @@ export class CredentialVault {
             Number(a.resource === "scales") - Number(b.resource === "scales"),
         )
         .slice(0, 32);
-      const responseBudget =
-        4000000 - new TextEncoder().encode(JSON.stringify(roots)).length;
+      const responseBudget = rootRead.remainingBytes;
       if (selected.length && responseBudget > 0)
         prefetched = {
           jobs: selected,
@@ -795,10 +910,21 @@ export class CredentialVault {
       ...(prefetched ? { prefetched } : {}),
     };
   }
-  private async status(vault: Vault, authenticated: boolean, session: string) {
-    const campus = authenticated ? await this.portals().status() : undefined;
+  private async status(
+    vault: Vault,
+    authenticated: boolean,
+    session: string,
+    refresh?: { kind: "campus" | "carmen"; service: PortalService },
+  ) {
+    const campus = authenticated
+      ? await (refresh?.kind === "campus"
+          ? refresh.service.status(true)
+          : this.portals().status())
+      : undefined;
     const carmen = authenticated
-      ? await this.portals("carmen").status()
+      ? await (refresh?.kind === "carmen"
+          ? refresh.service.status(true)
+          : this.portals("carmen").status())
       : undefined;
     if (carmen?.connected && !vault.workspace)
       vault.workspace = vault.account ?? "workspace:" + random();
@@ -816,6 +942,7 @@ export class CredentialVault {
       account: authenticated ? (vault.workspace ?? vault.account) : undefined,
       sessionExpires: authenticated ? vault.sessions[session] : undefined,
       revision: authenticated ? vault.revision : undefined,
+      committedScan: authenticated ? vault.lastCommittedScan : undefined,
       cooldown: authenticated ? vault.cooldown : undefined,
     };
   }
@@ -891,7 +1018,45 @@ export class CredentialVault {
           typeof b.previousAccount === "string"),
     );
     scanOptions(b);
-    const status = await this.status(vault, authenticated, session);
+    const schoologyUpstream = this.schoologyFetcher(vault);
+    let campusCooldown = 0;
+    const limitedCampus = cooldownFetcher(
+      this.upstream,
+      () => campusCooldown,
+      (until) => {
+        campusCooldown = until;
+      },
+      "portalRateLimited",
+      3600,
+    );
+    const shared = pooledFetcher((request) =>
+      (new URL(request.url).origin === schoologyOrigin
+        ? schoologyUpstream
+        : limitedCampus)(request),
+    );
+
+    let campusBudget = 0,
+      campusRequests = 0;
+    const campusUpstream: Fetcher = (request) => {
+      if (++campusRequests > campusBudget)
+        throw new ApiError(502, "portalTooLarge");
+      return shared(request);
+    };
+    const kind = b.provider === "carmen" ? "carmen" : "campus";
+    const service =
+      authenticated &&
+      (kind === "carmen" ||
+        (vault.account &&
+          (b.provider === "campus" ||
+            (b.provider === "schoology" && b.includeCampus === true))))
+        ? this.portals(kind, kind === "campus" ? campusUpstream : this.upstream)
+        : undefined;
+    const status = await this.status(
+      vault,
+      authenticated,
+      session,
+      service && { kind, service },
+    );
     if (
       !authenticated ||
       !status.portals ||
@@ -900,49 +1065,12 @@ export class CredentialVault {
       return { status };
     const schoology = b.provider === "schoology" && status.schoologyConnected;
     const campus =
-      !!vault.account &&
-      !!status.portals.campus?.connected &&
-      (b.provider === "campus" ||
-        (b.provider === "schoology" && b.includeCampus === true));
+      kind === "campus" && service && status.portals.campus?.connected;
     const carmen =
-      b.provider === "carmen" && !!status.portals.carmen?.connected;
-    const provider = this.upstream;
-    let campusCooldown = 0;
-    const shared = pooledFetcher(async (request) => {
-      const schoologyRequest = new URL(request.url).origin === schoologyOrigin;
-      const cooldown = schoologyRequest ? vault.cooldown : campusCooldown;
-      if (cooldown > Date.now())
-        throw new ApiError(
-          429,
-          schoologyRequest ? "rateLimited" : "portalRateLimited",
-          Math.ceil((cooldown - Date.now()) / 1000),
-        );
-      const response = await provider(request);
-      if (response.status === 429) {
-        const seconds = retryAfterSeconds(response.headers.get("Retry-After"));
-        if (schoologyRequest)
-          vault.cooldown = Math.max(
-            vault.cooldown,
-            Date.now() + seconds * 1000,
-          );
-        else
-          campusCooldown = Math.max(
-            campusCooldown,
-            Date.now() + Math.min(3600, seconds) * 1000,
-          );
-      }
-      return response;
-    });
-
-    const campusBudget = campus
+      kind === "carmen" && service && status.portals.carmen?.connected;
+    campusBudget = campus
       ? 2 + Math.min(20, status.portals.campus!.selected.length)
       : 0;
-    let campusRequests = 0;
-    const campusUpstream: Fetcher = (request) => {
-      if (++campusRequests > campusBudget)
-        throw new ApiError(502, "portalTooLarge");
-      return shared(request);
-    };
     const attempt = async (operation?: () => Promise<unknown>) => {
       if (!operation) return;
       try {
@@ -952,11 +1080,6 @@ export class CredentialVault {
           error instanceof ApiError
             ? error
             : new ApiError(500, "requestFailed");
-        if (e.code === "rateLimited")
-          vault.cooldown = Math.max(
-            vault.cooldown,
-            Date.now() + (e.retryAfter ?? 60) * 1000,
-          );
         const retryAfter =
           e.code === "rateLimited"
             ? Math.max(
@@ -982,27 +1105,17 @@ export class CredentialVault {
       attempt(
         campus
           ? () =>
-              this.portals("campus", campusUpstream).handle(
-                "snapshot",
-                {},
-                false,
-                (updated) => {
-                  status.portals!.campus = updated;
-                },
-              )
+              service!.handle("snapshot", {}, false, (updated) => {
+                status.portals!.campus = updated;
+              })
           : undefined,
       ),
       attempt(
         carmen
           ? () =>
-              this.portals("carmen").handle(
-                "snapshot",
-                {},
-                false,
-                (updated) => {
-                  status.portals!.carmen = updated;
-                },
-              )
+              service!.handle("snapshot", {}, false, (updated) => {
+                status.portals!.carmen = updated;
+              })
           : undefined,
       ),
     ]);
@@ -1015,8 +1128,14 @@ export class CredentialVault {
       carmen: carmenResult,
     };
   }
-  private async handle(request: Request) {
+  private async handle(request: Request, preReadBody?: PreReadBody) {
+    function body() {
+      if (!preReadBody) throw new ApiError(400, "invalidRequest");
+      if (!preReadBody.ok) throw preReadBody.error;
+      return preReadBody.value;
+    }
     let vault: Vault | undefined;
+    let previous: string | undefined;
     try {
       if (
         ["/api/carmen/diagnostics", "/api/campus/diagnostics"].includes(
@@ -1045,6 +1164,9 @@ export class CredentialVault {
       if (!this.env.APP_PASSWORD || this.env.APP_PASSWORD.length < 12)
         throw new ApiError(503, "deploymentPasswordRequired");
       vault = (await this.ctx.storage.get<Vault>("vault")) ?? initial();
+      previous = JSON.stringify(vault);
+      if (!Number.isFinite(vault.cooldown) || vault.cooldown < 0)
+        vault.cooldown = 0;
       const now = Date.now(),
         fingerprint = await hash(this.env.APP_PASSWORD);
       if (vault.passwordHash !== fingerprint) {
@@ -1080,32 +1202,34 @@ export class CredentialVault {
         authenticated = !!vault.sessions[session];
       let result: Response;
       if (route === "login" && post) {
-        const b = await body(request);
-        await this.requirePassword(vault, b.password, now, true);
+        const b = body();
+        const { portalCleanupPending } = await this.requirePassword(
+          vault,
+          b.password,
+          now,
+          true,
+        );
         const id = random();
         vault.sessions[await hash(id)] = now + 90 * 86400000;
         const ids = Object.keys(vault.sessions);
         if (ids.length > 10) delete vault.sessions[ids[0]];
-        result = json({ ok: true }, 200, { "Set-Cookie": setCookie(id) });
+        result = json(
+          { ok: true, ...(portalCleanupPending && { portalCleanupPending }) },
+          200,
+          { "Set-Cookie": setCookie(id) },
+        );
       } else if (route === "status" && !post) {
         result = json(await this.status(vault, authenticated, session));
       } else if (route === "refresh/start" && post) {
         result = json(
-          await this.startRefresh(
-            vault,
-            await body(request),
-            authenticated,
-            session,
-          ),
+          await this.startRefresh(vault, body(), authenticated, session),
         );
       } else {
         if (!authenticated) throw new ApiError(401, "unlockRequired");
         if (route === "course-visibility" && post) {
-          result = json(
-            await this.changeVisibility(vault, await body(request)),
-          );
+          result = json(await this.changeVisibility(vault, body()));
         } else if (route === "password" && post) {
-          const { currentPassword, newPassword } = await body(request);
+          const { currentPassword, newPassword } = body();
           if (
             typeof newPassword !== "string" ||
             newPassword.length < 12 ||
@@ -1113,7 +1237,7 @@ export class CredentialVault {
             !newPassword.trim()
           )
             throw new ApiError(400, "invalidNewPassword");
-          const current = await this.requirePassword(
+          const { password: current } = await this.requirePassword(
             vault,
             currentPassword,
             now,
@@ -1124,31 +1248,45 @@ export class CredentialVault {
           const id = random(),
             expires = now + 90 * 86400000;
           const nextSession = await hash(id);
+          const portalCleanupPending = await this.revokePortalSignIns();
           vault.loginVerifier = verifier;
           vault.sessions = { [nextSession]: expires };
           vault.scans = {};
-          result = json({ sessionExpires: expires }, 200, {
-            "Set-Cookie": setCookie(id),
-          });
+          result = json(
+            {
+              sessionExpires: expires,
+              ...(portalCleanupPending && { portalCleanupPending }),
+            },
+            200,
+            { "Set-Cookie": setCookie(id) },
+          );
         } else if (route === "carmen/compatibility" && !post) {
           result = json(await this.portals("carmen").compatibilityReport());
-        } else if (route.startsWith("carmen/") && post) {
-          result = json(
-            await this.portals("carmen").handle(
-              route.slice(7),
-              await body(request),
-            ),
-          );
+        } else if (
+          (route.startsWith("carmen/") || route.startsWith("campus/")) &&
+          post
+        ) {
+          const kind = route.startsWith("carmen/") ? "carmen" : "campus";
+          const action = route.slice(7);
+          if (!PortalService.supports(action))
+            throw new ApiError(404, "notFound");
+          if (kind === "campus" && !vault.account)
+            throw new ApiError(409, "schoologyFirst");
+          const value = await this.portals(kind).handle(action, body());
           if (
-            (await this.portals("carmen").status()).connected &&
-            !vault.workspace
+            kind === "carmen" &&
+            !vault.workspace &&
+            (("state" in value && value.state === "connected") ||
+              ("connected" in value && value.connected))
           )
             vault.workspace = vault.account ?? "workspace:" + random();
+          result = json(value);
         } else if (route === "schoology/disconnect" && post) {
           delete vault.visibility;
           delete vault.visibilityScope;
           delete vault.credentials;
           delete vault.account;
+          delete vault.lastCommittedScan;
           vault.scans = {};
           vault.metadata = {};
           vault.gradeLinks = {};
@@ -1156,14 +1294,11 @@ export class CredentialVault {
           vault.revision = random();
           await this.portals().handle("disconnect");
           result = json({ ok: true });
-        } else if (route.startsWith("campus/") && post) {
-          if (!vault.account) throw new ApiError(409, "schoologyFirst");
-          result = json(
-            await this.portals().handle(route.slice(7), await body(request)),
-          );
         } else if (route === "logout" && post) {
           delete vault.sessions[session];
-          result = json({ ok: true }, 200, { "Set-Cookie": setCookie("", 0) });
+          result = json({ ok: true }, 200, {
+            "Set-Cookie": setCookie("", 0),
+          });
         } else if (route === "disconnect" && post) {
           await this.portals().handle("disconnect");
           await this.portals("carmen").handle("disconnect");
@@ -1173,11 +1308,13 @@ export class CredentialVault {
             lastPasswordReset: vault.lastPasswordReset,
           };
           vault.passwordHash = fingerprint;
-          result = json({ ok: true }, 200, { "Set-Cookie": setCookie("", 0) });
+          result = json({ ok: true }, 200, {
+            "Set-Cookie": setCookie("", 0),
+          });
         } else if (route === "scan/start" && post) {
-          result = json(await this.startScan(vault, await body(request), now));
+          result = json(await this.startScan(vault, body(), now));
         } else if (route === "scan/reuse" && post) {
-          const b = await body(request),
+          const b = body(),
             scan = vault.scans[String(b.scan)];
           const sections = b.sections === undefined ? [b.section] : b.sections;
           ensure(
@@ -1197,12 +1334,12 @@ export class CredentialVault {
           for (const section of sections) reuseMetadata(scan, vault, section);
           result = json({ ok: true });
         } else if (route === "scan/roots" && post) {
-          const b = await body(request),
+          const b = body(),
             scan = vault.scans[String(b.scan)];
           if (!scan) throw new ApiError(409, "scanExpired");
-          result = json(await this.roots(scan, vault, now));
+          result = json((await this.roots(scan, vault, now)).value);
         } else if (["scan/read", "scan/read-batch"].includes(route) && post) {
-          const b = await body(request),
+          const b = body(),
             scan = vault.scans[String(b.scan)];
           if (!scan) throw new ApiError(409, "scanExpired");
           if (route === "scan/read")
@@ -1211,7 +1348,7 @@ export class CredentialVault {
             result = json(await this.readBatch(scan, vault, b.jobs, now));
           }
         } else if (route === "scan/commit" && post) {
-          const b = await body(request),
+          const b = body(),
             scan = vault.scans[String(b.scan)];
           if (!scan) throw new ApiError(409, "scanExpired");
           if (!snapshotReady(scan))
@@ -1230,7 +1367,11 @@ export class CredentialVault {
               links[s] =
                 scan.cachedOwners?.includes(s) && vault.gradeLinks?.[s]
                   ? vault.gradeLinks[s]
-                  : { account: scan.account, owner, expires: now + 5 * 60000 };
+                  : {
+                      account: scan.account,
+                      owner,
+                      expires: now + 5 * 60000,
+                    };
             }
           }
           vault.gradeLinks = links;
@@ -1252,27 +1393,25 @@ export class CredentialVault {
             delete vault.visibilityScope;
           }
           vault.account = scan.account;
+          vault.lastCommittedScan = scan.id;
           vault.revision = random();
           vault.scans = {};
           result = json({ ok: true, revision: vault.revision });
         } else if (route === "scan/cancel" && post) {
-          const b = await body(request);
+          const b = body();
           delete vault.scans[String(b.scan)];
           result = json({ ok: true });
         } else throw new ApiError(404, "notFound");
       }
-      await this.ctx.storage.put("vault", vault);
+      if (JSON.stringify(vault) !== previous)
+        await this.ctx.storage.put("vault", vault);
       return result;
     } catch (error) {
       const e =
         error instanceof ApiError ? error : new ApiError(500, "requestFailed");
       if (vault) {
-        if (e.code === "rateLimited")
-          vault.cooldown = Math.max(
-            vault.cooldown,
-            Date.now() + (e.retryAfter ?? 60) * 1000,
-          );
-        await this.ctx.storage.put("vault", vault);
+        if (JSON.stringify(vault) !== previous)
+          await this.ctx.storage.put("vault", vault);
       }
       return json(
         { error: e.code, retryAfter: e.retryAfter },
@@ -1285,24 +1424,69 @@ export class CredentialVault {
 export default {
   async fetch(request: Request, env: Env) {
     const url = new URL(request.url);
+    const hashedAsset = url.pathname.startsWith("/assets/");
     let response: Response;
     if (url.pathname.startsWith("/api/")) {
       if (request.headers.get("Sec-Fetch-Site") === "cross-site")
         response = json({ error: "originRejected" }, 403);
       else if (url.pathname === "/api/releases/latest") {
+        const channel = url.searchParams.get("channel") ?? "stable";
         if (request.method !== "GET")
           response = json({ error: "methodNotAllowed" }, 405);
+        else if (
+          (channel !== "stable" && channel !== "preview") ||
+          url.searchParams.getAll("channel").length > 1
+        )
+          response = json({ error: "invalidRequest" }, 400);
         else
           try {
-            response = json(await latestRelease());
+            response = json(await latestRelease(channel));
           } catch {
             response = json({ error: "releaseCheckUnavailable" }, 503);
           }
-      } else
-        response = await env.VAULT.get(env.VAULT.idFromName("owner")).fetch(
-          request,
-        );
+      } else {
+        try {
+          response = await env.VAULT.get(env.VAULT.idFromName("owner")).fetch(
+            request,
+          );
+        } catch {
+          response = json({ error: "requestFailed" }, 503);
+        }
+      }
     } else response = await env.ASSETS.fetch(request);
+    if (hashedAsset) {
+      const assetType = (value: string | null) =>
+        Boolean(
+          value && !/^\s*(?:text\/html|application\/xhtml\+xml)\b/i.test(value),
+        );
+      const type = response.headers.get("Content-Type");
+      let validAsset =
+        response.status === 200
+          ? assetType(type)
+          : response.status === 304 &&
+            (assetType(type) ||
+              (!type &&
+                (await (async () => {
+                  const probe = await env.ASSETS.fetch(
+                    new Request(request.url, { method: "HEAD" }),
+                  );
+                  const ok =
+                    probe.status === 200 &&
+                    assetType(probe.headers.get("Content-Type"));
+                  void probe.body?.cancel().catch(() => {});
+                  return ok;
+                })())));
+      if (!validAsset) {
+        void response.body?.cancel().catch(() => {});
+        response = new Response("Not found", {
+          status: 404,
+          headers: {
+            "Content-Type": "text/plain",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+    }
     const secured = new Response(response.body, response);
     secured.headers.set("X-Content-Type-Options", "nosniff");
     secured.headers.set("Referrer-Policy", "no-referrer");
@@ -1322,6 +1506,15 @@ export default {
       url.pathname === "/"
     )
       secured.headers.set("Cache-Control", "no-cache");
+    else if (url.pathname === "/installation.json")
+      secured.headers.set("Cache-Control", "no-store");
+    else if (hashedAsset)
+      secured.headers.set(
+        "Cache-Control",
+        response.status === 200 || response.status === 304
+          ? "public, max-age=31536000, immutable"
+          : "no-store",
+      );
     return secured;
   },
 };

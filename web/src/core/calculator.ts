@@ -1,5 +1,6 @@
 import {
   type Assignment,
+  type Category,
   type SourceCourse,
   type Scenario,
   emptyScenario,
@@ -93,24 +94,38 @@ export function configuredCategoryWeights(c: SourceCourse) {
       weights.size === categories.length && Number.isFinite(total) ? total : 0,
   };
 }
+function categoryContributes(c: SourceCourse, category: Category) {
+  return (
+    !category.excluded &&
+    (c.method !== "weightedCategories" || category.weight !== 0)
+  );
+}
+export function contributingRows(
+  c: SourceCourse,
+  h: Scenario = emptyScenario(),
+) {
+  const ignored = new Set(h.ignored);
+  const excluded = new Set(
+    c.categories.filter((k) => !categoryContributes(c, k)).map((k) => k.id),
+  );
+  return [...c.assignments, ...h.added].filter(
+    (a) =>
+      !ignored.has(a.id) &&
+      !a.excluded &&
+      !a.score.excused &&
+      (a.categoryID === undefined || !excluded.has(a.categoryID)),
+  );
+}
 function calculationRows(c: SourceCourse, h: Scenario) {
-  const included = [...c.assignments, ...h.added]
-    .filter(
-      (a) =>
-        !h.ignored.includes(a.id) &&
-        !a.excluded &&
-        !a.score.excused &&
-        !c.categories.some((k) => k.id === a.categoryID && k.excluded),
-    )
-    .map((a) => {
-      const score = scenarioScore(
-        a.score,
-        h.scores[a.id],
-        h.possiblePoints?.[a.id],
-      );
+  const included = contributingRows(c, h).map((a) => {
+    const score = scenarioScore(
+      a.score,
+      h.scores[a.id],
+      h.possiblePoints?.[a.id],
+    );
 
-      return score === a.score ? a : { ...a, score };
-    });
+    return score === a.score ? a : { ...a, score };
+  });
   if (included.some((a) => graded(a) && a.score.earned === undefined))
     throw new CalculationError("incompleteData");
   const rows = included.filter((a) => a.score.earned !== undefined);
@@ -128,62 +143,147 @@ function calculationRows(c: SourceCourse, h: Scenario) {
   if (!rows.length) throw new CalculationError("noGradedAssignments");
   return rows;
 }
+function validDrop(n: number) {
+  return Number.isSafeInteger(n) && n >= 0;
+}
+function dropLowest(rows: Assignment[], count: number) {
+  return count === 0
+    ? rows
+    : rows
+        .sort(
+          (a, b) =>
+            (scorePercent(a) ?? Infinity) - (scorePercent(b) ?? Infinity),
+        )
+        .slice(count);
+}
+
 export function calculate(
   c: SourceCourse,
   h: Scenario = emptyScenario(),
 ): number {
   if (c.method === "unknown") throw new CalculationError("unknownRules");
   const rows = calculationRows(c, h);
-  if (c.method === "points" || c.method === "percent")
-    return aggregate(rows, c.method);
+  const method = c.method;
+  const points = method === "points" || method === "percent";
+  const categories = c.categories.filter((k) => categoryContributes(c, k));
+  if (points) {
+    if (categories.some((k) => !validDrop(k.dropLowest)))
+      throw new CalculationError("invalidInput");
+    if (!categories.some((k) => k.dropLowest > 0))
+      return aggregate(rows, method);
+  }
+  const groups = new Map(categories.map((k) => [k.id, [] as Assignment[]]));
+  for (const row of rows) {
+    const group =
+      row.categoryID === undefined ? undefined : groups.get(row.categoryID);
+    if (!group) throw new CalculationError("incompleteData");
+    group.push(row);
+  }
+  const kept: Assignment[] = [];
   let sum = 0,
     weight = 0;
-  for (const category of c.categories.filter((k) => !k.excluded)) {
-    let group = rows.filter((a) => a.categoryID === category.id);
+  for (const category of categories) {
+    const group = groups.get(category.id)!;
     if (!group.length) continue;
-    if (!Number.isSafeInteger(category.dropLowest) || category.dropLowest < 0)
+    if (!validDrop(category.dropLowest))
       throw new CalculationError("invalidInput");
-    group = group
-      .sort(
-        (a, b) => (scorePercent(a) ?? Infinity) - (scorePercent(b) ?? Infinity),
-      )
-      .slice(category.dropLowest);
-    if (!group.length) continue;
-    const w = c.method === "equalCategories" ? 1 : category.weight;
-    if (!validCategoryWeight(w)) throw new CalculationError("unknownRules");
-    if (w === 0) continue;
-    sum += aggregate(group, category.method) * w;
-    weight += w;
+    const remaining = dropLowest(group, category.dropLowest);
+    if (!remaining.length) continue;
+    if (points) {
+      for (const row of remaining) kept.push(row);
+    } else {
+      const w = c.method === "equalCategories" ? 1 : category.weight;
+      if (!validCategoryWeight(w)) throw new CalculationError("unknownRules");
+      sum += aggregate(remaining, category.method) * w;
+      weight += w;
+    }
   }
-  if (rows.some((a) => !c.categories.some((k) => k.id === a.categoryID)))
-    throw new CalculationError("incompleteData");
+  if (points && kept.length) return aggregate(kept, method);
   if (weight <= 0) throw new CalculationError("noGradedAssignments");
   return sum / weight;
 }
+function prefixValue(total: ReturnType<typeof accumulator>) {
+  try {
+    return total.value();
+  } catch (error) {
+    if (!(
+      error instanceof CalculationError && error.code === "noGradedAssignments"
+    ))
+      throw error;
+  }
+}
 
 export function calculatePrefixes(c: SourceCourse, ordered: Assignment[]) {
-  if (c.method !== "points" && c.method !== "percent") return undefined;
+  if (
+    c.method === "unknown" ||
+    c.categories.some((k) => categoryContributes(c, k) && k.dropLowest !== 0)
+  )
+    return;
   const included = new Set(
     calculationRows({ ...c, assignments: ordered }, emptyScenario()),
   );
-  const total = accumulator(c.method);
-  let count = 0;
+  if (c.method === "points" || c.method === "percent") {
+    const total = accumulator(c.method);
+    let value: number | undefined;
+    return ordered.map((row) => {
+      if (included.has(row)) {
+        total.add(row);
+        value = prefixValue(total);
+      }
+      return value;
+    });
+  }
+  const groups = new Map(
+    c.categories
+      .filter((k) => categoryContributes(c, k))
+      .map((k) => [
+        k.id,
+        {
+          weight: c.method === "equalCategories" ? 1 : k.weight,
+          total: accumulator(k.method),
+          seen: false,
+          value: undefined as number | undefined,
+        },
+      ]),
+  );
+  for (const row of included) {
+    const group =
+      row.categoryID === undefined ? undefined : groups.get(row.categoryID);
+    if (!group || !validCategoryWeight(group.weight)) return;
+  }
+  let sum = 0,
+    weight = 0,
+    incomplete = 0;
+  let invalid = false;
   return ordered.map((row) => {
+    if (invalid) return;
     if (included.has(row)) {
-      total.add(row);
-      count++;
+      const group = groups.get(row.categoryID!)!;
+      const w = group.weight!;
+      const before = group.value;
+      try {
+        group.total.add(row);
+      } catch (error) {
+        if (!(
+          error instanceof CalculationError && error.code === "incompleteData"
+        ))
+          throw error;
+        invalid = true;
+        return;
+      }
+      const after = prefixValue(group.total);
+      if (!group.seen && after === undefined) incomplete++;
+      if (after !== undefined) {
+        if (before === undefined) {
+          if (group.seen) incomplete--;
+          weight += w;
+        }
+        sum += (after - (before ?? 0)) * w;
+      }
+      group.seen = true;
+      group.value = after;
     }
-    if (!count) return undefined;
-    try {
-      return total.value();
-    } catch (error) {
-      if (
-        error instanceof CalculationError &&
-        error.code === "noGradedAssignments"
-      )
-        return undefined;
-      throw error;
-    }
+    return incomplete === 0 && weight > 0 ? sum / weight : undefined;
   });
 }
 export function safelyCalculate(c: SourceCourse, h?: Scenario) {
@@ -247,5 +347,9 @@ export function requiredFinal(current: number, target: number, weight: number) {
     weight > 1
   )
     throw new CalculationError("invalidInput");
-  return (target - current * (1 - weight)) / weight;
+  const result = (target - current * (1 - weight)) / weight;
+  if (!Number.isFinite(result)) throw new CalculationError("invalidInput");
+  if (Math.abs(result) <= 1e-9) return 0;
+  if (Math.abs(result - 100) <= 1e-9) return 100;
+  return result;
 }

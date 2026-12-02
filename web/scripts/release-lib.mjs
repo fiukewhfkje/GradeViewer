@@ -1,7 +1,39 @@
 import { createHash } from "node:crypto";
 import { releaseVersion } from "../src/release.ts";
+export const encodedArchiveLimit = 8_500_000;
+const decodedArchiveLimit = 6_000_000;
 export const sha256 = (value) =>
   createHash("sha256").update(value).digest("hex");
+export function safeReleasePath(path) {
+  if (
+    typeof path !== "string" ||
+    !/^(?:(?:src|worker|public|scripts|tests|\.github)\/|(?:README\.md|package(?:-lock)?\.json|tsconfig\.json|vite\.config\.ts|vitest\.config\.ts|wrangler(?:\.test)?\.jsonc|index\.html|\.gitignore|\.dev\.vars\.example)$)/.test(
+      path,
+    ) ||
+    path.includes("\\") ||
+    path.includes("\0")
+  )
+    return false;
+  return path
+    .split("/")
+    .every(
+      (part) =>
+        ![
+          "",
+          ".",
+          "..",
+          "node_modules",
+          ".git",
+          ".wrangler",
+          ".local-test",
+          "dist",
+          "release",
+          ".gradeviewer-update-txn",
+        ].includes(part) &&
+        (path === ".dev.vars.example" ||
+          !/^(?:\.env|\.dev\.vars)(?:$|\.)/.test(part)),
+    );
+}
 export function parseJsonc(input) {
   let text = "",
     quoted = false,
@@ -57,6 +89,8 @@ export function parseJsonc(input) {
   return JSON.parse(cleaned);
 }
 export function verifyArchive(manifestBytes, archiveBytes) {
+  if (Buffer.byteLength(archiveBytes) > encodedArchiveLimit)
+    throw new Error("Release is too large.");
   const manifest = JSON.parse(manifestBytes);
   if (
     ![1, 2].includes(manifest.schema) ||
@@ -81,42 +115,14 @@ export function verifyArchive(manifestBytes, archiveBytes) {
       !file ||
       typeof file.content !== "string" ||
       typeof file.sha256 !== "string" ||
-      typeof file.path !== "string" ||
-      !file.path ||
-      file.path.startsWith("/") ||
-      file.path.includes("\\") ||
-      file.path.split("/").some((x) => x === ".." || x === "." || !x) ||
-      !/^(?:(?:src|worker|public|scripts|tests|\.github)\/|(?:README\.md|package(?:-lock)?\.json|tsconfig\.json|vite\.config\.ts|vitest\.config\.ts|wrangler(?:\.test)?\.jsonc|index\.html|\.gitignore|\.dev\.vars\.example)$)/.test(
-        file.path,
-      ) ||
-      file.path
-        .split("/")
-        .some(
-          (x) =>
-            /^(?:\.env|\.dev\.vars)(?:$|\.)/.test(x) &&
-            file.path !== ".dev.vars.example",
-        ) ||
-      paths.has(file.path) ||
-      file.path
-        .split("/")
-        .some((x) =>
-          [
-            "node_modules",
-            ".git",
-            ".wrangler",
-            ".local-test",
-            "dist",
-            "release",
-          ].includes(x),
-        ) ||
-      (/^(?:\.dev\.vars|\.env)(?:$|\.)/.test(file.path) &&
-        file.path !== ".dev.vars.example")
+      !safeReleasePath(file.path) ||
+      paths.has(file.path)
     )
       throw new Error("Unsafe release path.");
     paths.add(file.path);
     const bytes = Buffer.from(file.content, "base64");
     total += bytes.length;
-    if (total > 6000000 || sha256(bytes) !== file.sha256)
+    if (total > decodedArchiveLimit || sha256(bytes) !== file.sha256)
       throw new Error("Invalid release file.");
   }
   for (const required of [

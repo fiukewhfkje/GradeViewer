@@ -1,5 +1,5 @@
 import { type SourceCourse, normalize } from "./model";
-import { boundary, day, descriptor, physicalKey } from "./periods";
+import { boundary, day, descriptor, physicalKey, semester } from "./periods";
 
 export type CourseLevel = "regular" | "honors" | "advanced";
 export interface GpaCourseSettings {
@@ -95,23 +95,43 @@ function campusSemesterMatches(a: SourceCourse, b: SourceCourse) {
     Math.min(x.end, y.end) - Math.max(x.start, y.start) >= duration * 0.75
   );
 }
-export function gpaSemesters(courses: SourceCourse[], now = Date.now()) {
+function semesterAssignments(courses: SourceCourse[]) {
   const terms = new Map<string, SourceCourse>();
-  const ordered = [...courses].sort(
-    (a, b) =>
-      Number(a.fields.provider === "campus") -
-      Number(b.fields.provider === "campus"),
-  );
-  for (const c of ordered) {
-    const id = semesterKey(c);
-    if (id !== undefined && (boundary(c, false) ?? -Infinity) <= now) {
-      const matches = [...terms.values()].filter((t) =>
-        campusSemesterMatches(c, t),
-      );
-      if (matches.length !== 1) terms.set(id, c);
+  const assignments = new Map<SourceCourse, string>();
+  const campus = new Map<SourceCourse, string>();
+  for (const course of courses) {
+    const id = semesterKey(course);
+    if (id === undefined) continue;
+    if (course.fields.provider === "campus") campus.set(course, id);
+    else {
+      terms.set(id, course);
+      assignments.set(course, id);
     }
   }
+  const schoology = [...terms].filter(
+    ([, course]) => (course.fields.provider ?? "schoology") === "schoology",
+  );
+  const otherTermIDs = new Set(terms.keys());
+  for (const [course, key] of campus) {
+    const matches = schoology.filter(([, term]) =>
+      campusSemesterMatches(course, term),
+    );
+    const id =
+      matches.length === 1
+        ? matches[0][0]
+        : otherTermIDs.has(key)
+          ? JSON.stringify(["campus", key])
+          : key;
+    if (matches.length !== 1) terms.set(id, course);
+    assignments.set(course, id);
+  }
+  return { terms, assignments };
+}
+
+export function gpaSemesters(courses: SourceCourse[], now = Date.now()) {
+  const { terms } = semesterAssignments(courses);
   return [...terms]
+    .filter(([, course]) => (boundary(course, false) ?? -Infinity) <= now)
     .map(([id, course]) => ({ id, course }))
     .sort(
       (a, b) =>
@@ -135,22 +155,28 @@ export function estimateGpa(
   const gradingScale: ReadonlyArray<readonly [string, number, number]> =
     policy === "osu" ? osuScale : scale;
   const { start, end } = descriptor(term.course);
+  const { assignments } = semesterAssignments(courses);
   const roster = new Map<
     string,
     { source: SourceCourse; semesters: SourceCourse[] }
   >();
   for (const c of courses) {
     const d = descriptor(c),
-      isSemester =
-        semesterKey(c) === term.id || campusSemesterMatches(c, term.course);
+      isSemester = assignments.get(c) === term.id;
+    const assignedParent =
+      d.kind === "quarter" && c.fields.provider === "campus"
+        ? semester(c, courses)
+        : undefined;
     const isQuarter =
       d.kind === "quarter" &&
-      start !== undefined &&
-      end !== undefined &&
-      d.start !== undefined &&
-      d.end !== undefined &&
-      day(d.start) >= day(start) &&
-      day(d.end) <= day(end);
+      (assignedParent
+        ? assignments.get(assignedParent) === term.id
+        : start !== undefined &&
+          end !== undefined &&
+          d.start !== undefined &&
+          d.end !== undefined &&
+          day(d.start) >= day(start) &&
+          day(d.end) <= day(end));
     if (!isSemester && !isQuarter) continue;
     const id = physicalKey(c);
     const row = roster.get(id) ?? { source: c, semesters: [] };
@@ -227,6 +253,7 @@ export function estimateGpa(
       }
       return {
         key,
+        courseID: (course ?? source).id,
         title,
         canProject,
         suggested,
