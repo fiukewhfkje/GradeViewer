@@ -17,21 +17,32 @@ export function PasswordChange({
   changed: (expires: number) => void;
 }) {
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [isDirty, setDirty] = useState(false);
+  const closeDialog = useRef<(immediate?: boolean) => void>(undefined);
+  const savedExpiry = useRef<number>(undefined);
   return (
     <Dialog
       title="Change app password"
       dismissible={!busy}
+      closeRef={closeDialog}
       close={() => {
-        if (!busy) close();
+        if (savedExpiry.current === undefined) close();
+        else changed(savedExpiry.current);
       }}
     >
       <form
         className="dialog-form"
+        data-dirty={isDirty ? "true" : undefined}
+        onInput={({ currentTarget: form }) => {
+          const fields =
+            form.querySelectorAll<HTMLInputElement>('input[type="password"]');
+          setDirty(Array.from(fields).some((field) => field.value !== ""));
+        }}
+        onReset={() => setDirty(false)}
         onSubmit={async (event) => {
           event.preventDefault();
-          const formEl = event.currentTarget;
-          const form = new FormData(formEl);
+          const form = new FormData(event.currentTarget);
           const currentPassword = form.get("currentPassword");
           const newPassword = form.get("newPassword");
           if (newPassword !== form.get("confirmPassword")) {
@@ -45,8 +56,8 @@ export function PasswordChange({
               "password",
               { currentPassword, newPassword },
             );
-            delete formEl.dataset.dirty;
-            changed(sessionExpires);
+            savedExpiry.current = sessionExpires;
+            closeDialog.current?.();
           } catch (error) {
             setError(errorMessage(error));
           } finally {
@@ -103,11 +114,12 @@ export function PasswordChange({
 export function Unlock({
   onUnlock,
 }: {
-  onUnlock: (password: string) => Promise<void>;
+  onUnlock: (password: string, keyboard: boolean) => Promise<void>;
 }) {
   const [password, setPassword] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const keyboard = useRef(false);
   return (
     <form
       onSubmit={async (e) => {
@@ -116,7 +128,7 @@ export function Unlock({
         setBusy(true);
         setError("");
         try {
-          await onUnlock(password);
+          await onUnlock(password, keyboard.current);
           delete form.dataset.dirty;
           setPassword("");
         } catch (e) {
@@ -139,44 +151,58 @@ export function Unlock({
         />
       </label>
       {error && <p role="alert">{error}</p>}
-      <button className="primary full" disabled={busy || !password}>
+      <button
+        className="primary full"
+        disabled={busy || !password}
+        onClick={(event) => {
+          keyboard.current = event.detail === 0;
+        }}
+      >
         {busy ? "Unlocking…" : "Unlock app"}
       </button>
       <details className="password-help">
-        <summary>Forgot your app password?</summary>
-        <ol>
-          <li>
-            In{" "}
-            <a
-              href="https://dash.cloudflare.com/?to=/:account/workers-and-pages"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Cloudflare
-            </a>
-            , open your Worker’s{" "}
-            <strong>Settings → Variables and Secrets</strong>.
-          </li>
-          <li>
-            Add a <strong>Secret</strong> named <code>APP_PASSWORD_RESET</code>.
-            Set its value to the new password you want (at least 12 characters)
-            and click <strong>Deploy</strong>.
-          </li>
-          <li>
-            Unlock GradeViewer with that password once. It automatically becomes
-            your regular app password.
-          </li>
-          <li>
-            Delete <code>APP_PASSWORD_RESET</code> in Cloudflare and click{" "}
-            <strong>Deploy</strong> to apply the deletion. Your new password
-            still works.
-          </li>
-        </ol>
-        <p>
-          To reset again, reuse the same <code>APP_PASSWORD_RESET</code> name
-          with a fresh password. Keep <code>APP_PASSWORD</code> in place so your
-          connections stay saved.
-        </p>
+        <summary>
+          <ChevronRight size={18} aria-hidden="true" />
+          Forgot your app password?
+        </summary>
+        <div className="disclosure-clip">
+          <div className="disclosure-body">
+            <ol>
+              <li>
+                In{" "}
+                <a
+                  href="https://dash.cloudflare.com/?to=/:account/workers-and-pages"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Cloudflare
+                </a>
+                , open your Worker’s{" "}
+                <strong>Settings → Variables and Secrets</strong>.
+              </li>
+              <li>
+                Add a <strong>Secret</strong> named{" "}
+                <code>APP_PASSWORD_RESET</code>. Set its value to the new
+                password you want (at least 12 characters) and click{" "}
+                <strong>Deploy</strong>.
+              </li>
+              <li>
+                Unlock GradeViewer with that password once. It automatically
+                becomes your regular app password.
+              </li>
+              <li>
+                Delete <code>APP_PASSWORD_RESET</code> in Cloudflare and click{" "}
+                <strong>Deploy</strong> to apply the deletion. Your new password
+                still works.
+              </li>
+            </ol>
+            <p>
+              To reset again, reuse the same <code>APP_PASSWORD_RESET</code>{" "}
+              name with a fresh password. Keep <code>APP_PASSWORD</code> in
+              place so your connections stay saved.
+            </p>
+          </div>
+        </div>
       </details>
     </form>
   );
@@ -319,7 +345,10 @@ export function Connection({
           <button
             className="settings-action danger"
             disabled={busy}
-            onClick={() => setConfirm(true)}
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              setConfirm(true);
+            }}
           >
             Disconnect
           </button>

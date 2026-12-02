@@ -292,9 +292,10 @@ async function captureLoadingPreview(page) {
       "position:fixed;left:0;top:0;z-index:9999;width:400px;height:180px;display:grid;grid-template-columns:1fr 1fr";
     for (const dark of [false, true]) {
       const cell = document.createElement("div");
-      cell.style.cssText = `display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:${dark ? "#1d1d1c" : "#fcf9f2"};color:${dark ? "#b1afa7" : "#6d6b63"};font:13px system-ui`;
-      cell.style.setProperty("--grade", dark ? "#4dd112" : "#52bd29");
+      cell.style.cssText = `display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:${dark ? "#121211" : "#f6f4ef"};color:${dark ? "#9f9c94" : "#67645c"};font:13px system-ui`;
+      cell.style.setProperty("--grade", dark ? "#49d15e" : "#22a849");
       const clone = icon.cloneNode(true);
+      clone.style.color = "var(--grade)";
       clone.setAttribute("width", "52");
       clone.setAttribute("height", "52");
       const label = document.createElement("span");
@@ -1613,9 +1614,10 @@ try {
     },
   );
   async function expandAssignmentGroups() {
-    for (const group of await page.locator(".assignment-group").all())
-      if (!(await group.evaluate((el) => el.open)))
-        await group.locator(":scope > summary").click();
+    for (const trigger of await page.locator(".assignment-group-trigger").all()) {
+      if ((await trigger.getAttribute("aria-expanded")) !== "true")
+        await trigger.click();
+    }
   }
   let cId, assignmentTitle;
   await check("course and assignment menus open one at a time", async () => {
@@ -1630,8 +1632,10 @@ try {
     await courseOptions.click();
     await first.press("Enter");
     const courseAndAssignment = await page.locator(".menu[open]").count();
-    await second.click();
+    assert.equal(await first.evaluate((node) => node.parentElement.open), true);
+    await second.press("Enter");
     const adjacentAssignments = await page.locator(".menu[open]").count();
+    assert.equal(await second.evaluate((node) => node.parentElement.open), true);
     assert.deepEqual([courseAndAssignment, adjacentAssignments], [1, 1]);
     await page.keyboard.press("Escape");
     assert.equal(await page.locator(".menu[open]").count(), 0);
@@ -1648,7 +1652,9 @@ try {
     );
     const menuBox = await page.locator(".menu[open] .menu-items").boundingBox();
     assert.ok(menuBox && menuBox.x >= 0);
-    await page.getByRole("heading", { name: "Recently graded" }).click();
+    await page
+      .getByRole("heading", { name: "Recently graded" })
+      .click({ position: { x: 4, y: 8 } });
     assert.equal(await page.locator(".menu[open]").count(), 0);
     await page.getByLabel("Close course", { exact: true }).click();
   });
@@ -1665,6 +1671,11 @@ try {
       const score = assignment.locator(".score");
       const original = await score.innerText();
       await menu.click();
+      const reset = assignment.getByRole("button", {
+        name: "Reset Assignment",
+        exact: true,
+      });
+      assert.equal(await reset.isDisabled(), true);
       await page
         .getByRole("button", { name: "Edit Grade", exact: true })
         .click();
@@ -1724,9 +1735,8 @@ try {
         .click();
       await page.locator(".assignment.dropped").waitFor();
       await menu.click();
-      await page
-        .getByRole("button", { name: "Reset Assignment", exact: true })
-        .click();
+      assert.equal(await reset.isEnabled(), true);
+      await reset.click();
       await page.locator(".assignment.dropped").waitFor({ state: "detached" });
       assert.equal(await score.innerText(), original);
       assert.equal(await page.locator(".summary .grade").innerText(), baseline);
@@ -1737,12 +1747,56 @@ try {
   await check(
     "semester GPA settings survive a refresh and reload",
     async () => {
-      const card = page.locator(".gpa-card");
-      await card.locator("summary").click();
-      await card.getByRole("button", { name: "Use Dublin GPA scale" }).click();
-      await card.getByRole("button", { name: "Edit courses" }).click();
-      const biology = card.getByRole("group", { name: "AP Biology" });
-      const creditToggle = card.getByRole("switch", {
+      const trigger = page.locator(".gpa-trigger");
+      const dialog = page.getByRole("dialog", { name: "Semester GPA" });
+      const edit = dialog.getByRole("button", { name: "Edit courses" });
+      const actual = dialog.getByRole("status", {
+        name: "Semester GPA estimate",
+      });
+      const projected = dialog.getByRole("status", {
+        name: "What-if GPA estimate",
+      });
+      const waitForActual = async (surface) => {
+        await surface.getByText("4.50", { exact: true }).waitFor();
+        await surface.getByText("4.00", { exact: true }).waitFor();
+      };
+      const checkContainment = async (view) => {
+        for (const [width, height] of [
+          [320, 568],
+          [390, 844],
+          [768, 1024],
+          [1440, 900],
+        ]) {
+          await page.setViewportSize({ width, height });
+          const { scrollWidth, clientWidth } = await dialog.evaluate(
+            (node) => ({
+              scrollWidth: node.scrollWidth,
+              clientWidth: node.clientWidth,
+            }),
+          );
+          const box = await dialog.boundingBox();
+          const size = `${view} at ${width}×${height}`;
+          assert.ok(
+            scrollWidth <= clientWidth + 1,
+            `${size} overflows horizontally`,
+          );
+          assert.ok(
+            box &&
+              box.x >= 0 &&
+              box.y >= 0 &&
+              box.x + box.width <= width &&
+              box.y + box.height <= height,
+            `${size} extends outside the viewport`,
+          );
+        }
+        await page.setViewportSize({ width: 390, height: 844 });
+      };
+
+      await trigger.click();
+      await dialog.getByRole("button", { name: "Use Dublin GPA scale" }).click();
+      await edit.click();
+      const biology = dialog.getByRole("group", { name: "AP Biology" });
+      const creditToggle = dialog.getByRole("switch", {
         name: "Weight by semester credits",
       });
       await creditToggle.focus();
@@ -1750,51 +1804,71 @@ try {
       assert.equal(await creditToggle.isChecked(), true);
       await biology.getByLabel("Level").selectOption("honors");
       await biology.getByLabel("Semester credits").fill("0.5");
-      const physics = card.getByRole("group", { name: "AP Physics 1" });
-      await physics.getByText("Exclude from GPA", { exact: true }).click();
-      assert.equal(await physics.getByRole("switch").isChecked(), true);
-      await card.getByRole("button", { name: "Save GPA settings" }).click();
-      await card
-        .getByText("Credits needed", { exact: false })
-        .first()
-        .waitFor();
-      assert.match(await card.locator("summary").innerText(), /4\.50 \/ 4\.00/);
-      await card
-        .getByRole("button", { name: "What-if GPA", exact: true })
-        .click();
-      const projected = card.getByRole("status", {
-        name: "What-if GPA estimate",
-      });
-      await card
+      const excludePhysics = dialog
+        .getByRole("group", { name: "AP Physics 1" })
+        .getByRole("switch", { name: "Exclude from GPA" });
+      await excludePhysics.check();
+      await dialog.getByRole("button", { name: "Save GPA settings" }).click();
+      await dialog.getByText("Credits needed").first().waitFor();
+      await waitForActual(actual);
+      await waitForActual(trigger);
+      await checkContainment("Semester GPA");
+
+      await dialog
         .getByLabel("What-if grade for AP Biology", { exact: true })
         .selectOption("B+");
-      assert.match(await projected.innerText(), /3\.83 \/ 3\.33/);
-      assert.match(await card.locator("summary").innerText(), /4\.50 \/ 4\.00/);
+      await projected.getByText("3.83", { exact: true }).waitFor();
+      await projected.getByText("3.33", { exact: true }).waitFor();
+      await waitForActual(trigger);
       assert.equal(
-        await card.getByLabel("What-if grade for AP Physics 1").count(),
+        await dialog.getByLabel("What-if grade for AP Physics 1").count(),
         0,
       );
       await page.screenshot({ path: directory + "/semester-gpa-what-if.png" });
+      await checkContainment("What-if GPA");
+      await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+      await waitForActual(actual);
+
       const refreshed = page.waitForResponse(
         (r) => r.url().endsWith("/api/scan/commit") && r.ok(),
       );
       await page.reload();
-      await card.getByText("4.50 / 4.00").waitFor();
+      await waitForActual(trigger);
       await refreshed;
-      await card.locator("summary").click();
+      await trigger.click();
+      await dialog.waitFor();
       await page.screenshot({ path: directory + "/semester-gpa.png" });
       assert.equal(await projected.count(), 0);
-      await card.getByRole("button", { name: "Edit courses" }).click();
-      assert.equal(await physics.getByRole("switch").isChecked(), true);
+      await edit.click();
+      assert.equal(await excludePhysics.isChecked(), true);
       assert.equal(await biology.getByLabel("Level").inputValue(), "honors");
       assert.equal(
         await biology.getByLabel("Semester credits").inputValue(),
         "0.5",
       );
-      await card.locator("summary").click();
-      await page.waitForFunction(
-        () => !document.querySelector(".desktop-refresh")?.disabled,
-      );
+      await checkContainment("Edit courses");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.getByLabel("Close dialog", { exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      const triggerFocus = () => trigger.evaluate((node) => ({
+        focused: document.activeElement === node,
+        outline: getComputedStyle(node).outlineStyle,
+      }));
+      assert.deepEqual(await triggerFocus(), {
+        focused: true,
+        outline: "none",
+      });
+      await trigger.press("Enter");
+      await dialog.waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(await triggerFocus(), {
+        focused: true,
+        outline: "solid",
+      });
+      await page
+        .locator(".desktop-refresh:not([disabled])")
+        .waitFor({ state: "attached" });
     },
   );
   await check("same home/detail overall and graph", async () => {
@@ -1827,6 +1901,29 @@ try {
     async () => {
       const chart = page.getByRole("slider", { name: "Explore grade history" });
       const highlight = chart.locator(".chart-highlight");
+      const assertTooltipPlacement = async () => {
+        const { gap, contained } = await chart.evaluate((node) => {
+          const marker = node
+            .querySelector(".chart-marker")
+            .getBoundingClientRect();
+          const tip = node.querySelector(".chart-tooltip").getBoundingClientRect();
+          const plot = node.getBoundingClientRect();
+          const markerY = (marker.top + marker.bottom) / 2;
+          return {
+            gap: Math.max(tip.top - markerY, markerY - tip.bottom),
+            contained:
+              tip.left >= plot.left &&
+              tip.right <= plot.right &&
+              tip.top >= plot.top &&
+              tip.bottom <= plot.bottom,
+          };
+        });
+        assert.ok(
+          gap >= 15 && gap <= 24,
+          `Unexpected tooltip distance from the marker center: ${gap}px`,
+        );
+        assert.ok(contained, "Tooltip stays inside the plot at the chart edge");
+      };
       await chart.focus();
       await chart.press("Home");
       assert.equal(await chart.getAttribute("aria-valuenow"), "0");
@@ -1842,6 +1939,7 @@ try {
         await page.locator(".chart-tooltip strong").innerText(),
         /^-?\d+\.\d{2}$/,
       );
+      await assertTooltipPlacement();
       await chart.press("ArrowRight");
       assert.equal(await chart.getAttribute("aria-valuenow"), "1");
       assert.ok((await highlightEdge()) > 0);
@@ -1849,6 +1947,7 @@ try {
       await chart.press("End");
       const width = (await chart.boundingBox()).width;
       assert.ok(Math.abs((await highlightEdge()) - width) < 1);
+      await assertTooltipPlacement();
       await chart.press("Escape");
       assert.equal(await page.locator(".chart-tooltip").count(), 0);
       assert.equal(await highlight.count(), 0);
@@ -1863,6 +1962,39 @@ try {
         const scrollTop = await page
           .locator(".app-scroll")
           .evaluate((node) => node.scrollTop);
+        for (const dy of [7, 10, 12]) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: box.x + 34, y: box.y + 70 - dy }],
+          });
+          assert.equal(
+            await page.locator(".chart-tooltip").count(),
+            1,
+            `A ${dy}px drift before a scrub should retain the tooltip`,
+          );
+        }
+        for (const [dx, dy] of [
+          [14, 24],
+          [22, 39],
+          [30, 50],
+        ]) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: box.x + 30 + dx, y: box.y + 70 - dy }],
+          });
+          assert.equal(
+            await page.locator(".chart-tooltip").count(),
+            1,
+            "A diagonal drag should stay on the graph",
+          );
+        }
+        await page.waitForFunction(() => {
+          const chart = document.querySelector(".chart");
+          const edge = chart
+            .querySelector(".chart-highlight")
+            .getBoundingClientRect().right;
+          return edge - chart.getBoundingClientRect().left > 55;
+        });
         for (const dy of [18, -24, 32, -15]) {
           await touch.send("Input.dispatchTouchEvent", {
             type: "touchMove",
@@ -1887,6 +2019,7 @@ try {
             );
           });
         assert.ok(Math.abs((await highlightEdge()) - markerCenter) < 1);
+        await assertTooltipPlacement();
         assert.equal(
           await page.locator(".app-scroll").evaluate((node) => node.scrollTop),
           scrollTop,
@@ -1910,9 +2043,29 @@ try {
           type: "touchEnd",
           touchPoints: [],
         });
-        await touch.detach();
         assert.equal(await page.locator(".chart-tooltip").count(), 0);
         assert.equal(await highlight.count(), 0);
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [{ x: box.x + 60, y: box.y + 100 }],
+        });
+        await page.locator(".chart-tooltip").waitFor();
+        for (const dy of [9, 24, 55, 85]) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: box.x + 62, y: box.y + 100 - dy }],
+          });
+        }
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+        await page.waitForFunction(
+          (before) => document.querySelector(".app-scroll").scrollTop > before,
+          scrollTop,
+        );
+        assert.equal(await page.locator(".chart-tooltip").count(), 0);
+        await touch.detach();
       }
     },
   );
@@ -2026,7 +2179,10 @@ try {
         .getByRole("button", { name: "View All Assignments", exact: true })
         .last()
         .click();
-      assert.equal(await page.locator(".assignment-group[open]").count(), 0);
+      assert.equal(
+        await page.locator('.assignment-group[data-open="true"]').count(),
+        0,
+      );
       assert.match(await page.locator(".summary").innerText(), /S1 overall/);
       await page
         .getByRole("heading", { name: "Q2 Grade", exact: true })
@@ -2078,9 +2234,12 @@ try {
     await page
       .getByLabel("Options for " + assignmentTitle, { exact: true })
       .click();
-    await page
-      .getByRole("button", { name: "Reset Assignment", exact: true })
-      .click();
+    const reset = page.getByRole("button", {
+      name: "Reset Assignment",
+      exact: true,
+    });
+    assert.equal(await reset.isEnabled(), true);
+    await reset.click();
     await page.waitForFunction(
       () =>
         ![...document.querySelectorAll(".rows")].some((el) =>
@@ -2092,13 +2251,18 @@ try {
       /-1\.25|\/25\.5/,
     );
     assert.equal(await page.locator(".what-if").count(), 0);
+    await page
+      .getByLabel("Options for " + assignmentTitle, { exact: true })
+      .click();
+    assert.equal(await reset.isDisabled(), true);
+    await page.keyboard.press("Escape");
   });
   await check("direct Add Grade, extra credit and removal", async () => {
     const assessments = page.locator(".assignment-group").filter({
       has: page.getByLabel("Assessments", { exact: true }),
     });
     const summary = assessments.getByLabel("Assessments", { exact: true });
-    if (await assessments.evaluate((group) => group.open))
+    if ((await assessments.getAttribute("data-open")) === "true")
       await summary.click();
     await openAddGrade(page, "Assessments");
     await page
@@ -2162,16 +2326,114 @@ try {
     await page.getByRole("button", { name: "Q2", exact: true }).click();
   });
   await check("final calculator and categories navigation", async () => {
-    await page.getByLabel("Course options", { exact: true }).click();
+    const courseOptions = page.getByLabel("Course options", { exact: true });
+    const dialog = page.getByRole("dialog", {
+      name: "Final grade",
+      exact: true,
+    });
+    const current = dialog.getByLabel("Current grade (%)", { exact: true });
+    const scroller = page.locator(".app-scroll");
+    await expandAssignmentGroups();
+    for (const [width, height] of [
+      [320, 568],
+      [1440, 900],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await scroller.evaluate((node) => (node.scrollTop = 40));
+      await courseOptions.click();
+      const scrollTop = await scroller.evaluate((node) => node.scrollTop);
+      if (width === 320) assert.ok(scrollTop > 0);
+      await page
+        .locator(".menu[open]")
+        .getByRole("button", { name: "Final Grade Calculator", exact: true })
+        .click();
+      await dialog.waitFor();
+      assert.equal(
+        await dialog.evaluate(
+          (node) => node instanceof HTMLDialogElement && node.matches(":modal"),
+        ),
+        true,
+      );
+      assert.equal(
+        await page.locator(".course-header h1").innerText(),
+        "Assignments",
+      );
+      assert.equal(
+        await page.locator('.pills button[aria-pressed="true"]').innerText(),
+        "Q2",
+      );
+      await current.fill("80");
+      await dialog.getByLabel("Target grade (%)", { exact: true }).fill("90");
+      await dialog.getByLabel("Final weight (%)", { exact: true }).fill("20");
+      await dialog.getByText("130%", { exact: true }).waitFor();
+      const contained = await dialog.evaluate((node) => {
+        const { left, right } = node.getBoundingClientRect();
+        const background = document.querySelector(".app-scroll");
+        return (
+          document.documentElement.scrollWidth <= window.innerWidth &&
+          background.scrollWidth <= background.clientWidth &&
+          node.scrollWidth <= node.clientWidth &&
+          left >= 0 &&
+          right <= window.innerWidth
+        );
+      });
+      assert.equal(contained, true, `horizontal overflow at ${width}px`);
+      assert.equal(
+        await scroller.evaluate((node) => node.scrollTop),
+        scrollTop,
+      );
+      await dialog.getByLabel("Close dialog", { exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      await page
+        .getByRole("heading", { name: "Assignments", exact: true })
+        .waitFor();
+      assert.equal(
+        await scroller.evaluate((node) => node.scrollTop),
+        scrollTop,
+      );
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByLabel("Back", { exact: true }).click();
+    const courseHeading = page.getByRole("heading", {
+      name: "AP Biology",
+      exact: true,
+    });
+    await courseHeading.waitFor();
+    const resetCourse = page.locator(".summary").getByRole("button", {
+      name: "Reset",
+      exact: true,
+    });
+    assert.equal(await resetCourse.count(), 0);
+    const assignment = page.locator(".recent-card .assignment").first();
+    const score = assignment.locator(".score");
+    const originalScore = await score.innerText();
+    await assignment.locator(".menu summary").click();
+    await page.getByRole("button", { name: "Edit Grade", exact: true }).click();
+    await page.getByLabel("Score", { exact: true }).fill("4");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    const whatIf = page.getByLabel("What-If grade", { exact: true });
+    await whatIf.waitFor();
+    const projected = await whatIf.locator(":scope > span").innerText();
+    const projectedPercent = Number(projected.replace("%", ""));
     await page
+      .locator(".detail-actions")
       .getByRole("button", { name: "Final Grade Calculator", exact: true })
       .click();
-    await page.getByLabel("Current grade (%)", { exact: true }).fill("80");
-    await page.getByLabel("Target grade (%)", { exact: true }).fill("90");
-    await page.getByLabel("Final weight (%)", { exact: true }).fill("20");
-    await page.getByText("130%", { exact: true }).waitFor();
-    await page.getByLabel("Back", { exact: true }).click();
-    await page.getByLabel("Course options", { exact: true }).click();
+    assert.notEqual(Number(await current.inputValue()), projectedPercent);
+    await dialog
+      .getByRole("button", { name: `Use what-if (${projected})`, exact: true })
+      .click();
+    assert.equal(Number(await current.inputValue()), projectedPercent);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await courseHeading.waitFor();
+    assert.equal(await resetCourse.isEnabled(), true);
+    await resetCourse.click();
+    await resetCourse.waitFor({ state: "detached" });
+    assert.equal(await whatIf.count(), 0);
+    assert.equal(await score.innerText(), originalScore);
+
+    await courseOptions.click();
     await page.getByRole("button", { name: "Categories", exact: true }).click();
     await page.getByText("30% weight", { exact: true }).waitFor();
     await page.getByText("70% weight", { exact: true }).waitFor();
@@ -2181,6 +2443,7 @@ try {
       .getByRole("button", { name: /AP Biology/ })
       .waitFor();
   });
+
   await check(
     "phone layout, dark mode, personal URL and installation help",
     async () => {
@@ -2654,21 +2917,29 @@ try {
         await page
           .getByRole("button", { name: "Reload to update", exact: true })
           .waitFor();
-        const notice = await page.locator(".update").evaluate((node) => {
-          const box = node.getBoundingClientRect();
-          const parent = node.parentElement.getBoundingClientRect();
-          return {
-            compact: box.width < Math.min(280, parent.width * 0.9),
-            contained: box.left >= parent.left && box.right <= parent.right,
-          };
-        });
-        assert.deepEqual(notice, { compact: true, contained: true });
-        await page
-          .getByRole("button", { name: "Settings", exact: true })
-          .click();
+        const viewport = page.viewportSize();
+        for (const width of [320, 390, 768, 1440]) {
+          await page.setViewportSize({ ...viewport, width });
+          const notice = await page.locator(".update").evaluate((node) => {
+            const box = node.getBoundingClientRect();
+            const parent = node.closest("main").getBoundingClientRect();
+            const gpa = document.querySelector(".gpa-trigger").getBoundingClientRect();
+            return {
+              aboveGpa: box.bottom <= gpa.top,
+              compact: box.width < Math.min(280, parent.width * 0.9),
+              contained: box.left >= parent.left && box.right <= parent.right,
+            };
+          });
+          assert.deepEqual(
+            notice,
+            { aboveGpa: true, compact: true, contained: true },
+            `${width}px viewport`,
+          );
+        }
+        await page.setViewportSize(viewport);
         await Promise.all([
           page.waitForNavigation({ waitUntil: "load" }),
-          page.getByRole("button", { name: "Update now", exact: true }).click(),
+          page.getByRole("button", { name: "Reload to update", exact: true }).click(),
         ]);
         assert.equal(
           await page
@@ -3117,14 +3388,19 @@ try {
           data: { enabled: false },
         });
       }
-      await page.locator(".gpa-card").evaluate((card) => {
-        card.open = true;
-      });
-      const icGpa = page
-        .locator(".gpa-card li")
+      await page.locator(".gpa-trigger").click();
+      const dialog = page.getByRole("dialog", { name: "Semester GPA" });
+      const icGpa = dialog
+        .locator(".gpa-course-list li")
         .filter({ hasText: "Synthetic IC-only course" });
-      assert.match(await icGpa.innerText(), /A-/);
+      assert.equal(
+        await icGpa
+          .locator(".gpa-grade-pill-label, .gpa-grade-static")
+          .innerText(),
+        "A-",
+      );
       assert.doesNotMatch(await icGpa.innerText(), /No semester grade/);
+      await dialog.getByLabel("Close dialog", { exact: true }).click();
       await ic.click();
       assert.match(await page.locator(".summary").innerText(), /S1 overall/);
       assert.match(await page.locator(".summary .grade").innerText(), /90/);
@@ -3568,25 +3844,25 @@ try {
         .first()
         .waitFor();
       await page.getByLabel("Close course", { exact: true }).click();
-      await page
-        .locator(".gpa-card summary")
-        .filter({ hasText: "Ohio State semester GPA" })
-        .click();
-      await page
+      const gpaTrigger = page
+        .locator(".gpa-trigger")
+        .filter({ hasText: "Ohio State semester GPA" });
+      await gpaTrigger.click();
+      const dialog = page.getByRole("dialog", {
+        name: "Ohio State semester GPA",
+      });
+      await dialog
         .getByRole("button", { name: "Use Ohio State GPA scale", exact: true })
         .click();
-      await page
+      await dialog
         .getByRole("button", { name: "Edit courses", exact: true })
         .click();
-      await page.getByLabel("Semester credits", { exact: true }).fill("3");
-      await page
+      await dialog.getByLabel("Semester credits", { exact: true }).fill("3");
+      await dialog
         .getByRole("button", { name: "Save GPA settings", exact: true })
         .click();
-      await page.waitForFunction(() =>
-        [...document.querySelectorAll(".gpa-card summary")].some((e) =>
-          e.textContent.includes("3.00"),
-        ),
-      );
+      await gpaTrigger.getByText("3.00", { exact: true }).waitFor();
+      await dialog.getByLabel("Close dialog", { exact: true }).click();
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await context.request.post(base + "/api/fixture/carmen", {
         data: { failure: true },
@@ -3648,7 +3924,7 @@ try {
           .account,
         status.account,
       );
-      assert.match(await page.locator(".gpa-card summary").innerText(), /3.00/);
+      assert.match(await gpaTrigger.innerText(), /3\.00/);
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page
         .getByRole("button", { name: "Disconnect CarmenCanvas", exact: true })
@@ -3707,7 +3983,11 @@ try {
       assert.ok(second.x > first.x);
       assert.ok((await page.locator(".app").boundingBox()).width > 900);
       assert.equal(await page.locator(".sidebar-courses").isVisible(), true);
-      assert.equal(await page.locator("header").innerText(), "My grades");
+      assert.equal(await page.locator("header h1").innerText(), "My grades");
+      const gpaTrigger = page.locator(".gpa-trigger");
+      assert.equal(await gpaTrigger.isVisible(), true);
+      const gpaBox = await gpaTrigger.boundingBox();
+      assert.ok(gpaBox && gpaBox.width < 420);
       assert.doesNotMatch(
         await page.locator("footer").innerText(),
         /GradeViewer|at a glance/,

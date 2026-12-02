@@ -1,35 +1,261 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { MoreVertical } from "lucide-react";
-import { percentText } from "./core/model";
+import { percentText, type Course } from "./core/model";
+import { descriptor } from "./core/periods";
 
-export function Grade({
-  percent,
-  letter,
-  estimate = false,
-  digits = 2,
-  parentheses = true,
-}: {
+type GradeProps = {
   percent?: number;
   letter?: string;
   estimate?: boolean;
   digits?: number;
-  parentheses?: boolean;
-}) {
+};
+
+function gradeValue({
+  percent,
+  letter,
+  estimate = false,
+  digits = 2,
+}: GradeProps) {
   return (
-    <span className="grade">
+    <>
       {letter && <span>{letter}</span>}
       {(percent !== undefined || !letter) && (
-        <span>
-          {percent === undefined
-            ? "—"
-            : parentheses
-              ? `(${percentText(percent, digits)})`
-              : percentText(percent, digits)}
+        <span className={letter ? "grade-percent" : undefined}>
+          {percent === undefined ? "—" : percentText(percent, digits)}
           {estimate ? "*" : ""}
         </span>
       )}
-    </span>
+    </>
   );
+}
+
+export function Grade(props: GradeProps) {
+  return <span className="grade">{gradeValue(props)}</span>;
+}
+
+export function measureFeedbackExit(node: HTMLElement) {
+  const parent = node.offsetParent ?? document.documentElement;
+  const rect = node.getBoundingClientRect();
+  const container = parent.getBoundingClientRect();
+  return {
+    node,
+    top: rect.top - container.top - parent.clientTop + parent.scrollTop,
+    left: rect.left - container.left - parent.clientLeft + parent.scrollLeft,
+    width: rect.width,
+  };
+}
+
+export function GradeFeedback({
+  as: Element,
+  className,
+  show,
+  exitPlacement,
+  children,
+}: {
+  as: "section" | "span" | "small";
+  className: string;
+  show: boolean;
+  exitPlacement?: RefObject<ReturnType<typeof measureFeedbackExit> | undefined>;
+  children: ReactNode;
+}) {
+  const element = useRef<HTMLElement>(null);
+  const [retained, setRetained] = useState<ReactNode>();
+  useLayoutEffect(() => {
+    if (show) setRetained(children);
+  }, [show, children]);
+  useLayoutEffect(() => {
+    if (show || retained === undefined) return;
+    const node = element.current;
+    if (!node) {
+      setRetained(undefined);
+      return;
+    }
+    const { opacity, transform } = getComputedStyle(node);
+    if (exitPlacement) {
+      const captured = exitPlacement.current;
+      const { top, left, width } =
+        captured?.node === node ? captured : measureFeedbackExit(node);
+      node.style.setProperty("--exit-top", `${top}px`);
+      node.style.setProperty("--exit-left", `${left}px`);
+      node.style.setProperty("--exit-width", `${width}px`);
+    }
+    node.dataset.leaving = "";
+    const animation = node.animate(
+      [
+        {
+          opacity,
+          transform: exitPlacement ? "translate3d(0, 0, 0)" : transform,
+        },
+        { opacity: 0, transform: "translate3d(0, 4px, 0)" },
+      ],
+      { duration: 140, easing: "ease-out", fill: "forwards" },
+    );
+    let active = true;
+    const finish = () => {
+      if (active) setRetained(undefined);
+    };
+    void animation.finished.then(finish, finish);
+    return () => {
+      active = false;
+      delete node.dataset.leaving;
+      if (exitPlacement) {
+        node.style.removeProperty("--exit-top");
+        node.style.removeProperty("--exit-left");
+        node.style.removeProperty("--exit-width");
+      }
+      animation.cancel();
+    };
+  }, [show, retained, exitPlacement]);
+  if (
+    !show &&
+    (retained === undefined ||
+      document.documentElement.dataset.motion === "reduce")
+  )
+    return null;
+  return (
+    <Element
+      ref={element}
+      className={className}
+      inert={!show}
+      aria-hidden={!show || undefined}
+    >
+      {show ? children : retained}
+    </Element>
+  );
+}
+
+const menuClosures = new WeakMap<HTMLDetailsElement, Animation>();
+const menuExitTiming = {
+  duration: 120,
+  easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+  fill: "forwards",
+} as const;
+
+function cancelMenuClose(
+  menu: HTMLDetailsElement,
+  items: HTMLDivElement | null,
+) {
+  const animation = menuClosures.get(menu);
+  menuClosures.delete(menu);
+  animation?.cancel();
+  delete menu.dataset.closing;
+  if (!items) return;
+  items.inert = false;
+  if (!menu.open) {
+    delete menu.dataset.side;
+    items.style.removeProperty("max-block-size");
+    items.style.removeProperty("--menu-enter-opacity");
+    items.style.removeProperty("--menu-enter-transform");
+  }
+}
+
+function closeMenu(menu: HTMLDetailsElement, immediate = false) {
+  const items = menu.querySelector<HTMLDivElement>(":scope > .menu-items");
+  if (menu.open && items?.contains(document.activeElement))
+    menu.querySelector("summary")?.focus({ preventScroll: true });
+  if (
+    immediate ||
+    !menu.open ||
+    document.documentElement.dataset.motion === "reduce" ||
+    !items?.animate
+  ) {
+    menu.open = false;
+    cancelMenuClose(menu, items);
+    return;
+  }
+  if (menuClosures.has(menu)) return;
+  const above = menu.dataset.side === "above";
+  const { opacity, transform } = getComputedStyle(items);
+  menu.dataset.closing = "true";
+  items.inert = true;
+  const animation = items.animate(
+    [
+      {
+        opacity,
+        transform:
+          transform === "none" ? "translate3d(0, 0, 0) scale(1)" : transform,
+      },
+      {
+        opacity: 0,
+        transform: `translate3d(0, ${above ? 4 : -4}px, 0) scale(0.96)`,
+      },
+    ],
+    menuExitTiming,
+  );
+  menuClosures.set(menu, animation);
+  const finish = () => {
+    if (menuClosures.get(menu) !== animation) return;
+    menu.open = false;
+    cancelMenuClose(menu, items);
+  };
+  void animation.finished.then(finish, finish);
+}
+
+export function useMenuDismissal(root: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    let touch:
+      | { menu: HTMLDetailsElement; id: number; x: number; y: number }
+      | undefined;
+    const openMenu = () =>
+      root.current?.querySelector<HTMLDetailsElement>(
+        ".menu[open]:not([data-closing])",
+      );
+    const outside = (menu: HTMLDetailsElement, event: Event) =>
+      event.target instanceof Node && !menu.contains(event.target);
+    const pointerDown = (event: PointerEvent) => {
+      const menu = openMenu();
+      touch = undefined;
+      if (!menu || !outside(menu, event)) return;
+      if (event.pointerType === "touch") {
+        touch = { menu, id: event.pointerId, x: event.clientX, y: event.clientY };
+      } else closeMenu(menu);
+    };
+    const moved = (event: PointerEvent) =>
+      touch && Math.hypot(event.clientX - touch.x, event.clientY - touch.y) >= 10;
+    const pointerMove = (event: PointerEvent) => {
+      if (touch?.id === event.pointerId && moved(event)) touch = undefined;
+    };
+    const pointerEnd = (event: PointerEvent) => {
+      if (!touch || touch.id !== event.pointerId) return;
+      const menu = touch.menu;
+      const tapped = event.type === "pointerup" && !moved(event);
+      touch = undefined;
+      if (tapped && menu === openMenu() && outside(menu, event)) closeMenu(menu);
+    };
+    const focusIn = (event: FocusEvent) => {
+      const menu = openMenu();
+      if (menu && !touch && outside(menu, event)) closeMenu(menu);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const menu = openMenu();
+      if (!menu) return;
+      event.preventDefault();
+      closeMenu(menu);
+      menu.querySelector("summary")?.focus({ preventScroll: true });
+    };
+    document.addEventListener("pointerdown", pointerDown, true);
+    document.addEventListener("pointermove", pointerMove, true);
+    document.addEventListener("pointerup", pointerEnd, true);
+    document.addEventListener("pointercancel", pointerEnd, true);
+    document.addEventListener("focusin", focusIn);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", pointerDown, true);
+      document.removeEventListener("pointermove", pointerMove, true);
+      document.removeEventListener("pointerup", pointerEnd, true);
+      document.removeEventListener("pointercancel", pointerEnd, true);
+      document.removeEventListener("focusin", focusIn);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [root]);
 }
 
 export function Menu({
@@ -43,6 +269,7 @@ export function Menu({
   const itemsRef = useRef<HTMLDivElement>(null);
   useEffect(() => () => stopPositioning.current?.(), []);
   function positionMenu(details: HTMLDetailsElement, items: HTMLDivElement) {
+    if (!details.open || details.dataset.closing) return;
     const summaryRect = details
       .querySelector("summary")
       ?.getBoundingClientRect();
@@ -66,24 +293,32 @@ export function Menu({
       summaryRect.bottom <= visibleTop ||
       summaryRect.top >= visibleBottom
     ) {
-      details.open = false;
+      closeMenu(details);
       return;
     }
     const spaceBelow = Math.max(0, visibleBottom - summaryRect.bottom - 12);
     const spaceAbove = Math.max(0, summaryRect.top - visibleTop - 12);
-    const contentHeight = items.scrollHeight;
-    const above = contentHeight > spaceBelow && spaceAbove > spaceBelow;
-    if (above) details.dataset.side = "above";
-    else delete details.dataset.side;
+    const contentHeight = items.scrollHeight + 2;
+    const side = details.dataset.side;
+    const above = side
+      ? side === "above"
+      : contentHeight > spaceBelow && spaceAbove > spaceBelow;
     const space = above ? spaceAbove : spaceBelow;
+    if (side) {
+      if (items.offsetHeight > space + 1) closeMenu(details);
+      return;
+    }
+    if (space < 44) {
+      closeMenu(details, true);
+      return;
+    }
     if (contentHeight > space)
-      items.style.maxBlockSize = Math.max(120, Math.floor(space)) + "px";
-    else items.style.removeProperty("max-block-size");
+      items.style.maxBlockSize = Math.floor(space) + "px";
+    details.dataset.side = above ? "above" : "below";
   }
   return (
     <details
       className="menu"
-      name="grade-options"
       onToggle={(e) => {
         const details = e.currentTarget;
         if (e.target !== details) return;
@@ -92,8 +327,7 @@ export function Menu({
         const items = itemsRef.current;
         if (!items) return;
         if (!details.open) {
-          delete details.dataset.side;
-          items.style.removeProperty("max-block-size");
+          if (!menuClosures.has(details)) cancelMenuClose(details, items);
           return;
         }
         const scroller = details.closest(".app-scroll") ?? window;
@@ -108,23 +342,153 @@ export function Menu({
         };
       }}
     >
-      <summary aria-label={label}>
+      <summary
+        aria-label={label}
+        onClick={(event) => {
+          const menu = event.currentTarget.parentElement;
+          if (!(menu instanceof HTMLDetailsElement)) return;
+          const items = itemsRef.current;
+          if (items && menuClosures.has(menu)) {
+            event.preventDefault();
+            const { opacity, transform } = getComputedStyle(items);
+            items.style.setProperty("--menu-enter-opacity", opacity);
+            items.style.setProperty("--menu-enter-transform", transform);
+            menu.open = true;
+            cancelMenuClose(menu, items);
+          } else if (menu.open) {
+            event.preventDefault();
+            closeMenu(menu);
+          } else if (items) {
+            event.preventDefault();
+            menu
+              .closest(".app")
+              ?.querySelectorAll<HTMLDetailsElement>(
+                ".menu[open]:not([data-closing])",
+              )
+              .forEach((other) => closeMenu(other));
+            menu.open = true;
+            positionMenu(menu, items);
+          }
+        }}
+      >
         <MoreVertical size={20} aria-hidden="true" />
       </summary>
       <div
         ref={itemsRef}
         className="menu-items"
         onClick={(e) => {
-          if ((e.target as Element).closest("button:not(:disabled)")) {
-            const menu = e.currentTarget.parentElement;
-            menu?.removeAttribute("open");
-            menu?.querySelector("summary")?.focus({ preventScroll: true });
-          }
+          if (
+            !(e.target instanceof Element) ||
+            !e.target.closest("button:not(:disabled)")
+          )
+            return;
+          const items = e.currentTarget;
+          const menu = items.parentElement;
+          if (!(menu instanceof HTMLDetailsElement)) return;
+          menu.querySelector("summary")?.focus({ preventScroll: true });
+          closeMenu(menu);
+          const exit = menuClosures.get(menu);
+          if (!exit || !(exit.effect instanceof KeyframeEffect)) return;
+          const effect = exit.effect;
+          const { x, y, width, height } = items.getBoundingClientRect();
+          const { transformOrigin } = getComputedStyle(items);
+          requestAnimationFrame(() => {
+            if (
+              menu.isConnected ||
+              exit.playState === "finished" ||
+              document.documentElement.dataset.motion === "reduce"
+            )
+              return;
+            const frames = effect.getKeyframes();
+            const clone = items.cloneNode(true);
+            if (!(clone instanceof HTMLElement)) return;
+            clone.inert = true;
+            clone.setAttribute("aria-hidden", "true");
+            Object.assign(clone.style, {
+              position: "fixed",
+              inset: `${y}px auto auto ${x}px`,
+              inlineSize: `${width}px`,
+              blockSize: `${height}px`,
+              maxBlockSize: "none",
+              pointerEvents: "none",
+              transformOrigin,
+            });
+            document.body.appendChild(clone);
+            const animation = clone.animate(
+              [{ opacity: frames[0].opacity, transform: "none" }, frames[1]],
+              menuExitTiming,
+            );
+            const remove = () => clone.remove();
+            void animation.finished.then(remove, remove);
+          });
         }}
       >
         {children}
       </div>
     </details>
+  );
+}
+
+export function PeriodPills({
+  periods,
+  active,
+  select,
+}: {
+  periods: Course[];
+  active: string;
+  select: (id: string) => void;
+}) {
+  const groupRef = useRef<HTMLDivElement>(null);
+  const indicatorRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const group = groupRef.current;
+    const indicator = indicatorRef.current;
+    if (!group || !indicator) return;
+    const button = group.querySelector<HTMLButtonElement>(
+      'button[aria-pressed="true"]',
+    );
+    const position = () => {
+      indicator.style.transform = `translate3d(${button?.offsetLeft ?? 0}px, 0, 0)`;
+      indicator.style.width = `${button?.offsetWidth ?? 0}px`;
+    };
+    position();
+    const frame = indicator.dataset.ready
+      ? undefined
+      : requestAnimationFrame(() => {
+          indicator.dataset.ready = "true";
+        });
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(position);
+    observer?.observe(group);
+    group.querySelectorAll("button").forEach((item) => observer?.observe(item));
+    window.addEventListener("resize", position);
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("resize", position);
+    };
+  }, [active, periods]);
+  return (
+    <div
+      ref={groupRef}
+      className="pills"
+      role="group"
+      aria-label="Assignment periods"
+    >
+      <span ref={indicatorRef} className="pills-indicator" aria-hidden="true" />
+      {periods.map((course) => (
+        <button
+          key={course.id}
+          type="button"
+          aria-pressed={course.id === active}
+          onClick={() => select(course.id)}
+        >
+          {descriptor(course).label}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -137,15 +501,37 @@ export function WhatIfGrade({
   percent: number;
   delta?: number;
 }) {
+  return <SummaryGrade label={label} projection={{ percent, delta }} />;
+}
+
+export function SummaryGrade({
+  label,
+  projection,
+  actual = {},
+}: {
+  label: string;
+  projection?: { percent: number; delta?: number };
+  actual?: GradeProps;
+}) {
+  const delta = projection?.delta;
   return (
-    <div className="grade what-if" role="group" aria-label={label}>
-      <span>{percentText(percent)}</span>
-      {delta !== undefined && (
-        <small className="scenario-delta">
-          {delta >= 0 ? "+" : ""}
-          {delta.toFixed(2)}%
-        </small>
+    <div
+      className={projection ? "grade what-if" : "grade"}
+      role={projection ? "group" : undefined}
+      aria-label={projection ? label : undefined}
+    >
+      {projection ? (
+        <span>{percentText(projection.percent)}</span>
+      ) : (
+        gradeValue(actual)
       )}
+      <GradeFeedback
+        as="small"
+        className="scenario-delta"
+        show={delta !== undefined}
+      >
+        {delta !== undefined && `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}%`}
+      </GradeFeedback>
     </div>
   );
 }

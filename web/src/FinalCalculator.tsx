@@ -1,97 +1,203 @@
 import { useId, useState } from "react";
 import { percentText, scoreInput, type Course } from "./core/model";
 import { requiredFinal } from "./core/calculator";
+import { descriptor } from "./core/periods";
 
-export function FinalCalculator({ course }: { course: Course }) {
-  const [currentDraft, setCurrentDraft] = useState<string>(),
-    [target, setTarget] = useState("90"),
-    [weight, setWeight] = useState("20");
-  const weightHintId = useId(),
-    weightErrorId = useId();
-  const current = currentDraft ?? course.grade.percent?.toString() ?? "";
-  const c = scoreInput(current),
-    t = scoreInput(target),
+const gradeInputFormat = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 2,
+  useGrouping: false,
+});
+const initialTarget = "90";
+const initialWeight = "20";
+
+export function FinalCalculator({
+  course,
+  whatIfPercent,
+}: {
+  course: Course;
+  whatIfPercent?: number;
+}) {
+  const actual = course.grade.percent;
+  const actualText = actual === undefined ? "" : gradeInputFormat.format(actual);
+  const [currentDraft, setCurrentDraft] = useState<{
+      text: string;
+      percent?: number;
+    }>(),
+    [initialCurrent] = useState({ text: actualText, percent: actual }),
+    [target, setTarget] = useState(initialTarget),
+    [weight, setWeight] = useState(initialWeight);
+  const id = useId(),
+    currentLabelId = `${id}-current`,
+    currentErrorId = `${id}-current-error`,
+    targetLabelId = `${id}-target`,
+    targetErrorId = `${id}-target-error`,
+    weightHintId = `${id}-weight-hint`,
+    weightErrorId = `${id}-weight-error`;
+  const current = currentDraft?.text ?? actualText;
+  const matchesOpening = current.trim() === initialCurrent.text;
+  const isDirty =
+    (currentDraft !== undefined &&
+      (!matchesOpening ||
+        (currentDraft.percent !== undefined &&
+          currentDraft.percent !== initialCurrent.percent))) ||
+    target !== initialTarget ||
+    weight !== initialWeight;
+  const c =
+    currentDraft?.percent ??
+    (matchesOpening
+      ? initialCurrent.percent
+      : currentDraft
+        ? scoreInput(current)
+        : actual);
+  const t = scoreInput(target),
     w = scoreInput(weight);
-  const invalidWeight =
-    weight.trim() !== "" && (w === undefined || w <= 0 || w > 100);
+  const invalidCurrent = c === undefined || c < 0;
+  const invalidTarget = t === undefined || t < 0;
+  const invalidWeight = w === undefined || w <= 0 || w > 100;
   let value: number | undefined;
   let overflowError = false;
   try {
-    if (
-      !invalidWeight &&
-      c !== undefined &&
-      c >= 0 &&
-      t !== undefined &&
-      t >= 0 &&
-      w !== undefined
-    )
+    if (!invalidCurrent && !invalidTarget && !invalidWeight)
       value = requiredFinal(c, t, w / 100);
   } catch {
     overflowError = true;
   }
+  const context = descriptor(course);
+  const needsExtraCredit = value !== undefined && value > 100;
+  const needed =
+    value === undefined
+      ? "—"
+      : Math.abs(value) >= 1e5
+        ? value.toExponential(2) + "%"
+        : needsExtraCredit && value < 100.005
+          ? value < 100.000005
+            ? `>${percentText(100)}`
+            : percentText(value, 5)
+          : percentText(value);
   return (
-    <section className="final-calc">
-      {(
-        [
-          ["Current grade (%)", current, setCurrentDraft],
-          ["Target grade (%)", target, setTarget],
-        ] as const
-      ).map(([label, val, set]) => (
-        <label key={label}>
-          {label}
-          <input
-            inputMode="decimal"
-            value={val}
-            onChange={(e) => set(e.target.value)}
-          />
-        </label>
-      ))}
-      <div className="final-weight-field">
-        <label>
-          Final weight (%)
-          <input
-            inputMode="decimal"
-            value={weight}
-            aria-describedby={
-              invalidWeight
-                ? `${weightErrorId} ${weightHintId}`
-                : weightHintId
-            }
-            onChange={(e) => setWeight(e.target.value)}
-          />
-        </label>
-        {invalidWeight && (
-          <p id={weightErrorId} className="muted" role="status">
-            Enter a final weight between 0 and 100%.
-          </p>
-        )}
-        <p id={weightHintId} className="muted">
-          Enter the final exam weight from your course syllabus.
+    <section
+      className="final-calc final-shell"
+      data-dirty={isDirty ? "true" : undefined}
+    >
+      <div className="final-fields">
+        <p className="muted final-context">
+          {course.title} · {context.label}
+          {context.kind === "semester" ? " overall" : ""}
         </p>
+        <div className="final-grade-fields">
+          <label>
+            <span id={currentLabelId}>Current grade (%)</span>
+            <input
+              inputMode="decimal"
+              value={current}
+              aria-labelledby={currentLabelId}
+              aria-invalid={invalidCurrent || undefined}
+              aria-describedby={invalidCurrent ? currentErrorId : undefined}
+              onChange={(e) => {
+                if (e.target.value !== current)
+                  setCurrentDraft({ text: e.target.value });
+              }}
+            />
+            {invalidCurrent && (
+              <span id={currentErrorId} className="final-error">
+                Enter a current grade of 0% or higher.
+              </span>
+            )}
+          </label>
+          <label>
+            <span id={targetLabelId}>Target grade (%)</span>
+            <input
+              inputMode="decimal"
+              value={target}
+              aria-labelledby={targetLabelId}
+              aria-invalid={invalidTarget || undefined}
+              aria-describedby={invalidTarget ? targetErrorId : undefined}
+              onChange={(e) => setTarget(e.target.value)}
+            />
+            {invalidTarget && (
+              <span id={targetErrorId} className="final-error">
+                Enter a target grade of 0% or higher.
+              </span>
+            )}
+          </label>
+          {whatIfPercent !== undefined && (
+            <button
+              className="final-what-if"
+              type="button"
+              onClick={() =>
+                setCurrentDraft({
+                  text: gradeInputFormat.format(whatIfPercent),
+                  percent: whatIfPercent,
+                })
+              }
+            >
+              Use what-if ({percentText(whatIfPercent)})
+            </button>
+          )}
+        </div>
+        <div className="final-weight-field">
+          <label>
+            Final weight (%)
+            <input
+              inputMode="decimal"
+              value={weight}
+              aria-invalid={invalidWeight || undefined}
+              aria-describedby={
+                invalidWeight
+                  ? `${weightErrorId} ${weightHintId}`
+                  : weightHintId
+              }
+              onChange={(e) => setWeight(e.target.value)}
+            />
+          </label>
+          <div
+            className="final-weight-presets"
+            role="group"
+            aria-label="Final weight presets"
+          >
+            {[10, 15, 20, 25].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={weight === String(preset)}
+                onClick={() => setWeight(String(preset))}
+              >
+                {preset}%
+              </button>
+            ))}
+          </div>
+          {invalidWeight && (
+            <p id={weightErrorId} className="final-error">
+              Enter a final weight greater than 0% and at most 100%.
+            </p>
+          )}
+          <p id={weightHintId} className="muted">
+            Enter the final exam weight from your course syllabus.
+          </p>
+        </div>
       </div>
-      <div className="row final-result">
+      <div
+        className="row final-result"
+        data-extra-credit={needsExtraCredit ? "true" : undefined}
+        aria-live="polite"
+        aria-atomic="true"
+      >
         <div className="row-text">
           <strong>Needed on final</strong>
+          {needsExtraCredit && (
+            <p className="final-note">Requires extra credit.</p>
+          )}
+          {value !== undefined && value < 0 && (
+            <p className="final-note">
+              A zero on the final still meets this target.
+            </p>
+          )}
         </div>
-        <span className="grade final-grade-value">
-          {value === undefined
-            ? "—"
-            : Math.abs(value) >= 1e5
-              ? value.toExponential(2) + "%"
-              : percentText(value)}
-        </span>
+        <span className="grade final-grade-value">{needed}</span>
       </div>
       {overflowError && (
         <p className="final-note" role="status">
           The required grade is outside the calculator’s supported range.
-        </p>
-      )}
-      {value !== undefined && value > 100 && (
-        <p className="final-note">Requires extra credit.</p>
-      )}
-      {value !== undefined && value < 0 && (
-        <p className="final-note">
-          A zero on the final still meets this target.
         </p>
       )}
     </section>

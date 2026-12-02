@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -18,13 +19,17 @@ import {
 } from "./core/model";
 
 export type Modal = { courseId: string; periodId: string; owner: Course } & (
-  | { kind: "add"; category?: Category; group: HTMLDetailsElement }
+  | { kind: "add"; category?: Category; groupId: string }
   | { kind: "edit"; assignment: Assignment }
 );
 export type ScenarioEdit = (
   scenario: Scenario,
   course: Course,
 ) => Scenario | undefined;
+
+function isOutside(x: number, y: number, rect: DOMRect) {
+  return x < rect.left || x > rect.right || y < rect.top || y > rect.bottom;
+}
 
 export function Dialog({
   title,
@@ -41,13 +46,15 @@ export function Dialog({
   initialInput?: RefObject<HTMLInputElement | null>;
   dismissible?: boolean;
 }) {
+  const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const backdropPress = useRef(false);
   const closing = useRef<Animation | undefined>(undefined);
   useEffect(() => () => closing.current?.cancel(), []);
   function dismiss(immediate = false) {
     const dialog = ref.current;
-    if (!dialog || (!immediate && !dismissible) || closing.current) return;
+    if (!dialog || closing.current) return;
     const finish = () => {
       if (!dialog.isConnected) return;
       if (dialog.open) dialog.close();
@@ -71,14 +78,27 @@ export function Dialog({
       finish();
       return;
     }
+    const { opacity, transform } = getComputedStyle(dialog);
+    dialog.style.setProperty(
+      "--backdrop-exit-opacity",
+      getComputedStyle(dialog, "::backdrop").opacity,
+    );
     dialog.inert = true;
     dialog.dataset.closing = "true";
     const animation = dialog.animate(
       [
-        { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+        {
+          opacity,
+          transform:
+            transform === "none" ? "translate3d(0, 0, 0) scale(1)" : transform,
+        },
         { opacity: 0, transform: "translate3d(0, 8px, 0) scale(0.985)" },
       ],
-      { duration: 150, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      {
+        duration: 150,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        fill: "forwards",
+      },
     );
     closing.current = animation;
     void animation.finished.then(finish, finish);
@@ -103,13 +123,43 @@ export function Dialog({
       ref={ref}
       onCancel={(event) => {
         event.preventDefault();
-        dismiss();
+        if (dismissible) dismiss();
       }}
-      aria-label={title}
+      onPointerDown={(event) => {
+        backdropPress.current =
+          event.target === event.currentTarget &&
+          isOutside(
+            event.clientX,
+            event.clientY,
+            event.currentTarget.getBoundingClientRect(),
+          );
+      }}
+      onPointerCancel={() => {
+        backdropPress.current = false;
+      }}
+      onClick={(event) => {
+        const startedOnBackdrop = backdropPress.current;
+        backdropPress.current = false;
+        if (
+          dismissible &&
+          startedOnBackdrop &&
+          event.detail > 0 &&
+          event.target === event.currentTarget &&
+          isOutside(
+            event.clientX,
+            event.clientY,
+            event.currentTarget.getBoundingClientRect(),
+          ) &&
+          !event.currentTarget.querySelector('[data-dirty="true"]')
+        )
+          dismiss();
+      }}
+      aria-labelledby={titleId}
     >
       <div className="dialog-heading">
-        <h2>{title}</h2>
+        <h2 id={titleId}>{title}</h2>
         <button
+          type="button"
           className="icon"
           onClick={() => dismiss()}
           disabled={!dismissible}
@@ -136,37 +186,53 @@ export function ScoreDialog({
 }) {
   const a = modal.kind === "edit" ? modal.assignment : undefined,
     category = modal.kind === "add" ? modal.category : undefined,
-    score =
-      a &&
-      scenarioScore(
-        a.score,
-        scenario.scores[a.id],
-        scenario.possiblePoints?.[a.id],
-      ),
+    [{ initialEarned, initialPossible }] = useState(() => {
+      const score =
+        a &&
+        scenarioScore(
+          a.score,
+          scenario.scores[a.id],
+          scenario.possiblePoints?.[a.id],
+        );
+      return {
+        initialEarned: score?.earned?.toString() ?? "",
+        initialPossible: a ? (score?.possible?.toString() ?? "") : "100",
+      };
+    }),
     [title, setTitle] = useState(""),
-    [earned, setEarned] = useState(score?.earned?.toString() ?? ""),
+    [earned, setEarned] = useState(initialEarned),
     [earnedDirty, setEarnedDirty] = useState(false),
-    [possible, setPossible] = useState(
-      a ? (score?.possible?.toString() ?? "") : "100",
-    ),
+    [possible, setPossible] = useState(initialPossible),
     [possibleDirty, setPossibleDirty] = useState(false),
     [saving, setSaving] = useState(false),
     [error, setError] = useState(""),
     closeDialog = useRef<(immediate?: boolean) => void>(undefined),
     draftId = useRef<string>(undefined),
     scoreField = useRef<HTMLInputElement>(null);
-  const n = scoreInput(earned),
-    p = scoreInput(possible),
-    valid = a
-      ? (!earnedDirty || n !== undefined) &&
-        (!possibleDirty ||
-          (p !== undefined && p >= 0) ||
-          (a.score.possible === undefined && !possible.trim())) &&
-        (earnedDirty || possibleDirty || n !== undefined)
-      : n !== undefined && !!title.trim() && p !== undefined && p > 0;
-  const hasScoreInput = a
-    ? earned.trim() !== "" || possible.trim() !== ""
-    : earned.trim() !== "" || possible.trim() !== "100";
+  const isDirty = a
+    ? earned !== initialEarned || possible !== initialPossible
+    : title.trim() !== "" || earned !== "" || possible !== "100";
+  const nameId = useId();
+  const scoreId = useId();
+  const totalId = useId();
+  const n = scoreInput(earned);
+  const p = scoreInput(possible);
+  const invalidTotal = a
+    ? possibleDirty &&
+      !(p !== undefined && p >= 0) &&
+      !(a.score.possible === undefined && !possible.trim())
+    : p === undefined || p <= 0;
+  const nameError = !a && !title.trim() ? "Enter a grade name." : "";
+  const scoreError =
+    n === undefined && (!a || earnedDirty || !possibleDirty)
+      ? "Enter a numeric score."
+      : "";
+  const totalError = invalidTotal
+    ? a
+      ? "Enter total points of 0 or higher."
+      : "Enter total points greater than 0."
+    : "";
+  const valid = !nameError && !scoreError && !totalError;
   return (
     <Dialog
       title={
@@ -183,13 +249,10 @@ export function ScoreDialog({
     >
       <form
         className="score-form"
-        onInput={(event) => {
-          event.currentTarget.dataset.dirty = "true";
-        }}
+        data-dirty={isDirty ? "true" : undefined}
         onSubmit={async (e) => {
           e.preventDefault();
           if (!valid || saving) return;
-          const form = e.currentTarget;
           setSaving(true);
           setError("");
           try {
@@ -241,9 +304,7 @@ export function ScoreDialog({
               };
             });
             if (!saved) throw new Error("storageFailed");
-            delete form.dataset.dirty;
-            if (modal.kind === "add") modal.group.open = true;
-            closeDialog.current?.(true);
+            closeDialog.current?.();
           } catch {
             setError(
               "Couldn’t save this grade. Your changes are still here. Try again.",
@@ -253,53 +314,75 @@ export function ScoreDialog({
           }
         }}
       >
-        {!a && (
+        {a ? (
+          <p className="muted dialog-subtitle">{a.title}</p>
+        ) : (
           <label>
-            Name
+            <span id={nameId}>Name</span>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              aria-labelledby={nameId}
+              aria-invalid={!!nameError || undefined}
+              aria-describedby={nameError ? nameId + "-error" : undefined}
               autoFocus
               maxLength={200}
               required
               disabled={saving}
             />
+            {nameError && (
+              <span id={nameId + "-error"} className="score-error">
+                {nameError}
+              </span>
+            )}
           </label>
         )}
         <div className="score-fields">
           <label>
-            Score
+            <span id={scoreId}>Score</span>
             <input
               ref={scoreField}
               inputMode="decimal"
               value={earned}
+              aria-labelledby={scoreId}
+              aria-invalid={!!scoreError || undefined}
+              aria-describedby={scoreError ? scoreId + "-error" : undefined}
               onChange={(e) => {
                 setEarned(e.target.value);
                 setEarnedDirty(true);
               }}
               disabled={saving}
             />
+            {scoreError && (
+              <span id={scoreId + "-error"} className="score-error">
+                {scoreError}
+              </span>
+            )}
           </label>
           <label>
-            Total points
+            <span id={totalId}>Total points</span>
             <input
               inputMode="decimal"
               value={possible}
+              aria-labelledby={totalId}
+              aria-invalid={!!totalError || undefined}
+              aria-describedby={totalError ? totalId + "-error" : undefined}
               onChange={(e) => {
                 setPossible(e.target.value);
                 setPossibleDirty(true);
               }}
               disabled={saving}
             />
+            {totalError && (
+              <span id={totalId + "-error"} className="score-error">
+                {totalError}
+              </span>
+            )}
           </label>
         </div>
-        {hasScoreInput && !valid && (
-          <p className="muted" role="status">
-            {a
-              ? "Enter a numeric score and non-negative total points."
-              : "Enter a name, numeric score, and total points greater than 0."}
-          </p>
-        )}
+        <p className="sr-only" aria-live="polite" aria-atomic="true">
+          {[nameError, scoreError, totalError].filter(Boolean).join(" ")}
+        </p>
         {error && (
           <p role="alert" className="notice error">
             {error}
