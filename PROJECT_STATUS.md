@@ -25,7 +25,11 @@ Grade Progression gives diagonal drags priority once they move at least 8 CSS pi
 
 Buttons and disclosure controls now suppress the focus outline after a pointer action while retaining focus restoration and keyboard outlines. The GPA dialog reproduced the lingering blue outline in WebKit. Headless Chromium and WebKit checks verified that clicking Close returns focus without an outline and pressing Escape restores the keyboard outline. Physical-device verification is pending.
 
-PR #31 merged into `main` as `8c81d49`. The owner Worker serves its `0.2.10` test build `164d38c2e532ea50` at 100% traffic as version `d2c78cff-80ae-4bb6-9e42-f236fb3fb2c6`. The live HTML, service worker, JavaScript and CSS match the tested build byte for byte. Anonymous status is locked and non-cacheable. The latest stable GitHub release is `v0.2.9`. The owner will test this build before deciding when to release it.
+## Latest published stable release — v0.2.10 (December 2, 2026)
+
+The official tag workflow published [v0.2.10](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.10) from PR #31's merge commit `8c81d49`. The earlier draft for `4e8ef98` was archived. The public source archive matched a fresh local package byte for byte, and GitHub provenance verified against the official workflow, tag and commit. The build, 398 unit tests, Chromium and WebKit E2E, and Wrangler dry-run passed. Copies already on an older `0.2.10` build can select `0.2.10` explicitly in the **Update GradeViewer** workflow to apply the published package.
+
+The owner Worker already serves build `164d38c2e532ea50` as version `d2c78cff-80ae-4bb6-9e42-f236fb3fb2c6`. Its HTML, service worker, JavaScript and CSS matched the release build byte for byte. Publishing required no separate Worker deployment. Physical-device and live provider acceptance remain open.
 
 ## Core, Worker, and UI upgrade on dev — December 1, 2026
 
@@ -47,7 +51,7 @@ Verification after the final edits passed: `tsc --noEmit --noUnusedLocals --noUn
 
 All production PWA features, Worker routes/bindings, automatic updates and signed release packaging remain intact. No new stable tag, GitHub release or Cloudflare deployment was triggered by this cleanup.
 
-## Latest published stable release — v0.2.9 (November 30, 2026)
+## Previous stable release — v0.2.9 (November 30, 2026)
 
 [PR #29](https://github.com/fiukewhfkje/GradeViewer/pull/29) merged Infinite Campus background sign-in recovery into `main` as `b8f2d81`, and the signed tag workflow published [v0.2.9](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.9) as latest stable. The [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev) originally served v0.2.9 at 100% traffic (`af6e2259-2e75-4b82-bc16-8329cd6294c2`) with verified public assets, preserved bindings/diagnostics and locked anonymous APIs.
 
