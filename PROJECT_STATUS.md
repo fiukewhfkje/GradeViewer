@@ -13,6 +13,8 @@ Local synthetic verification after all UI and test edits passed strict TypeScrip
 
 Pushed `dev` (`7311bd1`) to `origin/dev` and deployed it to the [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev) (`f0797dd7-1ad5-4696-9dd6-07a7436e5b91`) with existing secrets and bindings (`env.VAULT` CredentialVault Durable Object, `env.BROWSER`, `env.ASSETS`) preserved. Read-only HTTP checks verified `/` (`200 no-cache`, referencing `/assets/index-36BtbRat.js` and `/assets/index-BF38vMFY.css`), `/installation.json` (`200 no-store`), `/assets/index-36BtbRat.js` (`200 immutable`), `/assets/index-BF38vMFY.css` (`200 immutable`), missing `/assets/nonexistent-check.js` (`404 no-store`, `text/plain`), `/api/status` (`200 no-store`), and anonymous same-origin `POST /api/scan/start` (`401 no-store`). No push to `main` (`4e8ef98`), stable tag, or release was created.
 
+The follow-up on `dev` makes the mobile bottom bar opaque in light and dark mode and gives course and assignment menus a rounded outer surface with a separate inner scroller during dismissal. Headless Chromium and WebKit confirmed the opaque bar in both themes, rounded menu corners through dismissal, and menu scrolling in a short viewport. The reported flicker was not reproduced in headless browsers, and physical-device verification is pending. The Worker deployment above predates these changes.
+
 ## Core, Worker, and UI upgrade on dev — December 1, 2026
 
 The `dev` branch upgrades client modules, Worker reliability, asset routing, updater locking, and the UI while preserving version `0.2.9`, IndexedDB schema `1`, updater protocol `1`, and the Experimental CarmenCanvas boundary:

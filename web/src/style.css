@@ -29,7 +29,6 @@
     0 1px 2px rgb(27 26 23 / 0.04), 0 4px 14px -4px rgb(27 26 23 / 0.05);
   --card-shadow-hover:
     0 2px 4px rgb(27 26 23 / 0.05), 0 10px 24px -8px rgb(27 26 23 / 0.1);
-  --nav-glass: rgb(250 248 244 / 0.86);
   --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
   color-scheme: light;
 }
@@ -64,7 +63,6 @@
     --pills-active-bg: var(--surface-subtle);
     --pills-active-shadow:
       0 1px 3px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.08);
-    --nav-glass: rgb(23 23 22 / 0.86);
     color-scheme: dark;
   }
 }
@@ -98,7 +96,6 @@
   --pills-active-bg: var(--surface-subtle);
   --pills-active-shadow:
     0 1px 3px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.08);
-  --nav-glass: rgb(23 23 22 / 0.86);
   color-scheme: dark;
 }
 * {
@@ -1012,15 +1009,20 @@ select {
   inset-block-start: calc(100% + 4px);
   inline-size: min(230px, calc(100vw - 32px));
   min-inline-size: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
   background: var(--popover);
   border: 1px solid var(--popover-line);
   border-radius: 14px;
   box-shadow: 0 12px 32px rgb(0 0 0 / 0.16);
   z-index: 10;
-  padding: 6px;
   transform-origin: top right;
+}
+.menu-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: inherit;
+  padding: 6px;
 }
 .menu[data-side="above"] > .menu-items {
   inset-block-start: auto;
@@ -1068,16 +1070,10 @@ footer {
   left: 0;
   right: 0;
   border-top: 1px solid var(--line);
+  background: var(--sidebar-bg);
   display: flex;
   padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
   z-index: 20;
-}
-@media (width < 1000px) {
-  footer {
-    background: var(--nav-glass);
-    -webkit-backdrop-filter: blur(18px) saturate(160%);
-    backdrop-filter: blur(18px) saturate(160%);
-  }
 }
 footer button {
   display: flex;
@@ -2280,7 +2276,6 @@ settings (min-width: 700px) and (max-width: 788px) {
     padding: 24px 16px 20px;
     border-top: 0;
     border-right: 1px solid var(--line);
-    background: var(--sidebar-bg);
     overflow-y: auto;
   }
   .sidebar-brand {

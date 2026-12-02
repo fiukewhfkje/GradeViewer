@@ -423,7 +423,7 @@ export function Menu({
           });
         }}
       >
-        {children}
+        <div className="menu-scroll">{children}</div>
       </div>
     </details>
   );
