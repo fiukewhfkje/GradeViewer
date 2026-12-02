@@ -1009,20 +1009,15 @@ select {
   inset-block-start: calc(100% + 4px);
   inline-size: min(230px, calc(100vw - 32px));
   min-inline-size: 0;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--popover);
   border: 1px solid var(--popover-line);
   border-radius: 14px;
   box-shadow: 0 12px 32px rgb(0 0 0 / 0.16);
   z-index: 10;
-  transform-origin: top right;
-}
-.menu-scroll {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-radius: inherit;
   padding: 6px;
+  transform-origin: top right;
 }
 .menu[data-side="above"] > .menu-items {
   inset-block-start: auto;
@@ -1398,9 +1393,10 @@ dialog form > p + button {
 }
 
 .assignment-group {
+  --category-radius: 16px;
   position: relative;
   margin-bottom: 14px;
-  border-radius: 16px;
+  border-radius: var(--category-radius);
 }
 .assignment-group-header {
   display: flex;
@@ -1619,16 +1615,34 @@ dialog form > p + button {
   box-shadow: none;
 }
 .assignment-group[data-sliding] > .disclosure-surface {
+  --shadow-bleed: -16px;
   display: block;
   position: absolute;
   inset: -1px;
   z-index: -1;
   pointer-events: none;
+}
+.disclosure-surface::before,
+.disclosure-surface-clip,
+.disclosure-surface-fill {
+  position: absolute;
+  inset: 0;
+}
+.disclosure-surface::before,
+.disclosure-surface-fill {
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--category-radius);
   background: var(--surface);
   box-shadow: var(--card-shadow);
-  transform-origin: top;
+}
+.disclosure-surface::before {
+  content: "";
+  clip-path: inset(
+    var(--shadow-bleed) var(--shadow-bleed) calc(100% - var(--category-radius))
+  );
+}
+.disclosure-surface-clip {
+  clip-path: inset(var(--category-radius) var(--shadow-bleed) var(--shadow-bleed));
 }
 .assignment-group[data-sliding] > .disclosure-clip,
 .password-help > .disclosure-clip {

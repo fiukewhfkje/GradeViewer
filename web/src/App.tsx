@@ -1733,7 +1733,11 @@ export default function App() {
                 {phase && list(c, true, false, group.rows)}
               </div>
             </div>
-            <div className="disclosure-surface" aria-hidden="true" />
+            <div className="disclosure-surface" aria-hidden="true">
+              <div className="disclosure-surface-clip">
+                <div className="disclosure-surface-fill" />
+              </div>
+            </div>
           </div>
         );
       })

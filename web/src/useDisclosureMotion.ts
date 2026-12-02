@@ -81,7 +81,7 @@ export function measureCategoryDisclosure(
   const card = panel.closest<HTMLElement>(".assignment-group");
   const boundary = panel.closest("main");
   const surface = card?.querySelector<HTMLElement>(
-    ":scope > .disclosure-surface",
+    ".disclosure-surface-fill",
   );
   const body = panel.firstElementChild;
   if (
@@ -97,7 +97,6 @@ export function measureCategoryDisclosure(
     if (!panel.isConnected || panel.hidden) return;
     card.dataset.sliding = "";
     const height = panel.getBoundingClientRect().height;
-    const surfaceHeight = card.getBoundingClientRect().height;
     const followers = Array.from(followingRows(card, boundary));
     const previous = categorySlides.get(card);
     const currentBody = previous && getComputedStyle(body);
@@ -123,24 +122,16 @@ export function measureCategoryDisclosure(
       scroller.scrollTop = scrollTop;
     }
 
-    const expanded = { transform: translate(0), opacity: 1 };
-    const collapsed = { transform: translate(-height), opacity: 0 };
-    const fullSize = "scaleY(1)";
-    const shortSize = `scaleY(${(surfaceHeight - height) / surfaceHeight})`;
     const rowStart = open ? -height : 0;
     const rowEnd = open ? 0 : -height;
+    const start = { transform: translate(rowStart), opacity: open ? 0 : 1 };
+    const end = { transform: translate(rowEnd), opacity: open ? 1 : 0 };
     const animations = [
-      body.animate(
-        [
-          bodyStart ?? (open ? collapsed : expanded),
-          open ? expanded : collapsed,
-        ],
-        slideTiming,
-      ),
+      body.animate([bodyStart ?? start, end], slideTiming),
       surface.animate(
         [
-          { transform: surfaceStart ?? (open ? shortSize : fullSize) },
-          { transform: open ? fullSize : shortSize },
+          { transform: surfaceStart ?? start.transform },
+          { transform: end.transform },
         ],
         slideTiming,
       ),
