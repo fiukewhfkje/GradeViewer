@@ -1,0 +1,488 @@
+.gpa-card.gpa-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 58px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.25;
+  transition:
+    box-shadow 160ms var(--motion-ease),
+    border-color 160ms var(--motion-ease),
+    transform 160ms var(--motion-ease);
+}
+
+.gpa-trigger-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gpa-trigger-main strong {
+  font-weight: 650;
+}
+
+.gpa-trigger-meta,
+.gpa-trigger-scores,
+.gpa-trigger-scores > span {
+  display: flex;
+  align-items: center;
+}
+
+.gpa-trigger-meta {
+  flex-shrink: 0;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.gpa-trigger-scores {
+  gap: 7px;
+}
+
+.gpa-trigger-scores > span {
+  gap: 3px;
+}
+
+.gpa-trigger-scores > span + span {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 7px;
+}
+
+.gpa-trigger-scores strong {
+  color: var(--grade-text);
+  font-weight: 650;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gpa-trigger-scores small {
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.gpa-setup-badge {
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: var(--blue-bg);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.gpa-card.gpa-trigger:focus-visible,
+.gpa-grade-picker:has(.gpa-grade-select:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+@media (min-width: 760px) {
+  .gpa-card.gpa-trigger {
+    width: auto;
+    min-height: 46px;
+    padding: 7px 12px 7px 14px;
+    border-radius: 14px;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gpa-card.gpa-trigger:hover {
+    border-color: var(--line-strong);
+    box-shadow: var(--card-shadow-hover);
+  }
+
+  :root:not([data-motion="reduce"]) .gpa-card.gpa-trigger:hover {
+    transform: translateY(-1px);
+  }
+}
+
+dialog:has(.gpa-dialog-body) {
+  width: calc(100% - 32px);
+  max-width: 520px;
+  padding: clamp(16px, 4vw, 24px);
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.gpa-dialog-body,
+.gpa-edit-form,
+.gpa-form-fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.gpa-dialog-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.gpa-dialog-bar > span {
+  overflow-wrap: anywhere;
+}
+
+.gpa-dialog-bar select {
+  width: 100%;
+  min-height: 44px;
+  padding-block: 6px;
+  background: var(--surface-subtle);
+  text-overflow: ellipsis;
+}
+
+.gpa-dialog-bar .gpa-edit-button,
+.gpa-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gpa-dialog-bar .gpa-edit-button {
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.gpa-hero,
+.gpa-course-list,
+.gpa-edit-list,
+.gpa-weighting {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.gpa-hero,
+.gpa-weighting {
+  background: var(--surface-subtle);
+}
+
+.gpa-hero-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+.gpa-stat {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  padding: 12px clamp(9px, 3vw, 14px);
+}
+
+.gpa-stat + .gpa-stat {
+  border-inline-start: 1px solid var(--line);
+}
+
+.gpa-stat-label,
+.gpa-stat-actual {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gpa-stat-label {
+  font-weight: 600;
+}
+
+.gpa-stat-score {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  color: var(--grade-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.gpa-stat-score strong {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.gpa-hero.is-projected .gpa-stat-score {
+  color: var(--blue);
+}
+
+.gpa-delta {
+  border-radius: 999px;
+  padding: 2px 5px;
+  background: var(--blue-bg);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.gpa-whatif-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 13px 13px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gpa-hero.is-projected .gpa-whatif-bar {
+  padding-block: 0;
+  padding-inline-end: 4px;
+  background: var(--blue-bg);
+  color: var(--blue);
+}
+
+.gpa-reset {
+  flex-shrink: 0;
+}
+
+.gpa-dialog-body .gpa-partial {
+  font-size: 12px;
+}
+
+.gpa-course-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--surface);
+}
+
+.gpa-course-list > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px 7px 12px;
+}
+
+.gpa-course-list > li + li,
+.gpa-edit-course + .gpa-edit-course {
+  border-top: 1px solid var(--line);
+}
+
+.gpa-course-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gpa-course-info strong,
+.gpa-edit-course-title {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.gpa-course-info small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gpa-course-grade {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  max-width: 45%;
+}
+
+.gpa-grade-origin,
+.gpa-grade-static {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.gpa-grade-origin {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gpa-grade-static {
+  padding-inline: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.gpa-grade-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 66px;
+  max-width: 100%;
+  height: 40px;
+  padding-inline: 9px;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.gpa-grade-picker.is-projected {
+  border-color: var(--blue);
+  background: var(--blue-bg);
+  color: var(--blue);
+}
+
+.gpa-grade-picker svg {
+  flex-shrink: 0;
+}
+
+.gpa-grade-pill-label {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gpa-grade-picker .gpa-grade-select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .gpa-grade-picker {
+    height: 44px;
+  }
+}
+
+.gpa-dialog-body .gpa-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gpa-footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  color: var(--blue);
+}
+
+.gpa-edit-intro {
+  overflow-wrap: anywhere;
+}
+
+.gpa-edit-intro p {
+  margin-top: 2px;
+}
+
+.gpa-edit-form .notice {
+  margin: 0;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.gpa-form-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.gpa-weighting {
+  padding-inline: 12px;
+}
+
+.gpa-edit-course {
+  padding: 8px 12px 12px;
+}
+
+.gpa-edit-course-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 10px;
+}
+
+.gpa-edit-course-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gpa-edit-course-header .gpa-check {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.gpa-edit-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+  gap: 8px;
+  transition: opacity 150ms ease;
+}
+
+.gpa-edit-course:has(input[name$=":exclude"]:checked) .gpa-edit-fields {
+  opacity: 0.45;
+}
+
+.gpa-edit-fields label {
+  min-width: 0;
+  margin: 0;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gpa-edit-fields label[hidden] {
+  display: none;
+}
+
+.gpa-edit-fields :is(select, input) {
+  width: 100%;
+  min-height: 44px;
+  padding-block: 6px;
+  background: var(--surface-subtle);
+}
+
+.gpa-edit-form .button-row {
+  position: sticky;
+  bottom: calc(-1 * clamp(16px, 4vw, 24px));
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding: 12px 0 clamp(16px, 4vw, 24px);
+  margin: 4px 0 calc(-1 * clamp(16px, 4vw, 24px));
+  z-index: 2;
+}
+
+.gpa-edit-form .button-row > button {
+  min-width: 0;
+  padding-inline: 10px;
+}
+
+.gpa-edit-form .button-row > .secondary {
+  flex: 0 1 32%;
+  border: 1px solid var(--line);
+}
+
+@media (max-width: 420px) {
+  .gpa-edit-course-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

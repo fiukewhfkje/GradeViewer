@@ -169,7 +169,7 @@ export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
       if (
         !(details instanceof HTMLDetailsElement) ||
         !details.matches(
-          ".settings-provider, .assignment-group, .gpa-card, .password-help",
+          ".settings-provider, .assignment-group, .password-help",
         ) ||
         document.documentElement.dataset.motion === "reduce" ||
         !details.animate
