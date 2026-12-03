@@ -136,10 +136,13 @@ export function updateMessage(
   }
   return "You’re up to date." + setup;
 }
-export async function readInstallation(): Promise<Installation> {
+export async function readInstallation(
+  signal?: AbortSignal,
+): Promise<Installation> {
+  const timeout = AbortSignal.timeout(10_000);
   const response = await fetch("/installation.json", {
     cache: "no-store",
-    signal: AbortSignal.timeout(10000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (!response.ok) throw new Error("Deployment information unavailable.");
   const value = (await response.json()) as Installation;
@@ -202,12 +205,15 @@ export async function activateAppUpdate(
   reload();
 }
 
-export async function isNewAppShell(worker: ServiceWorker) {
+export async function isNewAppShell(
+  worker: ServiceWorker,
+  signal?: AbortSignal,
+) {
   if (!["installed", "activating", "activated"].includes(worker.state))
     return false;
   const current = pageBuild();
   if (!current) return true;
-  const build = await shellBuild(worker);
+  const build = await shellBuild(worker, signal);
   return build !== undefined && build !== current;
 }
 
@@ -217,16 +223,20 @@ function pageBuild() {
   )?.content;
 }
 
-function shellBuild(worker: ServiceWorker) {
+function shellBuild(worker: ServiceWorker, signal?: AbortSignal) {
   return new Promise<string | undefined>((resolve) => {
     const channel = new MessageChannel();
     const finish = (build?: string) => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
       channel.port1.close();
       channel.port2.close();
       resolve(build);
     };
+    const aborted = () => finish();
     const timer = setTimeout(finish, 3000);
+    if (signal?.aborted) return aborted();
+    signal?.addEventListener("abort", aborted, { once: true });
     channel.port1.onmessage = (event) =>
       finish(
         typeof event.data?.build === "string" ? event.data.build : undefined,
@@ -258,18 +268,23 @@ export async function checkForAppUpdate(
   container = typeof navigator !== "undefined"
     ? navigator.serviceWorker
     : undefined,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   if (registration.waiting) return registration.waiting;
   await registration.update();
+  signal?.throwIfAborted();
   if (registration.waiting) return registration.waiting;
   const worker = registration.installing;
   if (worker)
     await new Promise<void>((resolve, reject) => {
       const finish = (error?: Error) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", aborted);
         worker.removeEventListener("statechange", changed);
         error ? reject(error) : resolve();
       };
+      const aborted = () => finish(new Error("Update check aborted"));
       const changed = () => {
         if (worker.state === "installed" || worker.state === "activated")
           finish();
@@ -281,6 +296,7 @@ export async function checkForAppUpdate(
         20000,
       );
       worker.addEventListener("statechange", changed);
+      signal?.addEventListener("abort", aborted, { once: true });
       changed();
     });
   if (registration.waiting) return registration.waiting;
@@ -288,7 +304,7 @@ export async function checkForAppUpdate(
   if (
     controller &&
     pageBuild() &&
-    (await isNewAppShell(controller)) &&
+    (await isNewAppShell(controller, signal)) &&
     container?.controller === controller
   )
     return controller;

@@ -55,18 +55,23 @@ export interface Status {
   committedScan?: string;
   cooldown?: number;
 }
-export async function api<T>(path: string, data?: unknown): Promise<T> {
+export async function api<T>(
+  path: string,
+  data?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   let response: Response;
   try {
+    const timeout = AbortSignal.timeout(
+      /^(campus|carmen)\/start$/.test(path) ? 75_000 : 35_000,
+    );
     response = await fetch("/api/" + path, {
       method: data === undefined ? "GET" : "POST",
       credentials: "same-origin",
       headers: data === undefined ? {} : { "Content-Type": "application/json" },
       body: data === undefined ? undefined : JSON.stringify(data),
       cache: "no-store",
-      signal: AbortSignal.timeout(
-        /^(campus|carmen)\/start$/.test(path) ? 75_000 : 35_000,
-      ),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   } catch {
     throw new RequestError("networkUnavailable");

@@ -126,9 +126,11 @@ import {
   readInstallation,
   updateMessage as describeUpdate,
   updateDispatchMessage,
+  updatingProgressMessage,
   type Installation,
   type OfficialRelease,
   type UpdateDispatchResult,
+  type UpdateWorkflowStatus,
 } from "./updates";
 import { PullRefresh } from "./PullRefresh";
 import {
@@ -241,9 +243,13 @@ export default function App() {
     [switchingLms, setSwitchingLms] = useState(false),
     [applyingUpdate, setApplyingUpdate] = useState(false),
     [updateMessage, setUpdateMessage] = useState(""),
-    [updateWorkflow, setUpdateWorkflow] = useState<{
-      url: string;
-      requested: boolean;
+    [updateWorkflowUrl, setUpdateWorkflowUrl] = useState<string>(),
+    [updatingCopy, setUpdatingCopy] = useState<{
+      version: string;
+      phase: "running" | "deploying";
+      account?: string;
+      startedAt: number;
+      dispatchedAfter?: number;
     }>(),
     [installation, setInstallation] = useState<Installation>();
   const [finalOpen, setFinalOpen] = useState(false);
@@ -412,11 +418,14 @@ export default function App() {
     flight.current = undefined;
     setRetryRunning(false);
     setBusy(false);
+    setCheckingUpdate(false);
+    setUpdatingCopy(undefined);
   }
   function hideCache() {
     invalidateRefresh();
     setError(undefined);
-    setUpdateWorkflow(undefined);
+    setUpdateWorkflowUrl(undefined);
+    setUpdateMessage("");
     setSchoologyCheck(undefined);
     setCachedUntil(undefined);
     setFresh(false);
@@ -1149,6 +1158,143 @@ export default function App() {
       carmenWindow.current = null;
     };
   }, []);
+  const updateAccount = status?.account;
+  const updateAuthenticated = status?.authenticated;
+  const updateSessionExpires = status?.sessionExpires;
+  useLayoutEffect(() => {
+    if (!updatingCopy) return;
+    if (
+      update ||
+      !updateAuthenticated ||
+      updateAccount !== updatingCopy.account
+    ) {
+      setUpdatingCopy(undefined);
+      return;
+    }
+
+    const { phase, version: target, startedAt, dispatchedAfter } = updatingCopy;
+    const interval = 15_000;
+    const cap = startedAt + 240_000;
+    const deadline = Math.min(cap, updateSessionExpires ?? cap);
+    const operation = cacheGeneration.current;
+    const scope = new AbortController();
+    let request: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let nextCheck = phase === "running" ? startedAt + interval : Date.now();
+    const sameOperation = () => cacheGeneration.current === operation;
+    const visibleOnline = () =>
+      document.visibilityState === "visible" && navigator.onLine;
+    const stop = () => {
+      scope.abort();
+      request?.abort();
+      clearTimeout(timer);
+      clearTimeout(expiry);
+    };
+    const finish = (message?: string) => {
+      stop();
+      setUpdatingCopy(undefined);
+      if (message) setUpdateMessage(message);
+    };
+    const expire = () => {
+      if (sameOperation())
+        finish(
+          Date.now() >= cap
+            ? updatingProgressMessage(target, "timeout")
+            : undefined,
+        );
+      else stop();
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      if (scope.signal.aborted || !sameOperation()) return;
+      if (Date.now() >= deadline) return expire();
+      if (!visibleOnline()) {
+        request?.abort();
+        return;
+      }
+      if (!request)
+        timer = setTimeout(
+          () => void poll(),
+          Math.max(0, nextCheck - Date.now()),
+        );
+    };
+    const poll = async () => {
+      if (!visibleOnline() || !sameOperation() || Date.now() >= deadline)
+        return schedule();
+      const { signal } = (request = new AbortController());
+      nextCheck = Date.now() + interval;
+      const current = () =>
+        !signal.aborted &&
+        sameOperation() &&
+        visibleOnline() &&
+        Date.now() < deadline;
+      try {
+        const registration = await navigator.serviceWorker?.getRegistration();
+        if (!current()) return;
+        if (registration?.waiting) {
+          setUpdate(registration.waiting);
+          finish();
+          return;
+        }
+        if (phase === "running") {
+          const workflow = await api<UpdateWorkflowStatus>(
+            "updates/status",
+            undefined,
+            signal,
+          );
+          if (!current() || workflow.state === "running") return;
+          const previousRun =
+            dispatchedAfter !== undefined &&
+            workflow.updatedAt &&
+            Date.parse(workflow.updatedAt) < dispatchedAfter;
+          if (!previousRun && workflow.state === "failed") {
+            finish(updatingProgressMessage(target, "failed"));
+            return;
+          }
+          if (!previousRun && workflow.state === "succeeded") {
+            setUpdatingCopy({ ...updatingCopy, phase: "deploying" });
+            return;
+          }
+        }
+        const [deployed, shell] = await Promise.allSettled([
+          readInstallation(signal),
+          registration && checkForAppUpdate(registration, undefined, signal),
+        ]);
+        if (!current()) return;
+        if (deployed.status === "fulfilled") setInstallation(deployed.value);
+        if (shell.status === "fulfilled" && shell.value) {
+          setUpdate(shell.value);
+          finish();
+        } else if (
+          phase === "running" &&
+          deployed.status === "fulfilled" &&
+          deployed.value.version !== version
+        ) {
+          setUpdatingCopy({ ...updatingCopy, phase: "deploying" });
+        }
+      } catch (error) {
+        if (current() && error instanceof RequestError && error.status === 401)
+          finish();
+      } finally {
+        request = undefined;
+        schedule();
+      }
+    };
+    const expiry = setTimeout(expire, Math.max(0, deadline - Date.now()));
+    document.addEventListener("visibilitychange", schedule, {
+      signal: scope.signal,
+    });
+    window.addEventListener("online", schedule, { signal: scope.signal });
+    window.addEventListener("offline", schedule, { signal: scope.signal });
+    schedule();
+    return stop;
+  }, [
+    updatingCopy,
+    update,
+    updateAuthenticated,
+    updateAccount,
+    updateSessionExpires,
+  ]);
   useEffect(() => {
     if (!passwordChanged) return;
     const timer = setTimeout(() => setPasswordChanged(false), 5000);
@@ -1992,12 +2138,13 @@ export default function App() {
     }
   }
   async function checkUpdates() {
-    if (checkingUpdate) return;
+    if (checkingUpdate || updatingCopy) return;
     setCheckingUpdate(true);
     setUpdateMessage("");
-    setUpdateWorkflow(undefined);
+    setUpdateWorkflowUrl(undefined);
     setUpdateProblem("");
     const operation = cacheGeneration.current;
+    const current = () => operation === cacheGeneration.current;
     try {
       if (!navigator.onLine) throw new RequestError("networkUnavailable");
       const registration =
@@ -2012,6 +2159,7 @@ export default function App() {
         deployment,
         readOfficialRelease(installation, deployment, api<OfficialRelease>),
       ]);
+      if (!current()) return;
       const worker = shell.status === "fulfilled" ? shell.value : undefined;
       if (deployed.status === "fulfilled") setInstallation(deployed.value);
       if (worker) {
@@ -2039,38 +2187,49 @@ export default function App() {
           if (latest?.authenticated && latest.account === status.account)
             dispatch = latest.updateDispatch;
         }
-        if (!dispatch || operation !== cacheGeneration.current) return;
+        if (!dispatch || !current()) return;
         if (registration?.waiting) {
           setUpdate(registration.waiting);
           return;
         }
-        if (dispatch.workflowUrl)
-          setUpdateWorkflow({ url: dispatch.workflowUrl, requested: false });
-        if (dispatch.configured) {
-          const result = await api<UpdateDispatchResult>("updates/dispatch", {
-            channel: installed.channel ?? "stable",
-            currentVersion: version,
-          }).catch(() => undefined);
-          if (!result || operation !== cacheGeneration.current) return;
+        if (!dispatch.configured) {
+          setUpdateWorkflowUrl(dispatch.workflowUrl);
+          return;
+        }
+        const dispatchedAfter = Math.floor(Date.now() / 1000) * 1000;
+        const result = await api<UpdateDispatchResult>("updates/dispatch", {
+          channel: installed.channel ?? "stable",
+          currentVersion: version,
+        }).catch((): UpdateDispatchResult => ({ status: "unavailable" }));
+        if (!current()) return;
+        if (
+          result.status === "dispatched" ||
+          result.status === "alreadyRunning"
+        ) {
+          setUpdateMessage("");
+          setUpdatingCopy({
+            version: result.version ?? release.version,
+            phase: "running",
+            account: status.account,
+            startedAt: Date.now(),
+            dispatchedAfter:
+              result.status === "dispatched" ? dispatchedAfter : undefined,
+          });
+        } else {
           setUpdateMessage(updateDispatchMessage(release.version, result));
-          const url = result.workflowUrl ?? dispatch.workflowUrl;
-          if (url)
-            setUpdateWorkflow({
-              url,
-              requested:
-                result.status === "dispatched" ||
-                result.status === "alreadyRunning",
-            });
+          if (result.status !== "upToDate")
+            setUpdateWorkflowUrl(result.workflowUrl ?? dispatch.workflowUrl);
         }
       }
     } catch (error) {
+      if (!current()) return;
       setUpdateMessage(
         isOffline(error)
           ? "Offline right now — check again when you’re connected."
           : "Couldn’t check official releases or your deployment. Try again; your saved data is retained.",
       );
     } finally {
-      setCheckingUpdate(false);
+      if (current()) setCheckingUpdate(false);
     }
   }
   async function disconnect() {
@@ -2182,6 +2341,14 @@ export default function App() {
     return () => animation.cancel();
   }, [period, selected, view]);
   const locked = !status?.authenticated && !cachedUnlocked;
+  const updateProgress =
+    !update &&
+    updatingCopy &&
+    status?.authenticated &&
+    updatingCopy.account === status.account
+      ? updatingCopy
+      : undefined;
+  const updateBusy = checkingUpdate || applyingUpdate || !!updateProgress;
   useLayoutEffect(() => {
     const selector = nextFocus.current;
     if (!selector) return;
@@ -2681,7 +2848,7 @@ export default function App() {
                                       }
                                     >
                                       {schoologyHealth === "offline" && (
-                                        <p className="settings-description">
+                                        <p className="schoology-offline-note">
                                           Your Schoology connection is saved.
                                           Check again when you have a
                                           connection.
@@ -2695,13 +2862,15 @@ export default function App() {
                                         <span className="settings-icon">
                                           <User size={20} aria-hidden="true" />
                                         </span>
-                                        <strong>Schoology</strong>
-                                        <span
-                                          className="connection"
-                                          data-health="neutral"
-                                        >
-                                          <span className="status-dot" />
-                                          Set up
+                                        <span className="connection-labels">
+                                          <strong>Schoology</strong>
+                                          <span
+                                            className="connection"
+                                            data-health="neutral"
+                                          >
+                                            <span className="status-dot" />
+                                            Set up
+                                          </span>
                                         </span>
                                       </div>
                                       {schoologyForm}
@@ -2966,30 +3135,40 @@ export default function App() {
                         <section className="settings-group app-actions">
                           <h2>App</h2>
                           <div className="settings-card">
-                            <div
-                              className="app-update-row"
-                              data-feedback={
-                                Boolean(
-                                  checkingUpdate ||
-                                  applyingUpdate ||
-                                  update ||
-                                  updateMessage,
-                                )
-                                  ? "true"
-                                  : undefined
-                              }
-                            >
+                            <div className="app-update-row">
                               <span
                                 className="app-update-icon"
                                 aria-hidden="true"
                               >
-                                {checkingUpdate || applyingUpdate ? (
+                                {updateBusy ? (
                                   <LoadingIndicator size={18} />
                                 ) : (
                                   <Download size={18} />
                                 )}
                               </span>
                               <div className="app-update-copy">
+                                <button
+                                  className="update-action"
+                                  aria-disabled={
+                                    updateBusy || !!modal || (!!update && busy)
+                                  }
+                                  onClick={(event) => {
+                                    if (
+                                      event.currentTarget.getAttribute(
+                                        "aria-disabled",
+                                      ) === "true"
+                                    )
+                                      return;
+                                    if (update) void activateUpdate();
+                                    else void checkUpdates();
+                                  }}
+                                  aria-busy={updateBusy}
+                                  aria-label={
+                                    update ? "Update now" : "Check for updates"
+                                  }
+                                >
+                                  {update ? "Update now" : "Check"}
+                                </button>
                                 <strong>
                                   {update ? "Update ready" : "App updates"}
                                 </strong>
@@ -2997,26 +3176,28 @@ export default function App() {
                                   <p className="update-result" role="status">
                                     {applyingUpdate
                                       ? "Installing your update…"
-                                      : checkingUpdate
-                                        ? "Checking for updates…"
-                                        : update
-                                          ? updateProblem ||
-                                            "Reload to install."
-                                          : updateMessage ||
-                                            `Version ${version}`}
+                                      : update
+                                        ? updateProblem || "Reload to install."
+                                        : checkingUpdate
+                                          ? "Checking for updates…"
+                                          : updateProgress
+                                            ? updatingProgressMessage(
+                                                updateProgress.version,
+                                                updateProgress.phase,
+                                              )
+                                            : updateMessage ||
+                                              `Version ${version}`}
                                   </p>
                                   {status?.authenticated &&
                                     !update &&
-                                    !checkingUpdate &&
-                                    updateWorkflow && (
+                                    !updateBusy &&
+                                    updateWorkflowUrl && (
                                       <a
-                                        href={updateWorkflow.url}
+                                        href={updateWorkflowUrl}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                       >
-                                        {updateWorkflow.requested
-                                          ? "View workflow on GitHub"
-                                          : "Run update on GitHub"}
+                                        Run update on GitHub
                                         <ExternalLink
                                           size={14}
                                           aria-hidden="true"
@@ -3025,31 +3206,6 @@ export default function App() {
                                     )}
                                 </div>
                               </div>
-                              <button
-                                className="update-action"
-                                aria-disabled={
-                                  checkingUpdate ||
-                                  applyingUpdate ||
-                                  !!modal ||
-                                  (!!update && busy)
-                                }
-                                onClick={(event) => {
-                                  if (
-                                    event.currentTarget.getAttribute(
-                                      "aria-disabled",
-                                    ) === "true"
-                                  )
-                                    return;
-                                  if (update) void activateUpdate();
-                                  else void checkUpdates();
-                                }}
-                                aria-busy={checkingUpdate || applyingUpdate}
-                                aria-label={
-                                  update ? "Update now" : "Check for updates"
-                                }
-                              >
-                                {update ? "Update now" : "Check"}
-                              </button>
                             </div>
                             {(status?.authenticated || cachedUnlocked) && (
                               <button

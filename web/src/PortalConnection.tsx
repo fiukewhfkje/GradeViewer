@@ -64,13 +64,17 @@ export function ConnectionDisclosure({
         onClick={disclosure.toggle}
       >
         <span className="settings-icon">{icon}</span>
-        <strong>
-          {title}
-          {experimental && <small className="carmen-label">Experimental</small>}
-        </strong>
-        <span className="connection" data-health={tone}>
-          <span className="status-dot" />
-          {label}
+        <span className="connection-labels">
+          <strong>
+            {title}
+            {experimental && (
+              <small className="carmen-label">Experimental</small>
+            )}
+          </strong>
+          <span className="connection" data-health={tone}>
+            <span className="status-dot" />
+            {label}
+          </span>
         </span>
         <span className="provider-chevron" aria-hidden="true">
           <ChevronDown size={16} />
@@ -253,6 +257,12 @@ export function PortalConnection({
     onSignInChange({ login: pending, opened: false });
   }
   const count = status?.selected.length ?? 0;
+  const phoneSignIn = !disabled && (
+    <p className="portal-description portal-phone-sign-in">
+      Use a computer to sign in if the phone keyboard doesn’t open. Then reopen
+      GradeViewer here to use the same connection.
+    </p>
+  );
   return (
     <ConnectionDisclosure
       title={title}
@@ -270,16 +280,11 @@ export function PortalConnection({
       open={open}
       onToggle={onToggle}
     >
-      <div aria-busy={busy}>
+      <div className="portal-panels" aria-busy={busy}>
         {children}
-        {!disabled && (login || needsReconnect || !status?.connected) && (
-          <p className="portal-description portal-phone-sign-in">
-            Use a computer to sign in if the phone keyboard doesn’t open. Then
-            reopen GradeViewer here to use the same connection.
-          </p>
-        )}
         {login ? (
           <div className="portal-body">
+            {phoneSignIn}
             <div className="portal-login-note">
               <LogIn size={22} aria-hidden="true" />
               <div>
@@ -505,6 +510,7 @@ export function PortalConnection({
               </button>
             )}
             <div className="portal-body">
+              {needsReconnect && phoneSignIn}
               {!carmen && needsReconnect && !message && (
                 <p className="portal-reconnect-note" role="alert">
                   {status.recentOutage === "maintenance"
@@ -555,6 +561,7 @@ export function PortalConnection({
                   ? "Connect Schoology first to add Infinite Campus classes."
                   : "Find your district and sign in to add classes that only use Infinite Campus. The temporary sign-in browser closes when you finish."}
             </p>
+            {phoneSignIn}
             <button
               ref={connectButton}
               className="primary portal-connect"

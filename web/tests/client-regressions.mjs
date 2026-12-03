@@ -171,7 +171,7 @@ try {
   );
 
   await check(
-    "CarmenCanvas stays on one line above Ready to sign in at 375×667",
+    "CarmenCanvas keeps its title on one line as the sign-in badge wraps",
     async (page) => {
       await page.setViewportSize({ width: 375, height: 667 });
       await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -184,20 +184,27 @@ try {
         .click();
       await heading.getByText("Ready to sign in", { exact: true }).waitFor();
       await heading.getByText("Experimental", { exact: true }).waitFor();
-      assert.deepEqual(
-        await heading.evaluate((node) => {
-          const title = new Range();
-          title.selectNodeContents(node.querySelector("strong").firstChild);
-          const status = node
-            .querySelector(".connection")
-            .getBoundingClientRect();
-          return [
-            title.getClientRects().length,
-            title.getBoundingClientRect().bottom <= status.top,
-          ];
-        }),
-        [1, true],
-      );
+      for (const [width, wraps] of [
+        [375, false],
+        [320, true],
+      ]) {
+        await page.setViewportSize({ width, height: 667 });
+        assert.deepEqual(
+          await heading.evaluate((node) => {
+            const title = new Range();
+            title.selectNodeContents(node.querySelector("strong").firstChild);
+            const status = node
+              .querySelector(".connection")
+              .getBoundingClientRect();
+            return [
+              title.getClientRects().length,
+              title.getBoundingClientRect().bottom <= status.top,
+              node.scrollWidth === node.clientWidth,
+            ];
+          }),
+          [1, wraps, true],
+        );
+      }
     },
   );
 
@@ -805,10 +812,17 @@ try {
         true,
       );
       await page.keyboard.press("Tab");
-      assert.equal(
-        await card.locator(".assignment .menu summary").first()
-          .evaluate((node) => node === document.activeElement),
-        true,
+      const menu = card.locator(".assignment .menu summary").first();
+      assert.deepEqual(
+        await menu.evaluate((node) => {
+          const indicator = getComputedStyle(node, "::after");
+          return [
+            node === document.activeElement,
+            indicator.borderTopWidth,
+            indicator.borderRadius,
+          ];
+        }),
+        [true, "3px", "12px"],
       );
     },
     async () => false,

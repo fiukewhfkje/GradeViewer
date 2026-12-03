@@ -35,6 +35,7 @@ const motionChecks = new Set([
   "appearance controls follow the device, persist overrides, and reduce motion",
   "connection disclosures slide and reverse without animating phone layout",
   "Settings disclosure corners and intent survive full motion and tab switches",
+  "Settings and course controls keep rounded keyboard focus through pointer use",
   "navigation motion preserves open edits and honors reduced motion",
   "loading orbit follows real work and navigation surfaces honor reduced motion",
 ]);
@@ -1079,6 +1080,8 @@ try {
               );
               node.click();
               const slide = fill.getAnimations()[0];
+              const chevron = node.querySelector(".provider-chevron");
+              const seam = node.nextElementSibling;
               const animations = card
                 .closest("main")
                 .getAnimations({ subtree: true });
@@ -1092,6 +1095,9 @@ try {
                 const transform = new DOMMatrixReadOnly(
                   getComputedStyle(fill).transform,
                 );
+                const glyph =
+                  chevron &&
+                  new DOMMatrixReadOnly(getComputedStyle(chevron).transform);
                 frames.push({
                   top: surface.getBoundingClientRect().top,
                   bottom: fill.getBoundingClientRect().bottom,
@@ -1099,6 +1105,12 @@ try {
                   cap: getComputedStyle(surface, "::before")
                     .borderTopLeftRadius,
                   foot: getComputedStyle(fill).borderBottomLeftRadius,
+                  glyph: glyph && [glyph.a, glyph.b, glyph.c, glyph.d],
+                  seam: chevron && [
+                    seam.getBoundingClientRect().top -
+                      node.getBoundingClientRect().bottom,
+                    getComputedStyle(seam, "::before").borderTopWidth,
+                  ],
                 });
               }
               const keyframes = slide.effect
@@ -1119,12 +1131,24 @@ try {
               assert.deepEqual(frame.size, [1, 1]);
               assert.equal(frame.cap, "18px");
               assert.equal(frame.foot, "18px");
+              if (view === settings) {
+                assert.deepEqual(frame.glyph.slice(0, 3), [1, 0, 0]);
+                assert.deepEqual(frame.seam, [0, "1px"]);
+              }
               if (index)
                 assert.ok(
                   opening
                     ? frame.bottom > samples.frames[index - 1].bottom
                     : frame.bottom < samples.frames[index - 1].bottom,
                 );
+            }
+            if (view === settings) {
+              const scales = samples.frames.map((frame) => frame.glyph[3]);
+              assert.equal(scales[0], opening ? 1 : -1);
+              assert.equal(scales.at(-1), opening ? -1 : 1);
+              assert.ok(
+                scales.slice(1, -1).some((scale) => Math.abs(scale) < 1),
+              );
             }
             await settleMotion(view);
           }
@@ -1135,6 +1159,42 @@ try {
         const carmen = settings.locator(".settings-provider > summary", {
           hasText: "CarmenCanvas",
         });
+        for (const width of [320, 390, 768, 1280]) {
+          await settings.setViewportSize({ width, height: 900 });
+          const headings = await settings
+            .locator(".connection-heading")
+            .evaluateAll((nodes) =>
+              nodes.map((node) => {
+                const title = node.querySelector("strong");
+                const badge = node.querySelector(".connection");
+                const row = node.getBoundingClientRect();
+                const titleBox = title.getBoundingClientRect();
+                const badgeBox = badge.getBoundingClientRect();
+                return {
+                  height: row.height,
+                  inline:
+                    badgeBox.left >= titleBox.right &&
+                    Math.abs(
+                      badgeBox.top +
+                        badgeBox.height / 2 -
+                        (titleBox.top + titleBox.height / 2),
+                    ) < 1,
+                  fits:
+                    node.scrollWidth === node.clientWidth &&
+                    row.right <= innerWidth,
+                };
+              }),
+            );
+          assert.equal(headings.length, 3);
+          for (const row of headings) {
+            assert.ok(
+              Math.abs(row.height - 72) <= 1,
+              `${width}px: ${JSON.stringify(row)}`,
+            );
+            assert.equal(row.inline, true);
+            assert.equal(row.fits, true);
+          }
+        }
         await schoology.hover();
         for (const color of ["light", "dark"]) {
           await settings.emulateMedia({ colorScheme: color });
@@ -1151,7 +1211,16 @@ try {
             ),
             "17px",
           );
-          await carmen.click();
+          const opening = await carmen.evaluate((node) => {
+            node.click();
+            const style = getComputedStyle(node);
+            return [
+              node.parentElement.dataset.disclosureOpen,
+              style.borderEndStartRadius,
+              style.borderEndEndRadius,
+            ];
+          });
+          assert.deepEqual(opening, ["true", "0px", "0px"]);
           await settleMotion(settings);
           assert.equal(
             await carmen.evaluate(
@@ -1235,6 +1304,231 @@ try {
       } finally {
         await connected.close();
         await locked.close();
+      }
+    },
+  );
+  await check(
+    "Settings and course controls keep rounded keyboard focus through pointer use",
+    async () => {
+      for (const hasTouch of [false, true]) {
+        const preview = await browser.newContext({
+          viewport: { width: 390, height: 844 },
+          ignoreHTTPSErrors: true,
+          hasTouch,
+          reducedMotion: "reduce",
+        });
+        try {
+          await preview.request.post(base + "/api/login", {
+            headers: { Origin: base },
+            data: { password: "synthetic-owner-password-for-tests-only" },
+          });
+          const view = await preview.newPage();
+          await view.goto(base);
+          await view.locator(".courses").waitFor();
+          await view.evaluate(() => {
+            const ring = (node) => {
+              const outline = getComputedStyle(node);
+              const inset = getComputedStyle(node, "::after");
+              const custom =
+                inset.content !== "none" && inset.borderTopStyle === "solid";
+              const paint = custom ? inset : outline;
+              return {
+                visible: custom || outline.outlineStyle !== "none",
+                radius: [
+                  paint.borderTopLeftRadius,
+                  paint.borderTopRightRadius,
+                  paint.borderBottomLeftRadius,
+                  paint.borderBottomRightRadius,
+                ].map(parseFloat),
+              };
+            };
+            window.focusRing = ring;
+            document.addEventListener(
+              "pointerdown",
+              () => {
+                window.ringOnPress = ring(document.activeElement).visible;
+              },
+              true,
+            );
+          });
+          const keyboard = async (control) => {
+            await view.keyboard.press("Tab");
+            await control.focus();
+            const { visible, radius } = await control.evaluate((node) =>
+              window.focusRing(node),
+            );
+            assert.ok(
+              visible && radius.every((value) => value > 0),
+              JSON.stringify({ visible, radius }),
+            );
+          };
+          const activate = async (control) => {
+            if (hasTouch) await control.tap();
+            else await control.click();
+          };
+          const pointer = async (control) => {
+            await keyboard(control);
+            await activate(control);
+            assert.equal(await view.evaluate(() => window.ringOnPress), false);
+            assert.equal(
+              await view.evaluate(
+                () =>
+                  document.activeElement.matches("button, a, summary") &&
+                  window.focusRing(document.activeElement).visible,
+              ),
+              false,
+            );
+          };
+          const settings = view.getByRole("button", {
+            name: "Settings",
+            exact: true,
+          });
+          await settings.click();
+          const schoology = view.locator(".settings-provider > summary", {
+            hasText: "Schoology",
+          });
+          await pointer(schoology);
+          const updateConnection = view.getByRole("button", {
+            name: "Update connection",
+            exact: true,
+          });
+          const disconnect = view.getByRole("button", {
+            name: "Disconnect",
+            exact: true,
+          });
+          await keyboard(disconnect);
+          await pointer(updateConnection);
+          const keysLink = view.getByRole("link", {
+            name: "Get my Schoology keys",
+          });
+          await keysLink.evaluate((node) =>
+            node.addEventListener("click", (event) => event.preventDefault(), {
+              once: true,
+            }),
+          );
+          await pointer(keysLink);
+          await pointer(
+            view.getByRole("button", { name: "Cancel", exact: true }),
+          );
+          assert.equal(
+            await updateConnection.evaluate(
+              (node) => window.focusRing(node).visible,
+            ),
+            false,
+          );
+
+          const changePassword = view.getByRole("button", {
+            name: "Change app password",
+            exact: true,
+          });
+          const lock = view.getByRole("button", {
+            name: "Lock app",
+            exact: true,
+          });
+          const install = view.getByRole("button", {
+            name: "Add to Home Screen",
+            exact: true,
+          });
+          const refresh = view
+            .locator(".app-actions")
+            .getByRole("button", { name: "Refresh grades", exact: true });
+          for (const [control, radii] of [
+            [changePassword, ["17px", "0px"]],
+            [lock, ["0px", "17px"]],
+            [install, ["0px", "17px"]],
+            [refresh, ["0px", "17px"]],
+          ]) {
+            await keyboard(control);
+            assert.deepEqual(
+              await control.evaluate((node) => {
+                const style = getComputedStyle(node);
+                return [
+                  style.borderTopLeftRadius,
+                  style.borderBottomLeftRadius,
+                ];
+              }),
+              radii,
+            );
+          }
+          await pointer(install);
+          await activate(
+            view.getByRole("button", { name: "Close dialog", exact: true }),
+          );
+          await view.getByRole("dialog").waitFor({ state: "hidden" });
+          assert.deepEqual(
+            await install.evaluate((node) => [
+              document.activeElement === node,
+              window.focusRing(node).visible,
+            ]),
+            [true, false],
+          );
+
+          await activate(
+            view.getByRole("switch", { name: "Dark mode", exact: true }),
+          );
+          const theme = view.getByRole("button", {
+            name: "Use device theme",
+            exact: true,
+          });
+          await keyboard(theme);
+          const size = await theme.boundingBox();
+          assert.ok(size.height >= 44);
+          await pointer(theme);
+          await activate(
+            view.getByRole("switch", { name: "Reduce motion", exact: true }),
+          );
+          await pointer(
+            view.getByRole("button", {
+              name: "Use device motion setting",
+              exact: true,
+            }),
+          );
+
+          await activate(
+            view.getByRole("button", { name: "Grades", exact: true }),
+          );
+          const course = view
+            .locator(".courses")
+            .getByRole("button", { name: /AP Biology/ });
+          await activate(course);
+          const back = view.locator("button.back");
+          await pointer(back);
+          await activate(course);
+          await activate(view.locator(".view-all"));
+          const category = view.getByRole("button", {
+            name: "Practice",
+            exact: true,
+          });
+          if ((await category.getAttribute("aria-expanded")) === "false")
+            await activate(category);
+          await keyboard(category);
+          await view.keyboard.press("Tab");
+          assert.ok(
+            await view
+              .getByRole("button", { name: "Add Grade to Practice" })
+              .evaluate((node) => node === document.activeElement),
+          );
+          await view.keyboard.press("Tab");
+          const menu = view
+            .locator(".assignment-group")
+            .filter({ has: category })
+            .locator(".assignment .menu summary")
+            .first();
+          assert.deepEqual(
+            await menu.evaluate((node) => [
+              document.activeElement === node,
+              window.focusRing(node).radius,
+              node.clientWidth,
+              node.clientHeight,
+            ]),
+            [true, [12, 12, 12, 12], 44, 44],
+          );
+          await pointer(menu);
+          await view.keyboard.press("Escape");
+          await pointer(category);
+        } finally {
+          await preview.close();
+        }
       }
     },
   );
@@ -2770,28 +3064,44 @@ try {
     async () => {
       await context.setOffline(false);
       await page.waitForFunction(() => navigator.onLine);
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page
         .getByRole("button", { name: "Check for updates", exact: true })
         .click();
       await page.getByText("You’re up to date.", { exact: true }).waitFor();
       const feedback = await page.locator(".update-result").evaluate((node) => {
         const card = node.closest(".settings-card");
-        if (!card) return { contained: false, separated: false };
-        const box = node.getBoundingClientRect();
         const bounds = card.getBoundingClientRect();
+        const title = card
+          .querySelector(".app-update-copy > strong")
+          .getBoundingClientRect();
         const action = card
           .querySelector(".update-action")
           .getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const lines = Array.from(range.getClientRects());
         return {
-          contained:
-            box.top >= bounds.top &&
-            box.bottom <= bounds.bottom &&
-            box.left >= bounds.left &&
-            box.right <= bounds.right,
-          separated: box.top >= action.bottom - 1,
+          contained: lines.every(
+            (line) =>
+              line.top >= bounds.top &&
+              line.bottom <= bounds.bottom &&
+              line.left >= bounds.left &&
+              line.right <= bounds.right,
+          ),
+          tight: lines[0].top - title.bottom < 7,
+          clearOfButton: lines.every(
+            (line) => line.right <= action.left || line.top >= action.bottom,
+          ),
+          targetHeight: action.height,
         };
       });
-      assert.deepEqual(feedback, { contained: true, separated: true });
+      assert.deepEqual(feedback, {
+        contained: true,
+        tight: true,
+        clearOfButton: true,
+        targetHeight: 44,
+      });
       await context.setOffline(true);
       await page
         .getByRole("button", { name: "Check for updates", exact: true })
@@ -2848,43 +3158,82 @@ try {
         isMobile: true,
         hasTouch: true,
         reducedMotion: "reduce",
-        serviceWorkers: "block",
       });
       const page = await updatesContext.newPage();
+      page.setDefaultTimeout(8_000);
+      await page.clock.install();
       const workflowUrl =
         "https://github.com/example/gradeviewer/actions/workflows/gradeviewer-update.yml";
       const resultUrl = workflowUrl + "?query=event%3Aworkflow_dispatch";
       const release = base + "/api/fixture/release";
-      const statusPath = "**/api/status";
-      const dispatchPath = "**/api/updates/dispatch";
       let configured = true;
       let failing = false;
+      let dispatchStatus = "dispatched";
+      let workflow = { state: "running" };
+      let statusReads = 0;
+      let onStatusRead;
+      const paths = ["index.html", "sw.js", "installation.json"].map((file) =>
+        resolve(assets, file),
+      );
+      const originals = await Promise.all(paths.map((path) => readFile(path)));
       const dispatches = [];
-      await page.route(statusPath, async (route) => {
-        const response = await updatesContext.request.get(
-          route.request().url(),
-        );
-        const status = await response.json();
-        await route.fulfill({
-          json: { ...status, updateDispatch: { configured, workflowUrl } },
-        });
+      await page.exposeFunction("updateFixture", (path, method, body) => {
+        if (path === "/api/status") return { configured, workflowUrl };
+        if (path === "/api/updates/dispatch") {
+          dispatches.push({ method, body: JSON.parse(body) });
+          return failing
+            ? { status: 500, json: { error: "requestFailed" } }
+            : {
+                status: 200,
+                json: { status: dispatchStatus, workflowUrl: resultUrl },
+              };
+        }
+        assert.equal(method, "GET");
+        statusReads++;
+        onStatusRead?.();
+        return { status: 200, json: workflow };
       });
-      await page.route(dispatchPath, async (route) => {
-        const request = route.request();
-        dispatches.push({
-          method: request.method(),
-          body: request.postDataJSON(),
-        });
-        if (failing)
-          await route.fulfill({
-            status: 500,
-            json: { error: "requestFailed" },
-          });
-        else
-          await route.fulfill({
-            json: { status: "dispatched", workflowUrl: resultUrl },
-          });
+      await page.addInitScript(() => {
+        const original = window.fetch;
+        window.fetch = async (path, options) => {
+          if (path === "/api/status") {
+            const response = await original(path, options);
+            const status = await response.json();
+            const updateDispatch = await window.updateFixture(path);
+            return Response.json(
+              { ...status, updateDispatch },
+              { status: response.status },
+            );
+          }
+          if (
+            path === "/api/updates/status" ||
+            path === "/api/updates/dispatch"
+          ) {
+            options.signal?.throwIfAborted();
+            const reply = await window.updateFixture(
+              path,
+              options.method,
+              options.body,
+            );
+            options.signal?.throwIfAborted();
+            return Response.json(reply.json, { status: reply.status });
+          }
+          return original(path, options);
+        };
       });
+      const statusRead = () =>
+        new Promise((resolve) => {
+          onStatusRead = resolve;
+        });
+      const nextTick = async () => {
+        await Promise.all([statusRead(), page.clock.fastForward(15_000)]);
+      };
+      const settings = async () => {
+        await page.locator(".courses").waitFor();
+        await page
+          .getByRole("button", { name: "Settings", exact: true })
+          .click();
+      };
       try {
         const login = await updatesContext.request.post(base + "/api/login", {
           headers: { Origin: base },
@@ -2892,10 +3241,10 @@ try {
         });
         assert.ok(login.ok());
         await page.goto(base);
-        await page.locator(".courses").waitFor();
-        await page
-          .getByRole("button", { name: "Settings", exact: true })
-          .click();
+        await settings();
+        await page.waitForFunction(
+          () => navigator.serviceWorker.controller !== null,
+        );
         await context.request.post(release, { data: { version: "0.99.0" } });
         const action = page.getByRole("button", {
           name: "Check for updates",
@@ -2905,34 +3254,78 @@ try {
         const version = (
           await (await context.request.get(base + "/installation.json")).json()
         ).version;
+        await page.clock.fastForward(240_000);
+        assert.equal(statusReads, 0);
         await action.click();
-        await copy
-          .getByText(/Update requested for 0\.99\.0/)
-          .waitFor({ timeout: 5000 });
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        assert.equal(await action.getAttribute("aria-busy"), "true");
+        assert.equal(await action.getAttribute("aria-disabled"), "true");
+        assert.equal(
+          await page.locator(".app-update-icon .loading-indicator").count(),
+          1,
+        );
         assert.deepEqual(dispatches, [
           {
             method: "POST",
             body: { channel: "stable", currentVersion: version },
           },
         ]);
-        const requested = copy.getByRole("link", {
-          name: "View workflow on GitHub",
+        assert.equal(await copy.getByRole("link").count(), 0);
+        await page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
         });
-        assert.equal(await requested.getAttribute("href"), resultUrl);
-        assert.equal(await requested.getAttribute("target"), "_blank");
-        assert.equal(
-          await requested.getAttribute("rel"),
-          "noopener noreferrer",
-        );
+        await page.clock.fastForward(30_000);
+        assert.equal(statusReads, 0);
+        await updatesContext.setOffline(true);
+        await page.waitForFunction(() => !navigator.onLine);
+        await page.evaluate(() => {
+          Reflect.deleteProperty(document, "visibilityState");
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.clock.fastForward(30_000);
+        assert.equal(statusReads, 0);
+        workflow = { state: "failed", updatedAt: new Date(0).toISOString() };
+        await Promise.all([statusRead(), updatesContext.setOffline(false)]);
+        assert.equal(await action.getAttribute("aria-busy"), "true");
+        workflow = { state: "running" };
+        await nextTick();
+        assert.equal(statusReads, 2);
+        workflow = { state: "failed" };
+        await nextTick();
+        await copy.getByText(/Update couldn’t finish/).waitFor();
+        assert.equal(await action.getAttribute("aria-busy"), "false");
+        await page.clock.fastForward(30_000);
+        assert.equal(statusReads, 3);
 
         failing = true;
         await action.click();
-        await copy.getByText(/Update available: 0\.99\.0/).waitFor();
+        await copy.getByText(/The update workflow is unavailable/).waitFor();
         const manual = copy.getByRole("link", { name: "Run update on GitHub" });
         assert.equal(await manual.getAttribute("href"), workflowUrl);
         assert.equal(dispatches.length, 2);
 
+        failing = false;
+        dispatchStatus = "alreadyRunning";
+        await action.click();
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        await page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.clock.fastForward(240_000);
+        await copy.getByText(/Still deploying 0\.99\.0/).waitFor();
+        assert.equal(statusReads, 3);
+
         configured = false;
+        await page.reload();
+        await settings();
         for (const width of [320, 390, 1280]) {
           await page.setViewportSize({ width, height: 844 });
           for (const theme of ["light", "dark"]) {
@@ -2957,10 +3350,75 @@ try {
             });
             assert.equal(bounds.contained, true);
             assert.ok(bounds.height >= 44);
+            assert.equal(await manual.getAttribute("href"), workflowUrl);
+            assert.equal(
+              await manual.getAttribute("rel"),
+              "noopener noreferrer",
+            );
           }
         }
-        assert.equal(dispatches.length, 2);
+        assert.equal(dispatches.length, 3);
+        assert.equal(statusReads, 3);
+
+        configured = true;
+        await page.reload();
+        await settings();
+        await action.click();
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        await page
+          .getByRole("button", { name: "Lock app", exact: true })
+          .click();
+        await page.getByLabel("App password", { exact: true }).waitFor();
+        await page.clock.fastForward(30_000);
+        assert.equal(statusReads, 3);
+        await page
+          .getByLabel("App password", { exact: true })
+          .fill("synthetic-owner-password-for-tests-only");
+        await page
+          .getByRole("button", { name: "Unlock app", exact: true })
+          .click();
+        await page
+          .getByRole("button", { name: "Lock app", exact: true })
+          .waitFor();
+        await action.click();
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        workflow = { state: "succeeded" };
+        await nextTick();
+        await copy.getByText("Deploying 0.99.0…", { exact: true }).waitFor();
+        assert.equal(await action.getAttribute("aria-busy"), "true");
+        assert.equal(await copy.getByRole("link").count(), 0);
+
+        await writeFile(
+          paths[0],
+          originals[0]
+            .toString()
+            .replace(
+              "</head>",
+              '<meta name="synthetic-progress" content="ready"></head>',
+            ),
+        );
+        execFileSync(
+          process.execPath,
+          [resolve("scripts/service-worker.mjs")],
+          { cwd: directory },
+        );
+        await writeFile(
+          paths[2],
+          JSON.stringify({ version: "0.99.0", automation: "installed" }),
+        );
+        await page.clock.fastForward(15_000);
+        await copy.getByText("Update ready", { exact: true }).waitFor();
+        await copy.getByText("Reload to install.", { exact: true }).waitFor();
+        await copy
+          .getByRole("button", { name: "Update now", exact: true })
+          .waitFor();
+        assert.equal(await copy.getByRole("link").count(), 0);
+        await page.clock.fastForward(240_000);
+        assert.equal(statusReads, 4);
       } finally {
+        await Promise.all(
+          paths.map((path, index) => writeFile(path, originals[index])),
+        );
         await updatesContext.close();
         await context.request.post(release, { data: { version: "0.1.3" } });
       }
@@ -3178,6 +3636,20 @@ try {
       assert.equal(await page.getByRole("alert").count(), 0);
       const hit = await retry.boundingBox();
       assert.ok(hit.width >= 44 && hit.height >= 44);
+      await page.keyboard.press("Tab");
+      await retry.focus();
+      assert.deepEqual(
+        await retry.evaluate((node) => {
+          const style = getComputedStyle(node);
+          return [style.outlineStyle, style.borderRadius];
+        }),
+        ["solid", "8px"],
+      );
+      await retry.tap();
+      assert.equal(
+        await retry.evaluate((node) => getComputedStyle(node).outlineStyle),
+        "none",
+      );
       await settings.click();
       await page.locator('.notice.offline[role="status"]').waitFor();
       await schoology
@@ -4117,7 +4589,7 @@ try {
       });
       assert.equal(await copyReport.isEnabled(), false);
       await completeCarmenSignIn(page, context.request);
-      const otherConnections = page.locator(".connection-heading > strong", {
+      const otherConnections = page.locator(".connection-labels > strong", {
         hasText: /^(Schoology|Infinite Campus)$/,
       });
       await page

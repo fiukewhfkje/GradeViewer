@@ -351,6 +351,16 @@ it("offers a cached update without another network check", async () => {
   expect(await checkForAppUpdate(registration)).toBe(worker);
   expect(reg.update).not.toHaveBeenCalled();
 });
+it("cancels an update check while the service worker is still installing", async () => {
+  const { worker, reg, registration } = fixture();
+  const controller = new AbortController();
+  Object.assign(reg, { installing: worker });
+  const check = checkForAppUpdate(registration, undefined, controller.signal);
+  const stopped = expect(check).rejects.toThrow("Update check aborted");
+  await Promise.resolve();
+  controller.abort();
+  await stopped;
+});
 it("waits for controller takeover before reloading an activated shell", async () => {
   const worker = Object.assign(new EventTarget(), { state: "activated" });
   const container = Object.assign(new EventTarget(), {
