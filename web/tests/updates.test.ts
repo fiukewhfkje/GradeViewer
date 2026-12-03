@@ -6,7 +6,205 @@ import {
   isNewAppShell,
   cleanupAppCaches,
   readOfficialRelease,
+  updateDispatchMessage,
+  type UpdateDispatchResult,
 } from "../src/updates";
+import {
+  dispatchUpdateWorkflow,
+  updateDispatchConfig,
+} from "../worker/updates";
+
+const repository = "synthetic-owner/private-copy";
+const token = "synthetic-dispatch-token";
+const workflowUrl = `https://github.com/${repository}/actions/workflows/gradeviewer-update.yml`;
+const workflowApi = `https://api.github.com/repos/${repository}/actions/workflows/gradeviewer-update.yml`;
+
+it.each([
+  ["dispatched", "Update requested for 0.2.11"],
+  ["alreadyRunning", "already running"],
+  ["unauthorized", "Actions permissions"],
+  ["unavailable", "workflow is unavailable"],
+  ["notConfigured", "midnight Eastern"],
+  ["officialRepo", "personal copies"],
+  ["upToDate", "You’re up to date."],
+] as const satisfies ReadonlyArray<
+  readonly [UpdateDispatchResult["status"], string]
+>)("describes the %s update request result", (status, message) =>
+  expect(updateDispatchMessage("0.2.11", { status })).toContain(message),
+);
+
+it("only configures valid personal repositories and branch overrides", async () => {
+  const fetchFn = vi.fn();
+  for (const invalid of [
+    "owner/..",
+    "owner/.",
+    "owner/repo?private",
+    "owner/repo/extra",
+    "owner/repo\n",
+    "https://github.com/owner/repo",
+  ]) {
+    expect(
+      updateDispatchConfig({
+        GITHUB_UPDATE_REPO: invalid,
+        GITHUB_UPDATE_TOKEN: token,
+      }),
+    ).toEqual({
+      configured: false,
+      officialRepo: false,
+    });
+    await expect(
+      dispatchUpdateWorkflow({ repository: invalid, token, fetchFn }),
+    ).resolves.toEqual({ status: "unavailable" });
+  }
+  const env = { GITHUB_UPDATE_REPO: repository, GITHUB_UPDATE_TOKEN: token };
+  for (const invalid of [
+    "/main",
+    "main/",
+    "refs//main",
+    "refs/../main",
+    "main\n",
+    "main\t",
+    "main%20",
+  ]) {
+    expect(
+      updateDispatchConfig({ ...env, GITHUB_UPDATE_BRANCH: invalid }),
+    ).toMatchObject({ configured: false, workflowUrl });
+    await expect(
+      dispatchUpdateWorkflow({ repository, branch: invalid, token, fetchFn }),
+    ).resolves.toEqual({ status: "unavailable", workflowUrl });
+  }
+  const official = "Fiukewhfkje/GRADEVIEWER";
+  expect(
+    updateDispatchConfig({ ...env, GITHUB_UPDATE_REPO: official }),
+  ).toEqual({ configured: false, officialRepo: true });
+  await expect(
+    dispatchUpdateWorkflow({ repository: official, token, fetchFn }),
+  ).resolves.toEqual({ status: "officialRepo" });
+  expect(fetchFn).not.toHaveBeenCalled();
+  expect(
+    updateDispatchConfig({
+      ...env,
+      GITHUB_UPDATE_BRANCH: "release/stable-1.0",
+    }),
+  ).toEqual({
+    configured: true,
+    officialRepo: false,
+    repository,
+    branch: "release/stable-1.0",
+    workflowUrl,
+  });
+});
+
+it.each(["queued", "in_progress", "waiting", "requested", "pending"])(
+  "does not dispatch when a workflow run is %s",
+  async (status) => {
+    const fetchFn = vi.fn(async (_request: Request) =>
+      Response.json({ workflow_runs: [{ status: "completed" }, { status }] }),
+    );
+    await expect(
+      dispatchUpdateWorkflow({ repository, token, fetchFn }),
+    ).resolves.toEqual({ status: "alreadyRunning", workflowUrl });
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(fetchFn.mock.calls[0][0].url).toBe(`${workflowApi}/runs?per_page=5`);
+    expect(fetchFn.mock.calls[0][0].method).toBe("GET");
+  },
+);
+
+it.each([
+  { explicit: "release/stable", expected: "release/stable" },
+  { defaultBranch: "trunk", expected: "trunk" },
+  { expected: "main" },
+])(
+  "dispatches only the requested ref $expected and protects every GitHub call",
+  async ({ explicit, defaultBranch, expected }) => {
+    const fetchFn = vi.fn(async (request: Request) => {
+      if (request.url.endsWith("/runs?per_page=5"))
+        return Response.json({ workflow_runs: [] });
+      if (request.method === "GET")
+        return Response.json({ default_branch: defaultBranch });
+      return new Response(null, { status: 204 });
+    });
+    await expect(
+      dispatchUpdateWorkflow({ repository, token, branch: explicit, fetchFn }),
+    ).resolves.toEqual({ status: "dispatched", workflowUrl });
+    const requests = fetchFn.mock.calls.map(([request]) => request);
+    expect(requests.map(({ method, url }) => [method, url])).toEqual([
+      ["GET", `${workflowApi}/runs?per_page=5`],
+      ...(!explicit
+        ? [["GET", `https://api.github.com/repos/${repository}`]]
+        : []),
+      ["POST", `${workflowApi}/dispatches`],
+    ]);
+    for (const request of requests) {
+      expect(request.redirect).toBe("error");
+      expect(request.signal.aborted).toBe(false);
+      expect(Object.fromEntries(request.headers)).toMatchObject({
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "GradeViewer-update-dispatch",
+      });
+    }
+    expect(await requests.at(-1)?.json()).toEqual({ ref: expected });
+  },
+);
+
+it.each([
+  [401, "unauthorized"],
+  [403, "unauthorized"],
+  [404, "unavailable"],
+  [422, "unavailable"],
+  [503, "unavailable"],
+])(
+  "sanitizes a GitHub dispatch response with status %s",
+  async (httpStatus, status) => {
+    const cancel = vi.fn();
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ workflow_runs: [] }))
+      .mockResolvedValueOnce(
+        new Response(new ReadableStream({ cancel }), { status: httpStatus }),
+      );
+    await expect(
+      dispatchUpdateWorkflow({ repository, token, branch: "main", fetchFn }),
+    ).resolves.toEqual({ status, workflowUrl });
+    expect(cancel).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  () => Promise.reject(new Error("private redirect or network error")),
+  () =>
+    new Response("private response", {
+      status: 302,
+      headers: { Location: "https://other.test/" },
+    }),
+  () => new Response("x".repeat(1_000_001)),
+  () => Response.json({ workflow_runs: [{}] }),
+])("does not dispatch after a failed or invalid run check", async (respond) => {
+  const fetchFn = vi.fn(async () => respond());
+  await expect(
+    dispatchUpdateWorkflow({ repository, token, fetchFn }),
+  ).resolves.toEqual({ status: "unavailable", workflowUrl });
+  expect(fetchFn).toHaveBeenCalledOnce();
+});
+
+it.each([
+  () => new Response("private response", { status: 404 }),
+  () => Response.json({ default_branch: "../unsafe" }),
+])(
+  "does not guess a branch when the repository lookup fails or returns an invalid ref",
+  async (respond) => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ workflow_runs: [] }))
+      .mockResolvedValueOnce(respond());
+    await expect(
+      dispatchUpdateWorkflow({ repository, token, fetchFn }),
+    ).resolves.toEqual({ status: "unavailable", workflowUrl });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  },
+);
 
 function fixture() {
   const worker = Object.assign(new EventTarget(), { state: "installing" });

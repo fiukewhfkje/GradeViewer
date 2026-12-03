@@ -1,5 +1,11 @@
 # Project status
 
+## In-app update dispatch backend — December 3, 2026
+
+The owner-authenticated Worker can request an update workflow run for a personal copy using an optional repository-scoped GitHub token. It checks the official release and active workflow runs and applies a three-minute cooldown after a successful dispatch. Repository and branch detection stay in the Worker build. The workflow still verifies signed provenance and source hashes before updating the copy.
+
+Local verification passed strict TypeScript, the production build, 432 unit tests, 44 Chromium CI browser checks, 43 WebKit browser checks, Wrangler dry-runs, and release packaging with an isolated build from the archived source. A local Wrangler Worker verified that workflow metadata appears only after owner unlock. The Settings button integration and a live personal-copy dispatch remain open. This change has not been deployed.
+
 ## Course What-if fixes on dev — December 2, 2026
 
 The semester projection includes weighted What-if edits from both quarters and shows the same value in Course Detail and on either quarter tab. Reset clears local What-if edits for that course's semester. The actual grade numbers move into place as soon as the projection clears. Reduce Motion updates the numbers immediately.

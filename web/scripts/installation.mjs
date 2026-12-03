@@ -43,7 +43,8 @@ export async function installationInfo(cwd = process.cwd(), env = process.env) {
   } catch {}
   return {
     repository,
-    branch: env.WORKERS_CI_BRANCH || git("branch", "--show-current") || "main",
+    branch:
+      env.WORKERS_CI_BRANCH || git("branch", "--show-current") || undefined,
     automation: installed ? "installed" : "missing",
     channel: receipt?.channel === "preview" ? "preview" : "stable",
 

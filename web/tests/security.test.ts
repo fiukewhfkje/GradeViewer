@@ -19,6 +19,7 @@ import {
 import worker, { CredentialVault, type Env } from "../worker/index";
 import { PortalService } from "../worker/portal";
 import type { PortalBinding } from "../worker/portal-browser";
+import * as updates from "../worker/updates";
 const password = "synthetic-password-at-least-20-characters";
 describe("vault cryptography", () => {
   it("preserves base64 compatibility for large envelopes and views", async () => {
@@ -629,6 +630,181 @@ it.each(["password", "reset secret"])(
   },
 );
 describe("owner authentication and persistent lifecycle", () => {
+  it("requires an owner session and same-origin POST before exposing workflow metadata", async () => {
+    const h = harness();
+    const repository = "synthetic-owner/private-copy";
+    const workflowUrl = `https://github.com/${repository}/actions/workflows/gradeviewer-update.yml`;
+    h.env.GITHUB_UPDATE_REPO = repository;
+    const status = await h.send("status");
+    expect(status.headers.get("Cache-Control")).toBe("no-store");
+    const anonymous = await status.json();
+    expect(anonymous).not.toHaveProperty("updateDispatch");
+    expect(JSON.stringify(anonymous)).not.toContain(repository);
+    const denied = await h.send("updates/dispatch", {});
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ error: "unlockRequired" });
+
+    await h.send("login", { password });
+    expect((await h.send("updates/dispatch")).status).toBe(405);
+    expect(
+      (await h.send("updates/dispatch", {}, "https://other.test")).status,
+    ).toBe(403);
+    const forwarded = vi.fn(h.fetch);
+    const response = await worker.fetch(
+      new Request("https://app.test/api/updates/dispatch", {
+        method: "POST",
+        headers: {
+          "Sec-Fetch-Site": "cross-site",
+          Origin: "https://app.test",
+          Cookie: h.cookie,
+        },
+      }),
+      {
+        ...h.env,
+        VAULT: {
+          idFromName: vi.fn(),
+          get: () => ({ fetch: forwarded }),
+        } as unknown as Env["VAULT"],
+      },
+    );
+    expect(response.status).toBe(403);
+    expect(forwarded).not.toHaveBeenCalled();
+    expect(await (await h.send("status")).json()).toMatchObject({
+      updateDispatch: { configured: false, workflowUrl },
+    });
+    const missingToken = await h.fetch(
+      new Request("https://app.test/api/updates/dispatch", {
+        method: "POST",
+        headers: { Origin: "https://app.test", Cookie: h.cookie },
+      }),
+    );
+    expect(missingToken.headers.get("Cache-Control")).toBe("no-store");
+    expect(await missingToken.json()).toEqual({
+      status: "notConfigured",
+      workflowUrl,
+    });
+    expect(h.calls).toBe(0);
+  });
+
+  it("rejects the official repository and validates dispatch options", async () => {
+    const h = harness();
+    h.env.GITHUB_UPDATE_REPO = "FIUKEWHFKJE/gradeviewer";
+    h.env.GITHUB_UPDATE_TOKEN = "synthetic-dispatch-token";
+    await h.send("login", { password });
+    expect(await (await h.send("status")).json()).toMatchObject({
+      updateDispatch: { configured: false },
+    });
+    expect(await (await h.send("updates/dispatch", {})).json()).toEqual({
+      status: "officialRepo",
+    });
+    for (const input of [
+      null,
+      [],
+      { channel: "other" },
+      { channel: null },
+      { currentVersion: 1 },
+      { currentVersion: "invalid" },
+    ]) {
+      expect((await h.send("updates/dispatch", input)).status).toBe(400);
+    }
+    expect(h.calls).toBe(0);
+  });
+
+  it("verifies the requested release channel before invoking GitHub Actions", async () => {
+    const h = harness();
+    h.env.GITHUB_UPDATE_REPO = "synthetic-owner/private-copy";
+    h.env.GITHUB_UPDATE_TOKEN = "synthetic-dispatch-token";
+    const workflowUrl =
+      "https://github.com/synthetic-owner/private-copy/actions/workflows/gradeviewer-update.yml";
+    const latest = vi
+      .spyOn(updates, "latestRelease")
+      .mockResolvedValueOnce({ version: "0.3.0-rc.1", publishedAt: undefined })
+      .mockRejectedValueOnce(new Error("private release check failure"));
+    try {
+      await h.send("login", { password });
+      expect(
+        await (
+          await h.send("updates/dispatch", {
+            channel: "preview",
+            currentVersion: "0.3.0-rc.1",
+          })
+        ).json(),
+      ).toEqual({
+        status: "upToDate",
+        version: "0.3.0-rc.1",
+        workflowUrl,
+      });
+      expect(
+        await (
+          await h.send("updates/dispatch", { currentVersion: "0.2.10" })
+        ).json(),
+      ).toEqual({
+        status: "unavailable",
+        workflowUrl,
+      });
+      expect(latest.mock.calls).toEqual([["preview"], ["stable"]]);
+      expect(h.calls).toBe(0);
+    } finally {
+      latest.mockRestore();
+    }
+  });
+
+  it("dispatches once for concurrent requests and preserves the three-minute cooldown after restart", async () => {
+    const h = harness();
+    const repository = "synthetic-owner/private-copy";
+    const token = "synthetic-dispatch-token";
+    const workflowUrl = `https://github.com/${repository}/actions/workflows/gradeviewer-update.yml`;
+    h.env.GITHUB_UPDATE_REPO = repository;
+    h.env.GITHUB_UPDATE_TOKEN = token;
+    h.env.GITHUB_UPDATE_BRANCH = "main";
+    const latest = vi
+      .spyOn(updates, "latestRelease")
+      .mockResolvedValue({ version: "0.2.11", publishedAt: undefined });
+    const github = vi.fn((request: Request) =>
+      request.method === "GET"
+        ? Response.json({ workflow_runs: [] })
+        : new Response(null, { status: 204 }),
+    );
+    h.respond(github);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const now = Date.now();
+      await h.send("login", { password });
+      const status = await (await h.send("status")).json();
+      expect(status).toHaveProperty("updateDispatch", {
+        configured: true,
+        workflowUrl,
+      });
+      expect(JSON.stringify(status)).not.toContain(token);
+      const dispatch = async () =>
+        (await h.send("updates/dispatch", { currentVersion: "0.2.10" })).json();
+      expect(await Promise.all([dispatch(), dispatch()])).toEqual(
+        expect.arrayContaining([
+          { status: "dispatched", workflowUrl },
+          { status: "alreadyRunning", workflowUrl },
+        ]),
+      );
+      h.restart();
+      vi.setSystemTime(now + 179999);
+      expect(await dispatch()).toEqual({
+        status: "alreadyRunning",
+        workflowUrl,
+      });
+      expect(github).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(now + 180000);
+      expect(await dispatch()).toEqual({ status: "dispatched", workflowUrl });
+      expect(github.mock.calls.map(([request]) => request.method)).toEqual([
+        "GET",
+        "POST",
+        "GET",
+        "POST",
+      ]);
+    } finally {
+      vi.useRealTimers();
+      latest.mockRestore();
+    }
+  });
+
   it("returns 404 for unknown portal actions before provider work", async () => {
     const h = harness();
     await h.send("login", { password });

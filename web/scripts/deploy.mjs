@@ -3,6 +3,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { installationInfo } from "./installation.mjs";
 const wrangler = fileURLToPath(
   new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url),
 );
@@ -34,7 +35,21 @@ export async function deploy(
     throw new Error("Choose an APP_PASSWORD of at least 12 characters.");
   const childEnv = { ...environment };
   delete childEnv.APP_PASSWORD;
-  if (!password) return run(["deploy", ...args], childEnv);
+  delete childEnv.GITHUB_UPDATE_TOKEN;
+  const { repository, branch } = await installationInfo(undefined, environment);
+  const command = ["deploy", ...args];
+  if (repository) {
+    command.push(
+      "--define",
+      `__GRADEVIEWER_REPO__:${JSON.stringify(repository)}`,
+    );
+    if (branch && /^[\w./-]+$/.test(branch))
+      command.push(
+        "--define",
+        `__GRADEVIEWER_BRANCH__:${JSON.stringify(branch)}`,
+      );
+  }
+  if (!password) return run(command, childEnv);
 
   const directory = await mkdtemp(join(tmpdir(), "gradeviewer-deploy-"));
   try {
@@ -43,7 +58,7 @@ export async function deploy(
       mode: 0o600,
       flag: "wx",
     });
-    await run(["deploy", ...args, "--secrets-file", secretsFile], childEnv);
+    await run([...command, "--secrets-file", secretsFile], childEnv);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -2,12 +2,48 @@ import { compareVersions, releaseVersion } from "./release";
 export interface Installation {
   version: string;
   automation: "installed" | "missing";
-  repository?: string;
   channel?: "stable" | "preview";
 }
 export interface OfficialRelease {
   version: string;
   publishedAt?: string;
+}
+export interface UpdateDispatchInfo {
+  configured: boolean;
+  workflowUrl?: string;
+}
+export interface UpdateDispatchResult {
+  status:
+    | "dispatched"
+    | "alreadyRunning"
+    | "unauthorized"
+    | "unavailable"
+    | "notConfigured"
+    | "officialRepo"
+    | "upToDate";
+  version?: string;
+  workflowUrl?: string;
+}
+export function updateDispatchMessage(
+  officialVersion: string,
+  result: UpdateDispatchResult,
+): string {
+  switch (result.status) {
+    case "dispatched":
+      return `Update requested for ${officialVersion}. Check again after GitHub Actions and Cloudflare finish.`;
+    case "alreadyRunning":
+      return `An update check for ${officialVersion} is already running or was recently requested.`;
+    case "unauthorized":
+      return `Update ${officialVersion} is available. Check your GitHub token’s Actions permissions to request it now.`;
+    case "unavailable":
+      return `The update workflow is unavailable right now. Try again later or check GitHub Actions.`;
+    case "notConfigured":
+      return `Update ${officialVersion} is available. Your copy checks automatically at midnight Eastern.`;
+    case "officialRepo":
+      return `Update ${officialVersion} is available. In-app workflow requests are available for personal copies.`;
+    case "upToDate":
+      return "You’re up to date.";
+  }
 }
 const releasePath = (installation?: Installation) =>
   installation?.channel === "preview"
