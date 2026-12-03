@@ -1,10 +1,20 @@
 # Project status
 
+## Settings polish and live update progress — December 3, 2026
+
+Schoology, Infinite Campus, and CarmenCanvas chevrons flip vertically. Provider statuses fit beside names on phones and tablets, with extra room for long sign-in messages. The Schoology divider stays in place as its details slide, and CarmenCanvas hover paint joins the expanding body without a corner snap. Settings actions and assignment menus retain rounded keyboard focus, while mouse clicks and touch taps suppress the blue outline. Cached Grades shows one neutral connectivity strip with **Retry**.
+
+Configured personal copies show **Updating…**, **Deploying…**, and **Update ready** in Settings. The app checks progress every 15 seconds for up to four minutes and pauses checks while hidden or offline. At the limit, it reports a delay without guessing the workflow stage. Unconfigured copies with repository metadata keep a manual GitHub link. Live delivery time still needs a successful personal-copy update measured from dispatch through Cloudflare deployment.
+
+Strict TypeScript, the production build, 465 unit tests, 48 Chromium CI browser checks, 47 full browser checks each in Chromium and WebKit, 11 standalone Chromium client regressions, 9 local workerd checks with synthetic GitHub responses, Wrangler dry-run, and 108-file release packaging passed. For four Schoology open-and-close cycles at each of 390px, 768px, and 1280px, headless Chromium counted 36 layout recalculations per width on both `d712e01` and the final build. This measures layout work, with physical-device smoothness and battery use still open.
+
+Deployed `7aedc2b` to the [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev). Version `1e06cfd7-19de-490a-9073-b2000271406a` serves 100% of traffic. The live HTML, service worker, installation metadata, JavaScript, and CSS match tested build `db599d58246d7e0d` byte for byte. Cloudflare reports the same bindings, vault namespace, and migration `v1` as the previous version. Anonymous status remains locked and the workflow status route requires an owner session. The official source Worker skips personal-copy dispatch. Physical-device and live provider acceptance remain open.
+
 ## Live update workflow status — December 3, 2026
 
 The same-origin, owner-only `GET /api/updates/status` reads the latest GitHub Actions run for a configured personal copy. The response contains a state and, when available, a validated timestamp. The GitHub request runs outside the vault queue so app status and logout remain responsive. Client types and messages are ready for the separate Settings integration. [Automatic updates](docs/AUTOMATIC_UPDATES.md).
 
-Strict TypeScript, the production build, **464 unit tests across 20 files**, **47 Chromium CI browser checks**, **9 local workerd HTTP checks with synthetic GitHub responses**, Wrangler dry-run, and release packaging (**108 source files**) passed. The changed code had **0 non-directive comments**. The work remains local. Live GitHub Actions and Cloudflare deployment acceptance on a personal copy is pending.
+Strict TypeScript, the production build, **464 unit tests across 20 files**, **47 Chromium CI browser checks**, **9 local workerd HTTP checks with synthetic GitHub responses**, Wrangler dry-run, and release packaging (**108 source files**) passed before Settings integration. The changed code had **0 non-directive comments**. Live GitHub Actions and Cloudflare deployment acceptance on a personal copy is pending.
 
 ## Wave 4 on dev — December 3, 2026
 
@@ -14,7 +24,7 @@ Strict TypeScript, the production build, **464 unit tests across 20 files**, **4
 
 Local synthetic verification passed strict TypeScript (`tsc --noEmit --noUnusedLocals --noUnusedParameters`), the production build, **434 unit tests across 20 files**, **47 Chromium CI E2E checks**, **46 Chromium full E2E checks**, **46 WebKit full E2E checks**, **11 standalone Chromium client-regression checks**, local `workerd` dispatch, concurrency and redirect checks, Wrangler dry-run, and release packaging (**108 source files**). The scan found **0 non-directive comments** across 16 changed code files.
 
-Wave 4 remains local to `dev`, with no push, Cloudflare deployment, tag or release. Physical-device checks, live personal-copy GitHub Actions dispatch and provider acceptance remain open.
+Wave 4 verification was local to `dev` at that checkpoint. Physical-device checks, live personal-copy GitHub Actions dispatch and provider acceptance remain open.
 
 ## Course What-if fixes on dev — December 2, 2026
 
