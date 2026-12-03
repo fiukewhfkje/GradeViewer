@@ -1,10 +1,14 @@
 # Project status
 
-## In-app update dispatch backend — December 3, 2026
+## Wave 4 on dev — December 3, 2026
 
-The owner-authenticated Worker can request an update workflow run for a personal copy using an optional repository-scoped GitHub token. It checks the official release and active workflow runs and applies a three-minute cooldown after a successful dispatch. Repository and branch detection stay in the Worker build. The workflow still verifies signed provenance and source hashes before updating the copy.
+- **Settings and Unlock disclosures.** The `.connection-card-surface` keeps a fixed rounded top cap and slides its rounded bottom fill, replacing the vertical `scale3d` that flattened the corners. Desktop hover highlights stay clipped to the card corners during the slide. A quick tab switch mid-animation preserves the intended open or closed state.
+- **Offline feedback and provider isolation.** Cached Grades shows one neutral status strip (`role="status"`) with **Retry**. Without a usable cache, a single offline screen explains that the connection may be down or Wi-Fi restricted. A saved Schoology connection shows neutral **Offline** after offline reload. Schoology stays **Connected** when only Infinite Campus loses connectivity. Failed Schoology disconnects show an error only in Settings.
+- **Owner-triggered updates.** The owner-only, same-origin `POST /api/updates/dispatch` uses an optional repository-scoped `GITHUB_UPDATE_TOKEN` on a personal copy. Repository and branch metadata come from the build or Worker environment and stay out of public `/installation.json`. The Vault checks for active runs, applies a durable three-minute cooldown after dispatch, and serves status and logout while GitHub responds. GitHub requests use `redirect: "manual"` and reject `3xx` responses in `workerd`. When a newer release is available, **Settings → Check for updates** requests the workflow on a configured copy or offers a one-click GitHub workflow link if the copy has repository metadata and dispatch is unconfigured. The existing updater still verifies signed provenance and SHA-256 hashes. [Automatic updates](docs/AUTOMATIC_UPDATES.md).
 
-Local verification passed strict TypeScript, the production build, 432 unit tests, 44 Chromium CI browser checks, 43 WebKit browser checks, Wrangler dry-runs, and release packaging with an isolated build from the archived source. A local Wrangler Worker verified that workflow metadata appears only after owner unlock. The Settings button integration and a live personal-copy dispatch remain open. This change has not been deployed.
+Local synthetic verification passed strict TypeScript (`tsc --noEmit --noUnusedLocals --noUnusedParameters`), the production build, **434 unit tests across 20 files**, **47 Chromium CI E2E checks**, **46 Chromium full E2E checks**, **46 WebKit full E2E checks**, **11 standalone Chromium client-regression checks**, local `workerd` dispatch, concurrency and redirect checks, Wrangler dry-run, and release packaging (**108 source files**). The scan found **0 non-directive comments** across 16 changed code files.
+
+Wave 4 remains local to `dev`, with no push, Cloudflare deployment, tag or release. Physical-device checks, live personal-copy GitHub Actions dispatch and provider acceptance remain open.
 
 ## Course What-if fixes on dev — December 2, 2026
 
