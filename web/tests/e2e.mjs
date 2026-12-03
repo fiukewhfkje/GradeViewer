@@ -34,6 +34,7 @@ const bootstrap = "owner unlock and complete Schoology connection";
 const motionChecks = new Set([
   "appearance controls follow the device, persist overrides, and reduce motion",
   "connection disclosures slide and reverse without animating phone layout",
+  "Settings disclosure corners and intent survive full motion and tab switches",
   "navigation motion preserves open edits and honors reduced motion",
   "loading orbit follows real work and navigation surfaces honor reduced motion",
 ]);
@@ -205,6 +206,23 @@ async function settleMotion(page) {
 async function setTheme(page, theme) {
   const toggle = page.getByRole("switch", { name: "Dark mode", exact: true });
   if ((await toggle.isChecked()) !== (theme === "dark")) await toggle.click();
+}
+async function failNextFetch(page, path, status) {
+  await page.evaluate(
+    ({ path, status }) => {
+      const fetch = window.fetch;
+      window.fetch = (input, options) => {
+        if (input !== path) return fetch(input, options);
+        window.fetch = fetch;
+        return status
+          ? Promise.resolve(
+              Response.json({ error: "requestFailed" }, { status }),
+            )
+          : Promise.reject(new TypeError("Synthetic connection failure"));
+      };
+    },
+    { path, status },
+  );
 }
 async function completeCarmenSignIn(page, client, reconnect = false) {
   const progress = await holdFixture(client, "portal-progress");
@@ -1018,6 +1036,205 @@ try {
         );
       } finally {
         await isolated.close();
+      }
+    },
+  );
+  await check(
+    "Settings disclosure corners and intent survive full motion and tab switches",
+    async () => {
+      const options = {
+        viewport: { width: 1280, height: 900 },
+        ignoreHTTPSErrors: true,
+        reducedMotion: "no-preference",
+      };
+      const connected = await browser.newContext(options);
+      const locked = await browser.newContext(options);
+      try {
+        await connected.request.post(base + "/api/login", {
+          headers: { Origin: base },
+          data: { password: "synthetic-owner-password-for-tests-only" },
+        });
+        const settings = await connected.newPage();
+        const unlock = await locked.newPage();
+        for (const [view, title] of [
+          [settings, "Schoology"],
+          [unlock, "Forgot your app password?"],
+        ]) {
+          await view.goto(base);
+          if (view === settings) await view.locator(".courses").waitFor();
+          await view
+            .getByRole("button", { name: "Settings", exact: true })
+            .click();
+          await view.waitForFunction(
+            () => document.documentElement.dataset.motion === "full",
+          );
+          await settleMotion(view);
+          const summary = view.locator("summary").filter({ hasText: title });
+          for (const opening of [true, false]) {
+            const samples = await summary.evaluate((node) => {
+              const card = node.closest(".settings-card");
+              const surface = card.querySelector(".connection-card-surface");
+              const fill = surface.querySelector(
+                ".connection-card-surface-fill",
+              );
+              node.click();
+              const slide = fill.getAnimations()[0];
+              const animations = card
+                .closest("main")
+                .getAnimations({ subtree: true });
+              const frames = [];
+              for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
+                for (const animation of animations) {
+                  animation.pause();
+                  animation.currentTime =
+                    Number(animation.effect.getTiming().duration) * progress;
+                }
+                const transform = new DOMMatrixReadOnly(
+                  getComputedStyle(fill).transform,
+                );
+                frames.push({
+                  top: surface.getBoundingClientRect().top,
+                  bottom: fill.getBoundingClientRect().bottom,
+                  size: [transform.a, transform.d],
+                  cap: getComputedStyle(surface, "::before")
+                    .borderTopLeftRadius,
+                  foot: getComputedStyle(fill).borderBottomLeftRadius,
+                });
+              }
+              const keyframes = slide.effect
+                .getKeyframes()
+                .map((frame) => frame.transform);
+              const clip = getComputedStyle(fill.parentElement).clipPath;
+              for (const animation of animations) animation.finish();
+              return { frames, keyframes, clip };
+            });
+            assert.match(samples.clip, /^inset\(18px /);
+            assert.ok(
+              samples.keyframes.every((frame) =>
+                frame.startsWith("translate3d("),
+              ),
+            );
+            for (const [index, frame] of samples.frames.entries()) {
+              assert.equal(frame.top, samples.frames[0].top);
+              assert.deepEqual(frame.size, [1, 1]);
+              assert.equal(frame.cap, "18px");
+              assert.equal(frame.foot, "18px");
+              if (index)
+                assert.ok(
+                  opening
+                    ? frame.bottom > samples.frames[index - 1].bottom
+                    : frame.bottom < samples.frames[index - 1].bottom,
+                );
+            }
+            await settleMotion(view);
+          }
+        }
+        const schoology = settings.locator(".settings-provider > summary", {
+          hasText: "Schoology",
+        });
+        const carmen = settings.locator(".settings-provider > summary", {
+          hasText: "CarmenCanvas",
+        });
+        await schoology.hover();
+        for (const color of ["light", "dark"]) {
+          await settings.emulateMedia({ colorScheme: color });
+          assert.equal(
+            await schoology.evaluate(
+              (node) => getComputedStyle(node).borderTopLeftRadius,
+            ),
+            "17px",
+          );
+          await carmen.hover();
+          assert.equal(
+            await carmen.evaluate(
+              (node) => getComputedStyle(node).borderBottomRightRadius,
+            ),
+            "17px",
+          );
+          await carmen.click();
+          await settleMotion(settings);
+          assert.equal(
+            await carmen.evaluate(
+              (node) => getComputedStyle(node).borderBottomRightRadius,
+            ),
+            "0px",
+          );
+          await carmen.click();
+          await settleMotion(settings);
+          await schoology.hover();
+        }
+        for (const title of ["Schoology", "Infinite Campus", "CarmenCanvas"]) {
+          const summary = settings.locator(".settings-provider > summary", {
+            hasText: title,
+          });
+          await summary.click();
+          await settleMotion(settings);
+          await summary.evaluate((node) => {
+            node.click();
+            if (node.parentElement.dataset.disclosureOpen !== "false")
+              throw new Error("Expected an in-flight collapse");
+            document.querySelector('button[aria-label="Grades"]').click();
+          });
+          await settings
+            .getByRole("heading", { name: "My grades", exact: true })
+            .waitFor();
+          await settings
+            .getByRole("button", { name: "Settings", exact: true })
+            .click();
+          assert.equal(
+            await summary.evaluate((node) => node.parentElement.open),
+            false,
+          );
+        }
+        await carmen.click();
+        await settleMotion(settings);
+        await settings
+          .getByRole("switch", { name: "Use Carmen as main LMS" })
+          .check();
+        await schoology.waitFor({ state: "detached" });
+        await carmen.click();
+        await settleMotion(settings);
+        await carmen.hover();
+        assert.deepEqual(
+          await carmen.evaluate((node) => {
+            const style = getComputedStyle(node);
+            return [style.borderTopLeftRadius, style.borderBottomLeftRadius];
+          }),
+          ["17px", "17px"],
+        );
+
+        await unlock.setViewportSize({ width: 390, height: 568 });
+        const help = unlock.locator(".password-help > summary");
+        await help.click();
+        await settleMotion(unlock);
+        const scroll = await help.evaluate((node) => {
+          const main = node.closest("main");
+          const scroller = main.closest(".app-scroll");
+          scroller.scrollTop = scroller.scrollHeight;
+          const before = scroller.scrollTop;
+          node.click();
+          const slide = main
+            .getAnimations()
+            .find((animation) =>
+              animation.effect.getKeyframes().some((frame) => frame.transform),
+            );
+          const end = slide?.effect.getKeyframes().at(-1).transform;
+          return { before, clamp: end ? new DOMMatrixReadOnly(end).m42 : 0 };
+        });
+        assert.ok(scroll.clamp > 0);
+        await settleMotion(unlock);
+        assert.ok(
+          await unlock
+            .locator(".app-scroll")
+            .evaluate(
+              (node, scroll) =>
+                Math.abs(node.scrollTop - (scroll.before - scroll.clamp)) <= 1,
+              scroll,
+            ),
+        );
+      } finally {
+        await connected.close();
+        await locked.close();
       }
     },
   );
@@ -2580,7 +2797,7 @@ try {
         .getByRole("button", { name: "Check for updates", exact: true })
         .click();
       await page
-        .getByText("You’re offline. Connect to check for updates.", {
+        .getByText("Offline right now — check again when you’re connected.", {
           exact: true,
         })
         .waitFor();
@@ -2620,6 +2837,133 @@ try {
         await page.getByRole("status").filter({ hasText: message }).waitFor();
       }
       await release({ version: "0.1.3" });
+    },
+  );
+  await check(
+    "Settings update check dispatches configured workflows and links personal copies",
+    async () => {
+      const updatesContext = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        ignoreHTTPSErrors: true,
+        isMobile: true,
+        hasTouch: true,
+        reducedMotion: "reduce",
+        serviceWorkers: "block",
+      });
+      const page = await updatesContext.newPage();
+      const workflowUrl =
+        "https://github.com/example/gradeviewer/actions/workflows/gradeviewer-update.yml";
+      const resultUrl = workflowUrl + "?query=event%3Aworkflow_dispatch";
+      const release = base + "/api/fixture/release";
+      const statusPath = "**/api/status";
+      const dispatchPath = "**/api/updates/dispatch";
+      let configured = true;
+      let failing = false;
+      const dispatches = [];
+      await page.route(statusPath, async (route) => {
+        const response = await updatesContext.request.get(
+          route.request().url(),
+        );
+        const status = await response.json();
+        await route.fulfill({
+          json: { ...status, updateDispatch: { configured, workflowUrl } },
+        });
+      });
+      await page.route(dispatchPath, async (route) => {
+        const request = route.request();
+        dispatches.push({
+          method: request.method(),
+          body: request.postDataJSON(),
+        });
+        if (failing)
+          await route.fulfill({
+            status: 500,
+            json: { error: "requestFailed" },
+          });
+        else
+          await route.fulfill({
+            json: { status: "dispatched", workflowUrl: resultUrl },
+          });
+      });
+      try {
+        const login = await updatesContext.request.post(base + "/api/login", {
+          headers: { Origin: base },
+          data: { password: "synthetic-owner-password-for-tests-only" },
+        });
+        assert.ok(login.ok());
+        await page.goto(base);
+        await page.locator(".courses").waitFor();
+        await page
+          .getByRole("button", { name: "Settings", exact: true })
+          .click();
+        await context.request.post(release, { data: { version: "0.99.0" } });
+        const action = page.getByRole("button", {
+          name: "Check for updates",
+          exact: true,
+        });
+        const copy = page.locator(".app-update-copy");
+        const version = (
+          await (await context.request.get(base + "/installation.json")).json()
+        ).version;
+        await action.click();
+        await copy
+          .getByText(/Update requested for 0\.99\.0/)
+          .waitFor({ timeout: 5000 });
+        assert.deepEqual(dispatches, [
+          {
+            method: "POST",
+            body: { channel: "stable", currentVersion: version },
+          },
+        ]);
+        const requested = copy.getByRole("link", {
+          name: "View workflow on GitHub",
+        });
+        assert.equal(await requested.getAttribute("href"), resultUrl);
+        assert.equal(await requested.getAttribute("target"), "_blank");
+        assert.equal(
+          await requested.getAttribute("rel"),
+          "noopener noreferrer",
+        );
+
+        failing = true;
+        await action.click();
+        await copy.getByText(/Update available: 0\.99\.0/).waitFor();
+        const manual = copy.getByRole("link", { name: "Run update on GitHub" });
+        assert.equal(await manual.getAttribute("href"), workflowUrl);
+        assert.equal(dispatches.length, 2);
+
+        configured = false;
+        for (const width of [320, 390, 1280]) {
+          await page.setViewportSize({ width, height: 844 });
+          for (const theme of ["light", "dark"]) {
+            await setTheme(page, theme);
+            await action.click();
+            await manual.waitFor();
+            const bounds = await manual.evaluate((node) => {
+              const link = node.getBoundingClientRect();
+              const row = node
+                .closest(".app-update-row")
+                .getBoundingClientRect();
+              const result =
+                node.previousElementSibling.getBoundingClientRect();
+              return {
+                contained:
+                  link.left >= row.left &&
+                  link.right <= row.right &&
+                  link.top >= result.bottom &&
+                  link.bottom <= row.bottom,
+                height: link.height,
+              };
+            });
+            assert.equal(bounds.contained, true);
+            assert.ok(bounds.height >= 44);
+          }
+        }
+        assert.equal(dispatches.length, 2);
+      } finally {
+        await updatesContext.close();
+        await context.request.post(release, { data: { version: "0.1.3" } });
+      }
     },
   );
   await check(
@@ -2798,7 +3142,7 @@ try {
     },
   );
   await check(
-    "previously unlocked browser opens saved grades offline without a loading gate",
+    "previously unlocked browser shows one offline Grades strip and keeps saved Schoology Settings",
     async () => {
       await page.evaluate(async () => {
         await navigator.serviceWorker.register("/sw.js");
@@ -2808,28 +3152,107 @@ try {
       await page.waitForFunction(
         () => !document.querySelector(".desktop-refresh")?.disabled,
       );
+      const schoology = page.locator(".settings-provider > summary", {
+        hasText: "Schoology",
+      });
+      const strip = page.locator('.refresh-status.offline[role="status"]');
+      const retry = strip.getByRole("button", { name: "Retry", exact: true });
+      const grades = page.getByRole("button", { name: "Grades", exact: true });
+      const settings = page.getByRole("button", {
+        name: "Settings",
+        exact: true,
+      });
       await context.setOffline(true);
       await page.reload();
-      await page
-        .getByRole("button", { name: "Settings", exact: true })
-        .waitFor();
       await page
         .locator(".courses")
         .getByRole("button", { name: /AP Biology/ })
         .waitFor();
       assert.equal(await page.locator(".course").count(), 5);
       assert.equal(await page.locator(".gate").count(), 0);
-      await page.getByRole("alert").waitFor();
-      assert.match(
-        await page.locator("body").innerText(),
-        /connection|internet|unavailable/i,
-      );
-      await context.setOffline(false);
-      await page.reload();
-      await page
-        .locator(".courses")
-        .getByRole("button", { name: /AP Biology/ })
+      await strip
+        .getByText("Offline or restricted Wi-Fi · Showing saved grades")
         .waitFor();
+      assert.equal(await page.locator(".refresh-status").count(), 1);
+      assert.equal(await page.locator(".notice").count(), 0);
+      assert.equal(await page.getByRole("alert").count(), 0);
+      const hit = await retry.boundingBox();
+      assert.ok(hit.width >= 44 && hit.height >= 44);
+      await settings.click();
+      await page.locator('.notice.offline[role="status"]').waitFor();
+      await schoology
+        .locator('[data-health="neutral"]')
+        .getByText("Offline", { exact: true })
+        .waitFor();
+      await schoology.click();
+      await page.getByText(/Your Schoology connection is saved/).waitFor();
+      assert.equal(
+        await page.getByLabel("Schoology API key", { exact: true }).count(),
+        0,
+      );
+      await grades.click();
+      await context.setOffline(false);
+      await page.waitForFunction(() => navigator.onLine);
+      await retry.focus();
+      await retry.press("Enter");
+      await strip.waitFor({ state: "hidden" });
+      assert.ok(
+        await page.evaluate(() =>
+          document.activeElement.matches("h1, .desktop-refresh"),
+        ),
+      );
+      await settings.click();
+      await schoology
+        .locator('[data-health="connected"]')
+        .getByText("Connected", { exact: true })
+        .waitFor();
+
+      await failNextFetch(page, "/api/refresh/start");
+      await page
+        .locator(".app-actions")
+        .getByRole("button", { name: "Refresh grades", exact: true })
+        .click();
+      await schoology
+        .locator('[data-health="neutral"]')
+        .getByText("Offline", { exact: true })
+        .waitFor();
+      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await grades.click();
+      await strip.waitFor();
+      assert.equal(await page.getByRole("alert").count(), 0);
+      await retry.click();
+      await strip.waitFor({ state: "hidden" });
+    },
+  );
+  await check(
+    "uncached Grades shows a single calm connectivity gate",
+    async () => {
+      const blank = await browser.newContext({
+        ignoreHTTPSErrors: true,
+        viewport: { width: 320, height: 568 },
+        serviceWorkers: "block",
+      });
+      try {
+        const offline = await blank.newPage();
+        const start = /\/api\/(?:status|refresh\/start)$/;
+        await offline.route(start, (route) => route.abort("failed"));
+        await offline.goto(base);
+        const gate = offline.locator('.gate.offline[role="status"]');
+        await gate
+          .getByRole("heading", { name: "Can’t connect right now" })
+          .waitFor();
+        assert.equal(
+          await offline
+            .locator(".notice, .refresh-status, [role=alert]")
+            .count(),
+          0,
+        );
+        await offline.unroute(start);
+        await gate.getByRole("button", { name: "Retry", exact: true }).click();
+        await offline.getByLabel("App password", { exact: true }).waitFor();
+      } finally {
+        await blank.close();
+      }
     },
   );
   await check("service worker caches shell only", async () => {
@@ -3838,6 +4261,24 @@ try {
     },
   );
   await check("disconnect clears data and revokes sessions", async () => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openConnection(page, "Schoology");
+    await failNextFetch(page, "/api/disconnect", 500);
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Disconnect and clear data", exact: true })
+      .click();
+    await page
+      .locator(".settings-provider", { hasText: "Schoology" })
+      .getByRole("alert")
+      .filter({ hasText: "Couldn’t disconnect Schoology." })
+      .waitFor();
+    await page.getByRole("button", { name: "Grades", exact: true }).click();
+    await page.locator(".courses .course").first().waitFor();
+    assert.equal(
+      await page.locator(".refresh-status, .notice.error").count(),
+      0,
+    );
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await openConnection(page, "Schoology");
     await page.getByRole("button", { name: "Disconnect", exact: true }).click();

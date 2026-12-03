@@ -573,6 +573,24 @@ body,
 .notice.error {
   border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
 }
+.notice.offline,
+.refresh-status.offline,
+.portal-notice.offline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+.offline > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.profile .connection-body > .notice {
+  margin: 0 18px 12px;
+}
 .notice + .notice {
   margin-top: -8px;
 }
@@ -817,6 +835,9 @@ select {
 .gate p {
   color: var(--muted);
   max-width: 320px;
+}
+.gate.offline > .secondary {
+  border: 1px solid var(--control-line);
 }
 .pills {
   position: relative;
@@ -1597,9 +1618,10 @@ dialog form > p + button {
   text-transform: uppercase;
 }
 .settings-card {
+  --settings-card-radius: 18px;
   min-width: 0;
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: var(--settings-card-radius);
   box-shadow: var(--card-shadow);
   background: var(--surface);
   overflow: hidden;
@@ -1616,16 +1638,37 @@ dialog form > p + button {
   box-shadow: none;
 }
 .settings-card[data-disclosure-slide] > .connection-card-surface {
+  --shadow-bleed: -16px;
   display: block;
   position: absolute;
   inset: -1px;
   z-index: -1;
   pointer-events: none;
+}
+.connection-card-surface::before,
+.connection-card-surface-clip,
+.connection-card-surface-fill {
+  position: absolute;
+  inset: 0;
+}
+.connection-card-surface::before,
+.connection-card-surface-fill {
   border: 1px solid var(--line);
-  border-radius: inherit;
+  border-radius: var(--settings-card-radius);
   background: var(--surface);
   box-shadow: var(--card-shadow);
-  transform-origin: top;
+}
+.connection-card-surface::before {
+  content: "";
+  clip-path: inset(
+    var(--shadow-bleed) var(--shadow-bleed)
+      calc(100% - var(--settings-card-radius))
+  );
+}
+.connection-card-surface-clip {
+  clip-path: inset(
+    var(--settings-card-radius) var(--shadow-bleed) var(--shadow-bleed)
+  );
 }
 .disclosure-surface {
   display: none;
@@ -1748,6 +1791,16 @@ dialog form > p + button {
 .settings-provider > summary {
   list-style: none;
   cursor: pointer;
+}
+.connection-card-surface + .settings-provider > summary {
+  border-start-start-radius: calc(var(--settings-card-radius) - 1px);
+  border-start-end-radius: calc(var(--settings-card-radius) - 1px);
+}
+.settings-card
+  > .settings-provider:last-child:is(:not([open]), [data-disclosure-open])
+  > summary {
+  border-end-start-radius: calc(var(--settings-card-radius) - 1px);
+  border-end-end-radius: calc(var(--settings-card-radius) - 1px);
 }
 .settings-provider > summary::-webkit-details-marker {
   display: none;
@@ -2167,9 +2220,23 @@ settings (min-width: 700px) and (max-width: 788px) {
 .app-update-row[data-feedback="true"] .app-update-copy > strong {
   align-self: center;
 }
-.app-update-copy > .update-result {
+.app-update-copy > .update-feedback {
   grid-area: result;
   align-self: start;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.update-feedback > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 0;
+  color: var(--blue);
+  font-size: 13px;
+}
+.update-feedback > a > svg {
+  flex-shrink: 0;
 }
 .update-action {
   grid-area: action;
@@ -2204,6 +2271,13 @@ settings (min-width: 700px) and (max-width: 788px) {
   color: var(--muted);
   font-size: 12px;
 }
+.refresh-status.offline {
+  padding: 2px 10px;
+}
+.refresh-status.offline > button {
+  margin-inline-start: auto;
+  color: var(--blue);
+}
 .refresh-status button {
   text-decoration: underline;
   padding: 6px;
@@ -2212,7 +2286,12 @@ settings (min-width: 700px) and (max-width: 788px) {
   opacity: 0.4;
   cursor: default;
 }
+.refresh-status.offline button[aria-disabled="true"] {
+  color: var(--muted);
+  opacity: 1;
+}
 @media (pointer: coarse) {
+  .update-feedback > a,
   .refresh-status button {
     min-inline-size: 44px;
     min-block-size: 44px;

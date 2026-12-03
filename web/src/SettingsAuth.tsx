@@ -5,9 +5,22 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { ChevronRight, ExternalLink } from "lucide-react";
-import { api, errorMessage } from "./api";
+import { ChevronRight, ExternalLink, WifiOff } from "lucide-react";
+import { api, requestFeedback, type RequestFeedback } from "./api";
 import { Dialog } from "./Dialogs";
+import { useDisclosureMotion } from "./useDisclosureMotion";
+
+function AuthNotice({ feedback }: { feedback: RequestFeedback }) {
+  return (
+    <p
+      className={`notice ${feedback.tone}`}
+      role={feedback.tone === "offline" ? "status" : "alert"}
+    >
+      {feedback.tone === "offline" && <WifiOff size={16} aria-hidden="true" />}
+      {feedback.message}
+    </p>
+  );
+}
 
 export function PasswordChange({
   close,
@@ -17,7 +30,7 @@ export function PasswordChange({
   changed: (expires: number) => void;
 }) {
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
+    [error, setError] = useState<RequestFeedback>(),
     [isDirty, setDirty] = useState(false);
   const closeDialog = useRef<(immediate?: boolean) => void>(undefined);
   const savedExpiry = useRef<number>(undefined);
@@ -46,11 +59,14 @@ export function PasswordChange({
           const currentPassword = form.get("currentPassword");
           const newPassword = form.get("newPassword");
           if (newPassword !== form.get("confirmPassword")) {
-            setError("The new passwords don’t match.");
+            setError({
+              tone: "error",
+              message: "The new passwords don’t match.",
+            });
             return;
           }
           setBusy(true);
-          setError("");
+          setError(undefined);
           try {
             const { sessionExpires } = await api<{ sessionExpires: number }>(
               "password",
@@ -59,7 +75,7 @@ export function PasswordChange({
             savedExpiry.current = sessionExpires;
             closeDialog.current?.();
           } catch (error) {
-            setError(errorMessage(error));
+            setError(requestFeedback(error));
           } finally {
             setBusy(false);
           }
@@ -102,7 +118,7 @@ export function PasswordChange({
             disabled={busy}
           />
         </label>
-        {error && <p role="alert">{error}</p>}
+        {error && <AuthNotice feedback={error} />}
         <button className="primary full" disabled={busy}>
           {busy ? "Saving…" : "Save password"}
         </button>
@@ -117,22 +133,23 @@ export function Unlock({
   onUnlock: (password: string, keyboard: boolean) => Promise<void>;
 }) {
   const [password, setPassword] = useState(""),
-    [error, setError] = useState(""),
+    [error, setError] = useState<RequestFeedback>(),
     [busy, setBusy] = useState(false);
   const keyboard = useRef(false);
+  const help = useDisclosureMotion();
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
         const form = e.currentTarget;
         setBusy(true);
-        setError("");
+        setError(undefined);
         try {
           await onUnlock(password, keyboard.current);
           delete form.dataset.dirty;
           setPassword("");
         } catch (e) {
-          setError(errorMessage(e));
+          setError(requestFeedback(e));
         } finally {
           setBusy(false);
         }
@@ -150,7 +167,7 @@ export function Unlock({
           required
         />
       </label>
-      {error && <p role="alert">{error}</p>}
+      {error && <AuthNotice feedback={error} />}
       <button
         className="primary full"
         disabled={busy || !password}
@@ -160,8 +177,8 @@ export function Unlock({
       >
         {busy ? "Unlocking…" : "Unlock app"}
       </button>
-      <details className="password-help">
-        <summary>
+      <details className="password-help" ref={help.ref}>
+        <summary onClick={help.toggle}>
           <ChevronRight size={18} aria-hidden="true" />
           Forgot your app password?
         </summary>
@@ -226,8 +243,10 @@ export function Connection({
   const [editing, setEditing] = useState(!connected || needsReconnect),
     [key, setKey] = useState(""),
     [secret, setSecret] = useState(""),
-    [error, setError] = useState(""),
-    [confirm, setConfirm] = useState(false);
+    [error, setError] = useState<RequestFeedback>(),
+    [disconnectError, setDisconnectError] = useState<RequestFeedback>(),
+    [confirm, setConfirm] = useState(false),
+    [disconnecting, setDisconnecting] = useState(false);
   const keyInput = useRef<HTMLInputElement>(null);
   const updateButton = useRef<HTMLButtonElement>(null);
   const focus = useRef<"key" | "update">(undefined);
@@ -248,7 +267,7 @@ export function Connection({
           onSubmit={async (e: FormEvent<HTMLFormElement>) => {
             e.preventDefault();
             const form = e.currentTarget;
-            setError("");
+            setError(undefined);
             const credentials = { key: key.trim(), secret: secret.trim() };
             try {
               await connect(credentials);
@@ -257,7 +276,7 @@ export function Connection({
               setSecret("");
               setEditing(false);
             } catch (e) {
-              setError(errorMessage(e));
+              setError(requestFeedback(e));
             }
           }}
         >
@@ -299,7 +318,7 @@ export function Connection({
               required
             />
           </label>
-          {error && <p role="alert">{error}</p>}
+          {error && <AuthNotice feedback={error} />}
           <button
             className="primary full"
             disabled={busy || !key.trim() || !secret.trim()}
@@ -321,7 +340,7 @@ export function Connection({
                 setEditing(false);
                 setKey("");
                 setSecret("");
-                setError("");
+                setError(undefined);
               }}
             >
               Cancel
@@ -347,15 +366,21 @@ export function Connection({
             disabled={busy}
             onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
+              setDisconnectError(undefined);
               setConfirm(true);
             }}
           >
             Disconnect
           </button>
+          {disconnectError && <AuthNotice feedback={disconnectError} />}
         </>
       ) : null}
       {confirm && (
-        <Dialog title="Disconnect Schoology?" close={() => setConfirm(false)}>
+        <Dialog
+          title="Disconnect Schoology?"
+          dismissible={!disconnecting}
+          close={() => setConfirm(false)}
+        >
           <p>
             {retainsCarmen
               ? "This removes Schoology and IC grades, history and local changes. Your Carmen connection and data stay available."
@@ -363,9 +388,21 @@ export function Connection({
           </p>
           <button
             className="primary full"
+            disabled={disconnecting}
             onClick={async () => {
-              await disconnect();
-              setConfirm(false);
+              setDisconnecting(true);
+              try {
+                await disconnect();
+              } catch (e) {
+                const feedback = requestFeedback(e);
+                setDisconnectError({
+                  ...feedback,
+                  message: `Couldn’t disconnect Schoology. ${feedback.message}`,
+                });
+              } finally {
+                setDisconnecting(false);
+                setConfirm(false);
+              }
             }}
           >
             Disconnect and clear data

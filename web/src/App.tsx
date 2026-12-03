@@ -12,7 +12,6 @@ import {
   measureCategoryDisclosure,
   followingRows,
   measureRowMotion,
-  useDisclosureMotion,
 } from "./useDisclosureMotion";
 import { LoadingIndicator, RefreshIcon } from "./LoadingIndicator";
 import {
@@ -57,8 +56,17 @@ import {
   Trash2,
   CircleMinus,
   CirclePlus,
+  WifiOff,
 } from "lucide-react";
-import { api, errorMessage, RequestError, type Status } from "./api";
+import {
+  api,
+  isOffline,
+  offlineMessage,
+  requestFeedback,
+  RequestError,
+  type RequestFeedback,
+  type Status,
+} from "./api";
 import * as repository from "./repository";
 import type { RefreshRetry } from "./refresh-retry";
 import {
@@ -81,6 +89,7 @@ import {
   recent,
   hasTitle,
   graded,
+  isSchoology,
   updateAge,
 } from "./core/model";
 import {
@@ -107,6 +116,7 @@ import { AssignmentScore } from "./AssignmentScore";
 import { GradeGraph } from "./GradeGraph";
 import { GpaSummary, type GpaEdit } from "./GpaSummary";
 import { version } from "../package.json";
+import { compareVersions } from "./release";
 import {
   checkForAppUpdate,
   cleanupAppCaches,
@@ -115,8 +125,10 @@ import {
   isNewAppShell,
   readInstallation,
   updateMessage as describeUpdate,
+  updateDispatchMessage,
   type Installation,
   type OfficialRelease,
+  type UpdateDispatchResult,
 } from "./updates";
 import { PullRefresh } from "./PullRefresh";
 import {
@@ -137,9 +149,10 @@ type InstallEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<unknown>;
 };
-type SchoologyCheck = "verified" | "failed" | "reconnect";
+type SchoologyCheck = "verified" | "offline" | "failed" | "reconnect";
 
 function schoologyFailure(error: unknown): SchoologyCheck {
+  if (isOffline(error)) return "offline";
   return error instanceof RequestError &&
     ["schoologyCredentialsRejected", "reenterSchoologyKeys"].includes(
       error.code,
@@ -190,7 +203,8 @@ export default function App() {
     [busy, setBusy] = useState(true),
     [fresh, setFresh] = useState(false),
     [cachedUntil, setCachedUntil] = useState<number>(),
-    [error, setError] = useState(""),
+    [error, setError] = useState<RequestFeedback>(),
+    [online, setOnline] = useState(() => navigator.onLine),
     [visibilitySaving, setVisibilitySaving] = useState(false),
     [visibilityError, setVisibilityError] = useState(""),
     [deadline, setDeadline] = useState(0),
@@ -224,6 +238,10 @@ export default function App() {
     [switchingLms, setSwitchingLms] = useState(false),
     [applyingUpdate, setApplyingUpdate] = useState(false),
     [updateMessage, setUpdateMessage] = useState(""),
+    [updateWorkflow, setUpdateWorkflow] = useState<{
+      url: string;
+      requested: boolean;
+    }>(),
     [installation, setInstallation] = useState<Installation>();
   const [finalOpen, setFinalOpen] = useState(false);
   const [categories, setCategories] = useState(
@@ -276,7 +294,6 @@ export default function App() {
     | undefined
   >(undefined);
   const previousPeriod = useRef({ period, selected, view });
-  useDisclosureMotion(app);
   useMenuDismissal(app);
   useEffect(() => {
     const root = document.documentElement;
@@ -395,6 +412,8 @@ export default function App() {
   }
   function hideCache() {
     invalidateRefresh();
+    setError(undefined);
+    setUpdateWorkflow(undefined);
     setSchoologyCheck(undefined);
     setCachedUntil(undefined);
     setFresh(false);
@@ -531,7 +550,6 @@ export default function App() {
           ? desktopRefresh.current
           : null;
       setBusy(true);
-      setError("");
       try {
         const [before, recovered] = await Promise.all([
           repository.workspace(),
@@ -671,6 +689,7 @@ export default function App() {
                   generation,
                 );
           if (await publishVerified(s, generation, current, false)) {
+            setError(undefined);
             setSelected(undefined);
             setPeriod(undefined);
             dismissScoreDialog();
@@ -710,7 +729,8 @@ export default function App() {
           latest.courses.length &&
           latest.courses.every((c) => c.fetched >= queuedAt)
         ) {
-          await publishVerified(s, generation, current, true);
+          if (await publishVerified(s, generation, current, true))
+            setError(undefined);
           return;
         }
         let schoologyError:
@@ -802,6 +822,7 @@ export default function App() {
         }
         if (!current()) return;
         let portalFailed = false;
+        let portalProblem: RequestFeedback | undefined;
         for (const provider of ["campus", "carmen"] as const) {
           if (
             target !== "all" &&
@@ -830,7 +851,7 @@ export default function App() {
               provider === "carmen" ||
               !(e instanceof RequestError && e.code === "portalSignInRequired")
             )
-              setError(errorMessage(e));
+              portalProblem = requestFeedback(e);
           }
           if (!current()) return;
         }
@@ -883,7 +904,7 @@ export default function App() {
           return;
         if (schoologyError) {
           const { cause, result } = schoologyError;
-          setError(errorMessage(cause));
+          setError(requestFeedback(cause));
           if (
             result === "reconnect" &&
             !next.courses.some(
@@ -899,11 +920,14 @@ export default function App() {
             retryClaimed,
           );
           if (current()) setDeadline(cooldown ?? 0);
-        } else if (!portalOnly) setDeadline(cooldown ?? 0);
+        } else {
+          setError(portalProblem);
+          if (!portalOnly) setDeadline(cooldown ?? 0);
+        }
         if (current() && ready) broadcast("saved");
       } catch (e) {
         if (!current()) return;
-        setError(errorMessage(e));
+        setError(requestFeedback(e));
         if (storageGeneration !== undefined)
           await recordRefreshFailure(
             e,
@@ -982,7 +1006,7 @@ export default function App() {
           }
         }
       })().catch((e) => {
-        if (eligible()) setError(errorMessage(e));
+        if (eligible()) setError(requestFeedback(e));
       });
     };
     const openChannel = () => {
@@ -1030,6 +1054,9 @@ export default function App() {
     window.addEventListener("beforeinstallprompt", installer);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
+    const connectivity = () => setOnline(navigator.onLine);
+    window.addEventListener("online", connectivity);
+    window.addEventListener("offline", connectivity);
     document.addEventListener("visibilitychange", visibility);
     void readInstallation()
       .then((value) => {
@@ -1091,6 +1118,8 @@ export default function App() {
       window.removeEventListener("beforeinstallprompt", installer);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("online", connectivity);
+      window.removeEventListener("offline", connectivity);
       if (registration && onUpdateFound)
         registration.removeEventListener("updatefound", onUpdateFound);
       if (onControllerChange && "serviceWorker" in navigator)
@@ -1191,7 +1220,7 @@ export default function App() {
     } catch (e) {
       if (operation === cacheGeneration.current) {
         saveFailed.current = true;
-        if (!dialog) setError(errorMessage(e));
+        if (!dialog) setError(requestFeedback(e));
       }
       return false;
     } finally {
@@ -1951,9 +1980,11 @@ export default function App() {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     setUpdateMessage("");
+    setUpdateWorkflow(undefined);
     setUpdateProblem("");
+    const operation = cacheGeneration.current;
     try {
-      if (!navigator.onLine) throw new Error("offline");
+      if (!navigator.onLine) throw new RequestError("networkUnavailable");
       const registration =
         "serviceWorker" in navigator
           ? await navigator.serviceWorker.getRegistration()
@@ -1972,20 +2003,56 @@ export default function App() {
         setUpdate(worker);
       } else if (update && update.state !== "redundant") {
         return;
-      } else if (shell.status === "rejected") throw shell.reason;
-      else if (
-        deployed.status === "fulfilled" &&
-        official.status === "fulfilled"
-      )
-        setUpdateMessage(
-          describeUpdate(version, deployed.value, official.value, false),
-        );
-      else throw new Error("release check unavailable");
-    } catch {
+      } else {
+        if (official.status === "rejected") throw official.reason;
+        if (shell.status === "rejected") throw shell.reason;
+        if (deployed.status === "rejected") throw deployed.reason;
+        const installed = deployed.value;
+        const release = official.value;
+        setUpdateMessage(describeUpdate(version, installed, release, false));
+        if (
+          !status?.authenticated ||
+          installed.version !== version ||
+          installed.automation !== "installed" ||
+          compareVersions(release.version, version) <= 0
+        )
+          return;
+
+        let dispatch = status.updateDispatch;
+        if (!dispatch) {
+          const latest = await api<Status>("status").catch(() => undefined);
+          if (latest?.authenticated && latest.account === status.account)
+            dispatch = latest.updateDispatch;
+        }
+        if (!dispatch || operation !== cacheGeneration.current) return;
+        if (registration?.waiting) {
+          setUpdate(registration.waiting);
+          return;
+        }
+        if (dispatch.workflowUrl)
+          setUpdateWorkflow({ url: dispatch.workflowUrl, requested: false });
+        if (dispatch.configured) {
+          const result = await api<UpdateDispatchResult>("updates/dispatch", {
+            channel: installed.channel ?? "stable",
+            currentVersion: version,
+          }).catch(() => undefined);
+          if (!result || operation !== cacheGeneration.current) return;
+          setUpdateMessage(updateDispatchMessage(release.version, result));
+          const url = result.workflowUrl ?? dispatch.workflowUrl;
+          if (url)
+            setUpdateWorkflow({
+              url,
+              requested:
+                result.status === "dispatched" ||
+                result.status === "alreadyRunning",
+            });
+        }
+      }
+    } catch (error) {
       setUpdateMessage(
-        navigator.onLine
-          ? "Couldn’t check official releases or your deployment. Try again; your saved data is retained."
-          : "You’re offline. Connect to check for updates.",
+        isOffline(error)
+          ? "Offline right now — check again when you’re connected."
+          : "Couldn’t check official releases or your deployment. Try again; your saved data is retained.",
       );
     } finally {
       setCheckingUpdate(false);
@@ -1993,45 +2060,38 @@ export default function App() {
   }
   async function disconnect() {
     setFinalOpen(false);
-    try {
-      if (status?.portals?.carmen?.connected) {
-        const generation = await repository.generation();
-        closePortalSignIns("campus");
-        await api("schoology/disconnect", {});
-        const current = stateRef.current;
-        const next = {
-          ...current,
-          courses: current.courses.filter(
-            (c) => c.fields.provider === "carmen",
+    if (status?.portals?.carmen?.connected) {
+      const generation = await repository.generation();
+      await api("schoology/disconnect", {});
+      closePortalSignIns("campus");
+      const current = stateRef.current;
+      const next = {
+        ...current,
+        courses: current.courses.filter((c) => c.fields.provider === "carmen"),
+        scenarios: Object.fromEntries(
+          Object.entries(current.scenarios).filter(([id]) =>
+            id.startsWith("carmen:"),
           ),
-          scenarios: Object.fromEntries(
-            Object.entries(current.scenarios).filter(([id]) =>
-              id.startsWith("carmen:"),
-            ),
-          ),
-          metadata: undefined,
-          gpa: undefined,
-          hiddenSchoology: undefined,
-          schoologyVisibility: undefined,
-        };
-        await repository.save(next, {
-          clearVisibility: true,
-          expectedGeneration: generation,
-        });
-        apply(next);
-        await refresh(undefined, true);
-        return;
-      }
-      closePortalSignIns();
-      await api("disconnect", {});
-      hideCache();
-      apply(emptyState());
-      setError("");
-      await repository.clear();
-      broadcast("disconnect");
-    } catch (e) {
-      setError(errorMessage(e));
+        ),
+        metadata: undefined,
+        gpa: undefined,
+        hiddenSchoology: undefined,
+        schoologyVisibility: undefined,
+      };
+      await repository.save(next, {
+        clearVisibility: true,
+        expectedGeneration: generation,
+      });
+      apply(next);
+      await refresh(undefined, true).catch(() => {});
+      return;
     }
+    await api("disconnect", {});
+    closePortalSignIns();
+    hideCache();
+    apply(emptyState());
+    await repository.clear();
+    broadcast("disconnect");
   }
   useLayoutEffect(() => {
     const previous = previousNavigation.current;
@@ -2150,11 +2210,22 @@ export default function App() {
   const gradesReady =
     fresh && !locked && (cachedUnlocked || status?.account === state.account);
   const gradesHome = tab === "grades" && !selected && gradesReady;
-  const schoologyConnected = !!(
-    status?.schoologyConnected ?? status?.connected
-  );
-  const schoologyHealth =
-    schoologyCheck?.account === status?.account
+  const offline = error?.tone === "offline" || !online;
+  const offlineGrades = offline && tab === "grades";
+  const cachedSchoology =
+    cachedUnlocked &&
+    !status &&
+    (!!state.schoologyVisibility ||
+      state.courses.some(isSchoology) ||
+      (!!state.account &&
+        !state.account.startsWith("workspace:") &&
+        state.primaryLms !== "carmen" &&
+        !state.courses.some((c) => c.fields.provider === "carmen")));
+  const schoologyConnected =
+    status?.schoologyConnected ?? status?.connected ?? cachedSchoology;
+  const schoologyHealth = offline
+    ? "offline"
+    : schoologyCheck?.account === status?.account
       ? schoologyCheck?.result
       : undefined;
   const campusNeedsSignIn =
@@ -2251,7 +2322,9 @@ export default function App() {
     const before = stateRef.current.primaryLms;
     const primaryLms = carmen ? "carmen" : "schoology";
     setSwitchingLms(true);
-    setError("");
+    setError((previous) =>
+      previous?.tone === "offline" ? previous : undefined,
+    );
     apply({ ...stateRef.current, primaryLms });
     setSelected(undefined);
     setPeriod(undefined);
@@ -2403,9 +2476,15 @@ export default function App() {
                 )}
               </header>
               {!gradesHome && updateNotice}
-              {error && (
+              {error?.tone === "error" && !offlineGrades && (
                 <p role="alert" className="notice error">
-                  {error}
+                  {error.message}
+                </p>
+              )}
+              {offline && !offlineGrades && (
+                <p role="status" className="notice offline">
+                  <WifiOff size={16} aria-hidden="true" />
+                  {offlineMessage}
                 </p>
               )}
               {visibilityError && (
@@ -2413,51 +2492,65 @@ export default function App() {
                   {visibilityError}
                 </p>
               )}
-              {(retryRunning || (refreshRetry && !usingCarmen)) && (
-                <p className="notice" role="status" data-refresh-retry>
-                  {retryRunning ? (
-                    "Retrying Schoology now. Checking fresh grades…"
-                  ) : refreshRetry?.phase === "waiting" ? (
-                    <>
-                      Schoology is limiting requests. One automatic refresh in{" "}
-                      <CountdownSeconds until={refreshRetry.due} />
-                      s, when this app is visible and online. Saved grades stay
-                      visible.
-                    </>
-                  ) : refreshRetry?.phase === "attempted" ? (
-                    "An automatic Schoology refresh already started. If it was interrupted, use Retry. No further automatic attempts are scheduled."
-                  ) : (
-                    "The automatic refresh did not complete. Saved grades are retained. Automatic retries have stopped; use Retry after the cooldown."
-                  )}
-                </p>
-              )}
-              {gradesReady && tab === "grades" && (error || retryingStatus) && (
-                <div className="refresh-status" role="status">
-                  Showing saved grades.{" "}
-                  {!retryingStatus &&
-                  !usingCarmen &&
-                  schoologyHealth === "reconnect" ? (
-                    <button
-                      onClick={() => {
-                        disclose("schoology", true);
-                        setTab("profile");
-                      }}
-                    >
-                      Reconnect Schoology
-                    </button>
-                  ) : (
-                    <button
-                      ref={retryButton}
-                      aria-busy={retryingStatus || busy}
-                      aria-disabled={!retryingStatus && !busy && !canRefresh}
-                      onClick={() => void retrySavedGrades()}
-                    >
-                      Retry
-                    </button>
-                  )}
-                </div>
-              )}
-              {tab === "grades" && campusNeedsSignIn && (
+              {!offlineGrades &&
+                (retryRunning || (refreshRetry && !usingCarmen)) && (
+                  <p className="notice" role="status" data-refresh-retry>
+                    {retryRunning ? (
+                      "Retrying Schoology now. Checking fresh grades…"
+                    ) : refreshRetry?.phase === "waiting" ? (
+                      <>
+                        Schoology is limiting requests. One automatic refresh in{" "}
+                        <CountdownSeconds until={refreshRetry.due} />
+                        s, when this app is visible and online. Saved grades
+                        stay visible.
+                      </>
+                    ) : refreshRetry?.phase === "attempted" ? (
+                      "An automatic Schoology refresh already started. If it was interrupted, use Retry. No further automatic attempts are scheduled."
+                    ) : (
+                      "The automatic refresh did not complete. Saved grades are retained. Automatic retries have stopped; use Retry after the cooldown."
+                    )}
+                  </p>
+                )}
+              {gradesReady &&
+                tab === "grades" &&
+                (offline || error || retryingStatus) && (
+                  <div
+                    className={
+                      offline ? "refresh-status offline" : "refresh-status"
+                    }
+                    role="status"
+                  >
+                    {offline && <WifiOff size={16} aria-hidden="true" />}
+                    <span>
+                      {offline
+                        ? "Offline or restricted Wi-Fi · Showing saved grades"
+                        : "Showing saved grades."}
+                    </span>
+                    {!retryingStatus &&
+                    !offline &&
+                    !usingCarmen &&
+                    schoologyHealth === "reconnect" ? (
+                      <button
+                        onClick={() => {
+                          disclose("schoology", true);
+                          setTab("profile");
+                        }}
+                      >
+                        Reconnect Schoology
+                      </button>
+                    ) : (
+                      <button
+                        ref={retryButton}
+                        aria-busy={retryingStatus || busy}
+                        aria-disabled={!retryingStatus && !busy && !canRefresh}
+                        onClick={() => void retrySavedGrades()}
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
+                )}
+              {tab === "grades" && !offline && campusNeedsSignIn && (
                 <div className="refresh-status campus-sign-in">
                   <span role="status">Infinite Campus sign-in needed.</span>
                   <button
@@ -2487,7 +2580,14 @@ export default function App() {
                           <section className="settings-group">
                             <h2>Unlock GradeViewer</h2>
                             <div className="settings-card">
-                              <div className="connection-card-surface" aria-hidden="true" />
+                              <div
+                                className="connection-card-surface"
+                                aria-hidden="true"
+                              >
+                                <div className="connection-card-surface-clip">
+                                  <div className="connection-card-surface-fill" />
+                                </div>
+                              </div>
                               <Unlock
                                 onUnlock={async (password, keyboard) => {
                                   await api("login", { password });
@@ -2523,7 +2623,11 @@ export default function App() {
                               <div
                                 className="connection-card-surface"
                                 aria-hidden="true"
-                              />
+                              >
+                                <div className="connection-card-surface-clip">
+                                  <div className="connection-card-surface-fill" />
+                                </div>
+                              </div>
                               {!usingCarmen && (
                                 <>
                                   {schoologyConnected ? (
@@ -2531,20 +2635,23 @@ export default function App() {
                                       title="Schoology"
                                       icon={<User size={20} aria-hidden="true" />}
                                       label={
-                                        schoologyHealth === "reconnect"
-                                          ? "Reconnect"
-                                          : schoologyHealth === "failed"
-                                            ? "Check failed"
-                                            : schoologyHealth === "verified"
-                                              ? "Connected"
-                                              : busy
-                                                ? "Checking…"
-                                                : "Keys saved"
+                                        schoologyHealth === "offline"
+                                          ? "Offline"
+                                          : schoologyHealth === "reconnect"
+                                            ? "Reconnect"
+                                            : schoologyHealth === "failed"
+                                              ? "Check failed"
+                                              : schoologyHealth === "verified"
+                                                ? "Connected"
+                                                : busy
+                                                  ? "Checking…"
+                                                  : "Keys saved"
                                       }
                                       tone={
                                         schoologyHealth === "verified"
                                           ? "connected"
-                                          : schoologyHealth
+                                          : schoologyHealth === "failed" ||
+                                              schoologyHealth === "reconnect"
                                             ? "error"
                                             : "neutral"
                                       }
@@ -2553,7 +2660,14 @@ export default function App() {
                                         disclose("schoology", open)
                                       }
                                     >
-                                      {schoologyForm}
+                                      {schoologyHealth === "offline" && (
+                                        <p className="settings-description">
+                                          Your Schoology connection is saved.
+                                          Check again when you have a
+                                          connection.
+                                        </p>
+                                      )}
+                                      {status?.authenticated && schoologyForm}
                                     </ConnectionDisclosure>
                                   ) : (
                                     <>
@@ -2631,7 +2745,9 @@ export default function App() {
                                       onChange={(event) =>
                                         void switchLms(
                                           event.target.checked,
-                                        ).catch((e) => setError(errorMessage(e)))
+                                        ).catch((e) =>
+                                          setError(requestFeedback(e)),
+                                        )
                                       }
                                     />
                                     <span
@@ -2735,7 +2851,7 @@ export default function App() {
                                       broadcast("locked");
                                       await api("logout", {});
                                     } catch (e) {
-                                      setError(errorMessage(e));
+                                      setError(requestFeedback(e));
                                     }
                                   }}
                                 >
@@ -2857,15 +2973,37 @@ export default function App() {
                                 <strong>
                                   {update ? "Update ready" : "App updates"}
                                 </strong>
-                                <p className="update-result" role="status">
-                                  {applyingUpdate
-                                    ? "Installing your update…"
-                                    : checkingUpdate
-                                      ? "Checking for updates…"
-                                      : update
-                                        ? updateProblem || "Reload to install."
-                                        : updateMessage || `Version ${version}`}
-                                </p>
+                                <div className="update-feedback">
+                                  <p className="update-result" role="status">
+                                    {applyingUpdate
+                                      ? "Installing your update…"
+                                      : checkingUpdate
+                                        ? "Checking for updates…"
+                                        : update
+                                          ? updateProblem ||
+                                            "Reload to install."
+                                          : updateMessage ||
+                                            `Version ${version}`}
+                                  </p>
+                                  {status?.authenticated &&
+                                    !update &&
+                                    !checkingUpdate &&
+                                    updateWorkflow && (
+                                      <a
+                                        href={updateWorkflow.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                      >
+                                        {updateWorkflow.requested
+                                          ? "View workflow on GitHub"
+                                          : "Run update on GitHub"}
+                                        <ExternalLink
+                                          size={14}
+                                          aria-hidden="true"
+                                        />
+                                      </a>
+                                    )}
+                                </div>
                               </div>
                               <button
                                 className="update-action"
@@ -2928,6 +3066,24 @@ export default function App() {
                     <div className="gate" role="status">
                       <LoadingIndicator size={28} />
                       <span>Loading grades…</span>
+                    </div>
+                  ) : offline ? (
+                    <div className="gate offline" role="status">
+                      <WifiOff size={26} aria-hidden="true" />
+                      <h2>Can’t connect right now</h2>
+                      <p>
+                        You may be offline or on restricted Wi-Fi. Try again
+                        when you have a connection.
+                      </p>
+                      <button
+                        className="secondary"
+                        disabled={deadline > Date.now()}
+                        onClick={() =>
+                          void refresh(undefined, true).catch(() => {})
+                        }
+                      >
+                        Retry
+                      </button>
                     </div>
                   ) : (
                     <div className="gate">

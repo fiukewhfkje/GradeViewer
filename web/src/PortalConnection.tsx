@@ -14,10 +14,12 @@ import {
   LogIn,
   ListChecks,
   ExternalLink,
+  WifiOff,
 } from "lucide-react";
 import {
   api as request,
-  errorMessage,
+  requestFeedback,
+  type RequestFeedback,
   RequestError,
   type PortalStatus,
 } from "./api";
@@ -25,6 +27,7 @@ import type { CampusChoice } from "./core/campus";
 import { usePortalHealth, type ConnectionTone } from "./portal-health";
 import { CarmenReport } from "./CarmenReport";
 import { LoadingIndicator } from "./LoadingIndicator";
+import { useDisclosureMotion } from "./useDisclosureMotion";
 
 type PortalLogin = { url: string; expires: number; attempt?: string };
 export type PortalSignIn = { login?: PortalLogin; opened: boolean };
@@ -52,13 +55,14 @@ export function ConnectionDisclosure({
   experimental?: boolean;
   children: ReactNode;
 }) {
+  const disclosure = useDisclosureMotion(open, onToggle);
   return (
-    <details
-      className={"settings-provider " + className}
-      open={open}
-      onToggle={(event) => onToggle(event.currentTarget.open)}
-    >
-      <summary className="connection-heading">
+    <details className={"settings-provider " + className} ref={disclosure.ref}>
+      <summary
+        className="connection-heading"
+        aria-expanded={open}
+        onClick={disclosure.toggle}
+      >
         <span className="settings-icon">{icon}</span>
         <strong>
           {title}
@@ -115,7 +119,7 @@ export function PortalConnection({
   const api = <T,>(path: string, data?: unknown) =>
     request<T>(path.replace("campus/", provider + "/"), data);
   const [working, setWorking] = useState(""),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useState<RequestFeedback>(),
     [courses, setCourses] = useState<CampusChoice[]>(),
     [choosing, setChoosing] = useState(false),
     [selected, setSelected] = useState(status?.selected ?? []);
@@ -153,7 +157,7 @@ export function PortalConnection({
     if (workingOwner.current) return;
     workingOwner.current = true;
     setWorking(label);
-    setMessage("");
+    setMessage(undefined);
     try {
       await task();
     } catch (e) {
@@ -170,7 +174,7 @@ export function PortalConnection({
         );
         if (current && !carmen && e.code === "portalSignInRequired") return;
       }
-      setMessage(errorMessage(e));
+      setMessage(requestFeedback(e));
     } finally {
       workingOwner.current = false;
       setWorking("");
@@ -229,7 +233,7 @@ export function PortalConnection({
           error.code === "portalSignInExpired"
         )
           closeSignIn();
-        setMessage(errorMessage(error));
+        setMessage(requestFeedback(error));
         if (carmen) await refreshStatus().catch(() => {});
       }
     }
@@ -574,8 +578,14 @@ export function PortalConnection({
           </div>
         )}
         {message && (
-          <p className="portal-notice" role="alert">
-            {message}
+          <p
+            className={`portal-notice ${message.tone}`}
+            role={message.tone === "offline" ? "status" : "alert"}
+          >
+            {message.tone === "offline" && (
+              <WifiOff size={16} aria-hidden="true" />
+            )}
+            {message.message}
           </p>
         )}
       </div>
