@@ -3808,6 +3808,36 @@ try {
         "IC selection must not refresh Schoology",
       );
       assert.match(await ic.innerText(), /90/);
+      await failNextFetch(page, "/api/campus/snapshot");
+      await failNextFetch(page, "/api/refresh/start", 404);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().endsWith("/api/scan/commit") && r.ok(),
+        ),
+        page
+          .getByRole("button", { name: "Refresh grades", exact: true })
+          .click(),
+      ]);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const feedback = page.locator(".refresh-status");
+      await feedback.waitFor();
+      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const schoologyStatus = page
+        .locator(".settings-provider > summary", { hasText: "Schoology" })
+        .locator(".connection");
+      assert.equal(await schoologyStatus.innerText(), "Connected");
+      assert.equal(
+        await schoologyStatus.getAttribute("data-health"),
+        "connected",
+      );
+      await page.getByRole("button", { name: "Grades", exact: true }).click();
+      await feedback.getByText(/Saved Infinite Campus grades/).waitFor();
+      assert.equal(await page.locator(".refresh-status.offline").count(), 0);
+      assert.match(await ic.innerText(), /90/);
+      await feedback.getByRole("button", { name: "Retry", exact: true }).click();
+      await feedback.waitFor({ state: "hidden" });
       await ic.click();
       await page
         .getByRole("button", { name: "View All Assignments", exact: true })

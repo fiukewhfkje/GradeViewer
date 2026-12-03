@@ -240,6 +240,7 @@ function scanOptions(b: Record<string, unknown>) {
 }
 export class CredentialVault {
   private queue: Promise<unknown> = Promise.resolve();
+  private updateDispatchRunning = false;
   private portalAcquisitions = new Set<"campus" | "carmen">();
   constructor(
     private ctx: DurableObjectState,
@@ -389,7 +390,8 @@ export class CredentialVault {
             }),
           )
         : undefined;
-    return this.enqueue(() => this.handle(request, preReadBody));
+    const result = await this.enqueue(() => this.handle(request, preReadBody));
+    return typeof result === "function" ? result() : result;
   }
   private async read(
     scan: Scan,
@@ -960,10 +962,10 @@ export class CredentialVault {
       cooldown: authenticated ? vault.cooldown : undefined,
     };
   }
-  private async dispatchUpdate({
+  private async prepareUpdateDispatch({
     channel = "stable",
     currentVersion,
-  }: Record<string, unknown>): Promise<UpdateDispatchResult> {
+  }: Record<string, unknown>) {
     ensure(channel === "stable" || channel === "preview");
     ensure(
       currentVersion === undefined ||
@@ -972,31 +974,46 @@ export class CredentialVault {
     );
     const { configured, repository, branch, officialRepo, workflowUrl } =
       updateDispatchConfig(this.env);
-    if (officialRepo) return { status: "officialRepo" };
+    const respond = (result: UpdateDispatchResult) => json(result);
+    if (officialRepo) return respond({ status: "officialRepo" });
     const token = this.env.GITHUB_UPDATE_TOKEN;
     if (!configured || !repository || !token)
-      return { status: "notConfigured", workflowUrl };
-
-    const official = await latestRelease(channel).catch(() => undefined);
-    if (!official) return { status: "unavailable", workflowUrl };
-    if (
-      currentVersion !== undefined &&
-      compareVersions(official.version, currentVersion) <= 0
-    )
-      return { status: "upToDate", version: official.version, workflowUrl };
+      return respond({ status: "notConfigured", workflowUrl });
+    if (this.updateDispatchRunning)
+      return respond({ status: "alreadyRunning", workflowUrl });
 
     const lastDispatch = await this.ctx.storage.get<number>("updateDispatchAt");
     if (lastDispatch !== undefined && Date.now() - lastDispatch < 3 * 60000)
-      return { status: "alreadyRunning", workflowUrl };
-    const result = await dispatchUpdateWorkflow({
-      repository,
-      branch,
-      token,
-      fetchFn: this.upstream,
-    });
-    if (result.status === "dispatched")
-      await this.ctx.storage.put("updateDispatchAt", Date.now());
-    return result;
+      return respond({ status: "alreadyRunning", workflowUrl });
+
+    return async () => {
+      try {
+        const official = await latestRelease(channel).catch(() => undefined);
+        if (!official) return respond({ status: "unavailable", workflowUrl });
+        if (
+          currentVersion !== undefined &&
+          compareVersions(official.version, currentVersion) <= 0
+        )
+          return respond({
+            status: "upToDate",
+            version: official.version,
+            workflowUrl,
+          });
+        const result = await dispatchUpdateWorkflow({
+          repository,
+          branch,
+          token,
+          fetchFn: this.upstream,
+        });
+        if (result.status === "dispatched")
+          await this.ctx.storage.put("updateDispatchAt", Date.now());
+        return respond(result);
+      } catch {
+        return json({ error: "requestFailed" }, 500);
+      } finally {
+        this.updateDispatchRunning = false;
+      }
+    };
   }
   private async visibilityStore(vault: Vault): Promise<VisibilityStore> {
     const saved = vault.visibility
@@ -1252,7 +1269,7 @@ export class CredentialVault {
         ?.slice(cookieName.length + 1);
       const session = token ? await hash(token) : "",
         authenticated = !!vault.sessions[session];
-      let result: Response;
+      let result: Response | (() => Promise<Response>);
       if (route === "login" && post) {
         const b = body();
         const { portalCleanupPending } = await this.requirePassword(
@@ -1286,7 +1303,7 @@ export class CredentialVault {
       } else {
         if (!authenticated) throw new ApiError(401, "unlockRequired");
         if (route === "updates/dispatch" && post) {
-          result = json(await this.dispatchUpdate(body()));
+          result = await this.prepareUpdateDispatch(body());
         } else if (route === "course-visibility" && post) {
           result = json(await this.changeVisibility(vault, body()));
         } else if (route === "password" && post) {
@@ -1466,6 +1483,7 @@ export class CredentialVault {
       }
       if (JSON.stringify(vault) !== previous)
         await this.ctx.storage.put("vault", vault);
+      if (typeof result === "function") this.updateDispatchRunning = true;
       return result;
     } catch (error) {
       const e =

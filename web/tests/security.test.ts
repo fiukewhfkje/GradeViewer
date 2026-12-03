@@ -805,6 +805,89 @@ describe("owner authentication and persistent lifecycle", () => {
     }
   });
 
+  it.each(["release check", "workflow dispatch"] as const)(
+    "serves status, duplicate dispatch, and logout during a pending GitHub %s",
+    async (phase) => {
+      const h = harness();
+      const repository = "synthetic-owner/private-copy";
+      const workflowUrl = `https://github.com/${repository}/actions/workflows/gradeviewer-update.yml`;
+      h.env.GITHUB_UPDATE_REPO = repository;
+      h.env.GITHUB_UPDATE_TOKEN = "synthetic-dispatch-token";
+      h.env.GITHUB_UPDATE_BRANCH = "main";
+      let release!: () => void;
+      let received!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const started = new Promise<void>((resolve) => (received = resolve));
+      const latest = vi
+        .spyOn(updates, "latestRelease")
+        .mockImplementation(async () => {
+          if (phase === "release check") {
+            received();
+            await held;
+          }
+          return { version: "0.2.11", publishedAt: undefined };
+        });
+      const github = vi.fn(async (request: Request) => {
+        if (request.method === "GET")
+          return Response.json({ workflow_runs: [] });
+        if (phase === "workflow dispatch") {
+          received();
+          await held;
+        }
+        return new Response(null, { status: 204 });
+      });
+      h.respond(github);
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      await h.send("login", { password });
+      const cookie = h.cookie;
+      const dispatch = () =>
+        h.send("updates/dispatch", { currentVersion: "0.2.10" });
+      const pending = dispatch();
+      try {
+        await Promise.race([
+          (async () => {
+            await started;
+            expect(await (await h.send("status")).json()).toMatchObject({
+              authenticated: true,
+            });
+            expect(await (await dispatch()).json()).toEqual({
+              status: "alreadyRunning",
+              workflowUrl,
+            });
+            expect((await h.send("logout", {})).status).toBe(200);
+          })(),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(
+              () => reject(new Error("Vault requests waited for GitHub")),
+              1500,
+            );
+          }),
+        ]);
+        release();
+        expect(await (await pending).json()).toEqual({
+          status: "dispatched",
+          workflowUrl,
+        });
+        expect(latest).toHaveBeenCalledOnce();
+        expect(github.mock.calls.map(([request]) => request.method)).toEqual([
+          "GET",
+          "POST",
+        ]);
+        const status = await h.fetch(
+          new Request("https://app.test/api/status", {
+            headers: { Cookie: cookie },
+          }),
+        );
+        expect(await status.json()).toMatchObject({ authenticated: false });
+      } finally {
+        clearTimeout(timeout);
+        release();
+        await pending;
+        latest.mockRestore();
+      }
+    },
+  );
+
   it("returns 404 for unknown portal actions before provider work", async () => {
     const h = harness();
     await h.send("login", { password });

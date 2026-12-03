@@ -150,6 +150,9 @@ type InstallEvent = Event & {
   userChoice: Promise<unknown>;
 };
 type SchoologyCheck = "verified" | "offline" | "failed" | "reconnect";
+type AppFeedback =
+  | RequestFeedback
+  | { tone: "portal-offline"; message: string };
 
 function schoologyFailure(error: unknown): SchoologyCheck {
   if (isOffline(error)) return "offline";
@@ -203,7 +206,7 @@ export default function App() {
     [busy, setBusy] = useState(true),
     [fresh, setFresh] = useState(false),
     [cachedUntil, setCachedUntil] = useState<number>(),
-    [error, setError] = useState<RequestFeedback>(),
+    [error, setError] = useState<AppFeedback>(),
     [online, setOnline] = useState(() => navigator.onLine),
     [visibilitySaving, setVisibilitySaving] = useState(false),
     [visibilityError, setVisibilityError] = useState(""),
@@ -822,7 +825,7 @@ export default function App() {
         }
         if (!current()) return;
         let portalFailed = false;
-        let portalProblem: RequestFeedback | undefined;
+        let portalProblem: AppFeedback | undefined;
         for (const provider of ["campus", "carmen"] as const) {
           if (
             target !== "all" &&
@@ -850,8 +853,20 @@ export default function App() {
             if (
               provider === "carmen" ||
               !(e instanceof RequestError && e.code === "portalSignInRequired")
-            )
-              portalProblem = requestFeedback(e);
+            ) {
+              const feedback = requestFeedback(e);
+              if (feedback.tone === "offline") {
+                const name =
+                  provider === "campus" ? "Infinite Campus" : "CarmenCanvas";
+                const saved = next.courses.some((c) => c.fields.provider === provider)
+                  ? ` Saved ${name} grades are still available.`
+                  : "";
+                portalProblem = {
+                  tone: "portal-offline",
+                  message: `Couldn’t refresh ${name}.${saved}`,
+                };
+              } else portalProblem = feedback;
+            }
           }
           if (!current()) return;
         }
@@ -2476,11 +2491,14 @@ export default function App() {
                 )}
               </header>
               {!gradesHome && updateNotice}
-              {error?.tone === "error" && !offlineGrades && (
-                <p role="alert" className="notice error">
-                  {error.message}
-                </p>
-              )}
+              {(error?.tone === "error" ||
+                (error?.tone === "portal-offline" &&
+                  (tab !== "grades" || !gradesReady))) &&
+                !offlineGrades && (
+                  <p role="alert" className="notice error">
+                    {error.message}
+                  </p>
+                )}
               {offline && !offlineGrades && (
                 <p role="status" className="notice offline">
                   <WifiOff size={16} aria-hidden="true" />
@@ -2524,7 +2542,9 @@ export default function App() {
                     <span>
                       {offline
                         ? "Offline or restricted Wi-Fi · Showing saved grades"
-                        : "Showing saved grades."}
+                        : error?.tone === "portal-offline"
+                          ? error.message
+                          : "Showing saved grades."}
                     </span>
                     {!retryingStatus &&
                     !offline &&
