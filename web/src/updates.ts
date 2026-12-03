@@ -24,15 +24,44 @@ export interface UpdateDispatchResult {
   version?: string;
   workflowUrl?: string;
 }
+export interface UpdateWorkflowStatus {
+  state: "running" | "succeeded" | "failed" | "idle" | "unavailable";
+  updatedAt?: string;
+}
+export type UpdateProgressPhase =
+  | "starting"
+  | "running"
+  | "deploying"
+  | "failed"
+  | "timeout";
+
+export function updatingProgressMessage(
+  version: string,
+  phase: UpdateProgressPhase,
+): string {
+  switch (phase) {
+    case "starting":
+      return `Starting update to ${version}…`;
+    case "running":
+      return `Updating to ${version}…`;
+    case "deploying":
+      return `Deploying ${version}…`;
+    case "failed":
+      return "Update couldn’t finish. Try Check again; your saved data is retained.";
+    case "timeout":
+      return `Still deploying ${version}. Try Check again in a minute.`;
+  }
+}
+
 export function updateDispatchMessage(
   officialVersion: string,
   result: UpdateDispatchResult,
 ): string {
   switch (result.status) {
     case "dispatched":
-      return `Update requested for ${officialVersion}. Check again after GitHub Actions and Cloudflare finish.`;
+      return `Update requested for ${officialVersion}.`;
     case "alreadyRunning":
-      return `An update check for ${officialVersion} is already running or was recently requested.`;
+      return `An update for ${officialVersion} is already running or was recently requested.`;
     case "unauthorized":
       return `Update ${officialVersion} is available. Check your GitHub token’s Actions permissions to request it now.`;
     case "unavailable":

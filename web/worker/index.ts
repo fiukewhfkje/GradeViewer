@@ -24,6 +24,7 @@ import {
 import {
   dispatchUpdateWorkflow,
   latestRelease,
+  readUpdateWorkflowStatus,
   updateDispatchConfig,
 } from "./updates";
 import { pooledFetcher } from "./request-pool";
@@ -372,11 +373,24 @@ export class CredentialVault {
     throw new ApiError(401, "incorrectAppPassword");
   }
   async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/updates/status") {
+      if (request.method !== "GET")
+        return json({ error: "methodNotAllowed" }, 405);
+      const origin = request.headers.get("Origin");
+      const site = request.headers.get("Sec-Fetch-Site");
+      if (
+        (origin !== null && origin !== url.origin) ||
+        site === "same-site" ||
+        site === "cross-site"
+      )
+        return json({ error: "originRejected" }, 403);
+    }
     const preReadBody =
       request.method === "POST"
         ? await (
             request.body === null &&
-            new URL(request.url).pathname === "/api/updates/dispatch"
+            url.pathname === "/api/updates/dispatch"
               ? Promise.resolve({})
               : readBody(request)
           ).then<PreReadBody, PreReadBody>(
@@ -390,7 +404,9 @@ export class CredentialVault {
             }),
           )
         : undefined;
-    const result = await this.enqueue(() => this.handle(request, preReadBody));
+    const result = await this.enqueue(() =>
+      this.handle(request, url, preReadBody),
+    );
     return typeof result === "function" ? result() : result;
   }
   private async read(
@@ -1197,7 +1213,7 @@ export class CredentialVault {
       carmen: carmenResult,
     };
   }
-  private async handle(request: Request, preReadBody?: PreReadBody) {
+  private async handle(request: Request, url: URL, preReadBody?: PreReadBody) {
     function body() {
       if (!preReadBody) throw new ApiError(400, "invalidRequest");
       if (!preReadBody.ok) throw preReadBody.error;
@@ -1208,7 +1224,7 @@ export class CredentialVault {
     try {
       if (
         ["/api/carmen/diagnostics", "/api/campus/diagnostics"].includes(
-          new URL(request.url).pathname,
+          url.pathname,
         ) &&
         request.method === "GET"
       ) {
@@ -1224,7 +1240,7 @@ export class CredentialVault {
         return json({
           diagnostics:
             (await this.ctx.storage.get(
-              new URL(request.url).pathname.includes("/campus/")
+              url.pathname.includes("/campus/")
                 ? "campus-diagnostics"
                 : "carmen-diagnostics",
             )) ?? null,
@@ -1250,8 +1266,7 @@ export class CredentialVault {
       vault.scans = Object.fromEntries(
         Object.entries(vault.scans).filter(([, scan]) => scan.expires > now),
       );
-      const url = new URL(request.url),
-        route = url.pathname.slice(5),
+      const route = url.pathname.slice(5),
         post = request.method === "POST";
       if (!post && (request.method !== "GET" || route === "updates/dispatch"))
         throw new ApiError(405, "methodNotAllowed");
@@ -1304,6 +1319,20 @@ export class CredentialVault {
         if (!authenticated) throw new ApiError(401, "unlockRequired");
         if (route === "updates/dispatch" && post) {
           result = await this.prepareUpdateDispatch(body());
+        } else if (route === "updates/status") {
+          const { configured, repository } = updateDispatchConfig(this.env);
+          const token = this.env.GITHUB_UPDATE_TOKEN;
+          result =
+            configured && repository && token
+              ? async () =>
+                  json(
+                    await readUpdateWorkflowStatus({
+                      repository,
+                      token,
+                      fetchFn: this.upstream,
+                    }),
+                  )
+              : json({ state: "idle" });
         } else if (route === "course-visibility" && post) {
           result = json(await this.changeVisibility(vault, body()));
         } else if (route === "password" && post) {
@@ -1483,7 +1512,8 @@ export class CredentialVault {
       }
       if (JSON.stringify(vault) !== previous)
         await this.ctx.storage.put("vault", vault);
-      if (typeof result === "function") this.updateDispatchRunning = true;
+      if (route === "updates/dispatch" && typeof result === "function")
+        this.updateDispatchRunning = true;
       return result;
     } catch (error) {
       const e =

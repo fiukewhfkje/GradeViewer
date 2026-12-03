@@ -5,9 +5,15 @@ import {
   upstream,
   type ReleaseChannel,
 } from "../src/release";
-import type { UpdateDispatchInfo, UpdateDispatchResult } from "../src/updates";
+import type {
+  UpdateDispatchInfo,
+  UpdateDispatchResult,
+  UpdateWorkflowStatus,
+} from "../src/updates";
 import type { Env } from "./index";
 import { cancelBody, type Fetcher } from "./provider";
+
+export type { UpdateWorkflowStatus } from "../src/updates";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -188,6 +194,86 @@ export function updateDispatchConfig(
   };
 }
 
+async function requestGitHub(
+  fetchFn: Fetcher,
+  url: string,
+  token: string,
+  body?: { ref: string },
+) {
+  const response = await fetchFn(
+    new Request(url, {
+      method: body ? "POST" : "GET",
+      headers: {
+        Authorization: `Bearer ${token.trim()}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "GradeViewer-update-dispatch",
+        ...(body && { "Content-Type": "application/json" }),
+      },
+      redirect: "manual",
+      signal: AbortSignal.timeout(10000),
+      body: body && JSON.stringify(body),
+    }),
+  );
+  if (response.status >= 300 && response.status < 400) {
+    void cancelBody(response.body);
+    throw new Error("Unexpected GitHub redirect.");
+  }
+  return response;
+}
+
+export async function readUpdateWorkflowStatus({
+  repository,
+  token,
+  fetchFn = fetch,
+}: {
+  repository: string;
+  token: string;
+  fetchFn?: Fetcher;
+}): Promise<UpdateWorkflowStatus> {
+  if (!validRepository(repository)) return { state: "unavailable" };
+  if (repository.toLowerCase() === upstream.toLowerCase())
+    return { state: "idle" };
+  try {
+    const response = await requestGitHub(
+      fetchFn,
+      `https://api.github.com/repos/${repository}${workflowPath}/runs?per_page=1`,
+      token,
+    );
+    const data = await readUpdateJson(response);
+    if (!isObject(data) || !Array.isArray(data.workflow_runs))
+      return { state: "unavailable" };
+    if (!data.workflow_runs.length) return { state: "idle" };
+    const run: unknown = data.workflow_runs[0];
+    if (!isObject(run) || typeof run.status !== "string")
+      return { state: "unavailable" };
+    const timestamp = typeof run.updated_at === "string" ? run.updated_at : "";
+    const date = timestamp.slice(0, 10);
+    const updatedAt =
+      /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(timestamp) &&
+      Number.isFinite(Date.parse(timestamp)) &&
+      new Date(date).toISOString().startsWith(date + "T")
+        ? timestamp
+        : undefined;
+    if (activeStatuses.has(run.status)) return { state: "running", updatedAt };
+    if (run.status === "completed") {
+      switch (run.conclusion) {
+        case "success":
+          return { state: "succeeded", updatedAt };
+        case "failure":
+        case "cancelled":
+        case "timed_out":
+        case "action_required":
+        case "startup_failure":
+          return { state: "failed", updatedAt };
+        case "skipped":
+          return { state: "idle", updatedAt };
+      }
+    }
+  } catch {}
+  return { state: "unavailable" };
+}
+
 export async function dispatchUpdateWorkflow({
   repository,
   branch,
@@ -205,28 +291,6 @@ export async function dispatchUpdateWorkflow({
   const workflowUrl = `https://github.com/${repository}${workflowPath}`;
   const repoUrl = `https://api.github.com/repos/${repository}`;
   const workflowApi = repoUrl + workflowPath;
-  const request = async (url: string, body?: { ref: string }) => {
-    const response = await fetchFn(
-      new Request(url, {
-        method: body ? "POST" : "GET",
-        headers: {
-          Authorization: `Bearer ${token.trim()}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-          "User-Agent": "GradeViewer-update-dispatch",
-          ...(body && { "Content-Type": "application/json" }),
-        },
-        redirect: "manual",
-        signal: AbortSignal.timeout(10000),
-        body: body && JSON.stringify(body),
-      }),
-    );
-    if (response.status >= 300 && response.status < 400) {
-      void cancelBody(response.body);
-      throw new Error("Unexpected GitHub redirect.");
-    }
-    return response;
-  };
   const failure = (response: Response): UpdateDispatchResult => {
     void cancelBody(response.body);
     return {
@@ -240,7 +304,11 @@ export async function dispatchUpdateWorkflow({
   try {
     if (branch !== undefined && !validBranch(branch))
       return { status: "unavailable", workflowUrl };
-    const runs = await request(`${workflowApi}/runs?per_page=5`);
+    const runs = await requestGitHub(
+      fetchFn,
+      `${workflowApi}/runs?per_page=5`,
+      token,
+    );
     if (!runs.ok) return failure(runs);
     const data = await readUpdateJson(runs);
     if (!isObject(data) || !Array.isArray(data.workflow_runs))
@@ -252,7 +320,7 @@ export async function dispatchUpdateWorkflow({
         return { status: "alreadyRunning", workflowUrl };
     }
     if (branch === undefined) {
-      const response = await request(repoUrl);
+      const response = await requestGitHub(fetchFn, repoUrl, token);
       if (!response.ok) return failure(response);
       const repo = await readUpdateJson(response);
       if (!isObject(repo)) return { status: "unavailable", workflowUrl };
@@ -261,9 +329,12 @@ export async function dispatchUpdateWorkflow({
       if (!validBranch(ref)) return { status: "unavailable", workflowUrl };
       branch = ref;
     }
-    const response = await request(`${workflowApi}/dispatches`, {
-      ref: branch,
-    });
+    const response = await requestGitHub(
+      fetchFn,
+      `${workflowApi}/dispatches`,
+      token,
+      { ref: branch },
+    );
     if (response.status === 204) return { status: "dispatched", workflowUrl };
     return failure(response);
   } catch {

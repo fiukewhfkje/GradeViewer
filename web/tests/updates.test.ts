@@ -7,10 +7,12 @@ import {
   cleanupAppCaches,
   readOfficialRelease,
   updateDispatchMessage,
+  updatingProgressMessage,
   type UpdateDispatchResult,
 } from "../src/updates";
 import {
   dispatchUpdateWorkflow,
+  readUpdateWorkflowStatus,
   updateDispatchConfig,
 } from "../worker/updates";
 
@@ -32,6 +34,120 @@ it.each([
 >)("describes the %s update request result", (status, message) =>
   expect(updateDispatchMessage("0.2.11", { status })).toContain(message),
 );
+
+it.each([
+  ["starting", "Starting update to 0.2.11…"],
+  ["running", "Updating to 0.2.11…"],
+  ["deploying", "Deploying 0.2.11…"],
+  [
+    "failed",
+    "Update couldn’t finish. Try Check again; your saved data is retained.",
+  ],
+  ["timeout", "Still deploying 0.2.11. Try Check again in a minute."],
+] as const)("describes the %s update phase", (phase, message) =>
+  expect(updatingProgressMessage("0.2.11", phase)).toBe(message),
+);
+
+it.each([
+  ["queued", null, "running"],
+  ["in_progress", null, "running"],
+  ["waiting", null, "running"],
+  ["requested", null, "running"],
+  ["pending", null, "running"],
+  ["completed", "success", "succeeded"],
+  ["completed", "failure", "failed"],
+  ["completed", "cancelled", "failed"],
+  ["completed", "timed_out", "failed"],
+  ["completed", "action_required", "failed"],
+  ["completed", "startup_failure", "failed"],
+  ["completed", "skipped", "idle"],
+])(
+  "maps the latest workflow run %s/%s to %s",
+  async (status, conclusion, state) => {
+    const updatedAt = "2026-12-03T14:00:00Z";
+    const fetchFn = vi.fn(async (_request: Request) =>
+      Response.json({
+        workflow_runs: [
+          { status, conclusion, updated_at: updatedAt },
+          { status: "completed", conclusion: "failure" },
+        ],
+      }),
+    );
+    await expect(
+      readUpdateWorkflowStatus({ repository, token, fetchFn }),
+    ).resolves.toEqual({ state, updatedAt });
+    expect(fetchFn).toHaveBeenCalledOnce();
+    const [[request]] = fetchFn.mock.calls;
+    expect(request.url).toBe(`${workflowApi}/runs?per_page=1`);
+    expect(request.method).toBe("GET");
+    expect(request.redirect).toBe("manual");
+    expect(Object.fromEntries(request.headers)).toMatchObject({
+      authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "x-github-api-version": "2022-11-28",
+      "user-agent": "GradeViewer-update-dispatch",
+    });
+  },
+);
+
+it("reports idle for an empty list or the official repository", async () => {
+  const fetchFn = vi.fn(async () => Response.json({ workflow_runs: [] }));
+  await expect(
+    readUpdateWorkflowStatus({
+      repository: "Fiukewhfkje/GRADEVIEWER",
+      token,
+      fetchFn,
+    }),
+  ).resolves.toEqual({ state: "idle" });
+  expect(fetchFn).not.toHaveBeenCalled();
+  await expect(
+    readUpdateWorkflowStatus({ repository, token, fetchFn }),
+  ).resolves.toEqual({ state: "idle" });
+  expect(fetchFn).toHaveBeenCalledOnce();
+});
+
+it.each([undefined, "not-a-date", "2026-02-30T14:00:00Z"])(
+  "omits missing or invalid workflow timestamps (%s)",
+  async (updated_at) => {
+    const fetchFn = vi.fn(async () =>
+      Response.json({ workflow_runs: [{ status: "queued", updated_at }] }),
+    );
+    await expect(
+      readUpdateWorkflowStatus({ repository, token, fetchFn }),
+    ).resolves.toEqual({ state: "running", updatedAt: undefined });
+  },
+);
+
+it.each([302, 401, 500])(
+  "cancels an unsuccessful workflow status response (%s) without following redirects",
+  async (status) => {
+    const cancel = vi.fn();
+    const fetchFn = vi.fn(async (_request: Request) =>
+      new Response(new ReadableStream({ cancel }), {
+        status,
+        headers: { Location: "https://other.test/" },
+      }),
+    );
+    await expect(
+      readUpdateWorkflowStatus({ repository, token, fetchFn }),
+    ).resolves.toEqual({ state: "unavailable" });
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(fetchFn.mock.calls[0][0].redirect).toBe("manual");
+    expect(cancel).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  () => Promise.reject(new Error("private network error")),
+  () => new Response("private non-JSON response"),
+  () => Response.json({ workflow_runs: [], padding: "x".repeat(1_000_000) }),
+  () => Response.json({ workflow_runs: [null] }),
+])("reports unavailable when the workflow response cannot be read", async (respond) => {
+  const fetchFn = vi.fn(async () => respond());
+  await expect(
+    readUpdateWorkflowStatus({ repository, token, fetchFn }),
+  ).resolves.toEqual({ state: "unavailable" });
+});
 
 it("only configures valid personal repositories and branch overrides", async () => {
   const fetchFn = vi.fn();

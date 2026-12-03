@@ -686,6 +686,126 @@ describe("owner authentication and persistent lifecycle", () => {
     expect(h.calls).toBe(0);
   });
 
+  it("requires a same-origin owner GET for workflow status and returns idle for an unconfigured copy", async () => {
+    const h = harness();
+    h.env.GITHUB_UPDATE_REPO = "synthetic-owner/private-copy";
+    h.env.GITHUB_UPDATE_TOKEN = "synthetic-dispatch-token";
+    const forwarded = vi.fn(h.fetch);
+    const env = {
+      ...h.env,
+      VAULT: {
+        idFromName: vi.fn(),
+        get: () => ({ fetch: forwarded }),
+      } as unknown as Env["VAULT"],
+    };
+    const url = "https://app.test/api/updates/status";
+    const anonymous = await worker.fetch(new Request(url), env);
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.get("Cache-Control")).toBe("no-store");
+    expect(await anonymous.json()).toEqual({ error: "unlockRequired" });
+
+    await h.send("login", { password });
+    for (const site of ["same-site", "cross-site"]) {
+      const response = await worker.fetch(
+        new Request(url, {
+          headers: { "Sec-Fetch-Site": site, Cookie: h.cookie },
+        }),
+        env,
+      );
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "originRejected" });
+    }
+    expect(forwarded).toHaveBeenCalledTimes(2);
+    expect(
+      (await h.send("updates/status", undefined, "https://other.test")).status,
+    ).toBe(403);
+    for (const method of ["POST", "HEAD", "DELETE"]) {
+      const response = await h.fetch(
+        new Request(url, { method, headers: { Cookie: h.cookie } }),
+      );
+      expect(response.status).toBe(405);
+    }
+
+    delete h.env.GITHUB_UPDATE_TOKEN;
+    const idle = await h.send("updates/status");
+    expect(idle.status).toBe(200);
+    expect(idle.headers.get("Cache-Control")).toBe("no-store");
+    expect(await idle.json()).toEqual({ state: "idle" });
+    expect(h.calls).toBe(0);
+  });
+
+  it("serves app status, dispatch, and logout while GitHub workflow status is pending", async () => {
+    const h = harness();
+    const repository = "synthetic-owner/private-copy";
+    const token = "synthetic-dispatch-token";
+    h.env.GITHUB_UPDATE_REPO = repository;
+    h.env.GITHUB_UPDATE_TOKEN = token;
+    const updatedAt = "2026-12-03T14:00:00Z";
+    let release!: () => void;
+    let received!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const started = new Promise<void>((resolve) => (received = resolve));
+    const latest = vi.spyOn(updates, "latestRelease").mockResolvedValue({
+      version: "0.2.11",
+      publishedAt: undefined,
+    });
+    const github = vi.fn(async (_request: Request) => {
+      received();
+      await held;
+      return Response.json({
+        workflow_runs: [
+          {
+            status: "in_progress",
+            updated_at: updatedAt,
+            token,
+            repository,
+            html_url: `https://github.com/${repository}/actions/runs/1`,
+          },
+        ],
+      });
+    });
+    h.respond(github);
+    await h.send("login", { password });
+    const pending = h.send("updates/status");
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        (async () => {
+          await started;
+          expect(await (await h.send("status")).json()).toMatchObject({
+            authenticated: true,
+          });
+          const dispatch = await h.send("updates/dispatch", {
+            currentVersion: "0.2.11",
+          });
+          expect(await dispatch.json()).toMatchObject({ status: "upToDate" });
+          expect((await h.send("logout", {})).status).toBe(200);
+          expect((await h.send("updates/status")).status).toBe(401);
+        })(),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error("Vault requests waited for GitHub")),
+            1500,
+          );
+        }),
+      ]);
+      release();
+      const response = await pending;
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.json()).toEqual({ state: "running", updatedAt });
+      expect(github).toHaveBeenCalledOnce();
+      expect(github.mock.calls[0][0].url).toBe(
+        `https://api.github.com/repos/${repository}/actions/workflows/gradeviewer-update.yml/runs?per_page=1`,
+      );
+    } finally {
+      clearTimeout(timeout);
+      release();
+      await pending;
+      latest.mockRestore();
+    }
+  });
+
   it("rejects the official repository and validates dispatch options", async () => {
     const h = harness();
     h.env.GITHUB_UPDATE_REPO = "FIUKEWHFKJE/gradeviewer";
@@ -696,6 +816,9 @@ describe("owner authentication and persistent lifecycle", () => {
     });
     expect(await (await h.send("updates/dispatch", {})).json()).toEqual({
       status: "officialRepo",
+    });
+    expect(await (await h.send("updates/status")).json()).toEqual({
+      state: "idle",
     });
     for (const input of [
       null,

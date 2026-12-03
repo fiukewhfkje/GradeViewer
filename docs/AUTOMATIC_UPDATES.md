@@ -30,7 +30,9 @@ The app compares its running version with deployed installation metadata and off
 
 After unlocking GradeViewer, **Settings → Check for updates** can request a run of your copy’s `gradeviewer-update.yml` workflow when a newer official release is available. To enable this, create a fine-grained GitHub personal access token for **only your `gradeviewer` repository** with **Actions: Read and write**. Add it to your Cloudflare Worker’s **Settings → Variables and Secrets** as a secret named `GITHUB_UPDATE_TOKEN`. If the deploy did not detect your repository, set `GITHUB_UPDATE_REPO` to `OWNER/REPOSITORY` there. With no branch detected, GradeViewer uses your repository’s default branch. Set `GITHUB_UPDATE_BRANCH` if you need to specify a branch explicitly. [GitHub workflow dispatch permissions](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
 
-The workflow still verifies official release provenance and SHA-256 hashes before updating the copy. Your nightly midnight Eastern updates require no extra setup. After a requested update runs, Cloudflare must finish deploying before the app can offer **Update now**.
+With the token configured, Settings shows **Updating…** while GitHub Actions runs and **Deploying…** while Cloudflare Builds deploys. Together they typically take about 1.5–2.5 minutes. Progress checks run for a limited time after you request an update, with no idle background polling. Settings shows **Update ready** once the new app is cached, then you can choose **Update now**. A personal copy with repository metadata and no dispatch configuration shows a direct link to its GitHub workflow.
+
+The workflow verifies official release provenance and SHA-256 hashes before updating the copy. Your nightly midnight Eastern updates require no extra setup.
 
 ## Immediate development updates
 

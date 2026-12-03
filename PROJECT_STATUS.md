@@ -1,5 +1,11 @@
 # Project status
 
+## Live update workflow status — December 3, 2026
+
+The same-origin, owner-only `GET /api/updates/status` reads the latest GitHub Actions run for a configured personal copy. The response contains a state and, when available, a validated timestamp. The GitHub request runs outside the vault queue so app status and logout remain responsive. Client types and messages are ready for the separate Settings integration. [Automatic updates](docs/AUTOMATIC_UPDATES.md).
+
+Strict TypeScript, the production build, **464 unit tests across 20 files**, **47 Chromium CI browser checks**, **9 local workerd HTTP checks with synthetic GitHub responses**, Wrangler dry-run, and release packaging (**108 source files**) passed. The changed code had **0 non-directive comments**. The work remains local. Live GitHub Actions and Cloudflare deployment acceptance on a personal copy is pending.
+
 ## Wave 4 on dev — December 3, 2026
 
 - **Settings and Unlock disclosures.** The `.connection-card-surface` keeps a fixed rounded top cap and slides its rounded bottom fill, replacing the vertical `scale3d` that flattened the corners. Desktop hover highlights stay clipped to the card corners during the slide. A quick tab switch mid-animation preserves the intended open or closed state.
