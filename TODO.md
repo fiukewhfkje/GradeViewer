@@ -7,4 +7,5 @@
 - [ ] **Independent-account updates:** confirm an independent GitHub template copy's natural midnight Eastern scheduled update, Cloudflare deployment, rollback and credential/local-state retention.
 - [ ] **Live in-app updates on a personal copy** — Verify that **Check for updates** dispatches GitHub Actions with a real repository-scoped `GITHUB_UPDATE_TOKEN` Worker secret, shows **Updating…** and **Deploying…**, and offers **Update now** when the new app is cached. Measure queue, workflow, and Cloudflare deployment time separately. On a copy with repository metadata and dispatch unconfigured, verify the one-click GitHub workflow link.
 - [ ] **Course What-if on phones:** verify the semester projection across quarter tabs and grade motion on reset with iOS Low Power Mode and Reduce Motion.
+- [ ] **Dublin GPA acceptance:** compare percentage-based estimates near half-point cutoffs with posted Infinite Campus letters when those grades are available.
 - [ ] **Live refresh latency:** measure real production refresh latency on the owner's account; local synthetic checks do not establish real-device latency.

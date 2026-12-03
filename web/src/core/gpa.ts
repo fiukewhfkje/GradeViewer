@@ -212,8 +212,9 @@ export function estimateGpa(
         fromPercent =
           policy === "dublin" &&
           percent !== undefined &&
+          percent >= 0 &&
           Number.isFinite(percent)
-            ? gradingScale.find(([, cutoff]) => percent >= cutoff)
+            ? gradingScale.find(([, cutoff]) => Math.round(percent) >= cutoff)
             : undefined,
         grade = mark
           ? gradingScale.find(([letter]) => letter === mark)

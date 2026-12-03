@@ -1,5 +1,11 @@
 # Project status
 
+## Course cards and Dublin GPA rounding — December 3, 2026
+
+My grades cards show a percentage whenever one is available and fall back to the reported letter for letter-only grades. Course details show both when available. The Dublin GPA estimate rounds percentages to the nearest whole number before applying the grade scale, so 92.5% maps to A, 89.5% to A−, and 86.5% to B+. Reported letters still take precedence in the estimate.
+
+The production build, 466 unit tests, 48 Chromium CI browser checks, 47 full WebKit browser checks, Wrangler dry-run, and 108-file release packaging passed. Before and after screenshots use the same synthetic grades and verify the letter-only fallback, both values in course details, and the GPA change at 92.5%. Checks on live grades and physical devices remain open. Cloudflare Builds deploys the owner Worker from `main`.
+
 ## Settings polish and live update progress — December 3, 2026
 
 Schoology, Infinite Campus, and CarmenCanvas chevrons flip vertically. Provider statuses fit beside names on phones and tablets, with extra room for long sign-in messages. The Schoology divider stays in place as its details slide, and CarmenCanvas hover paint joins the expanding body without a corner snap. Settings actions and assignment menus retain rounded keyboard focus, while mouse clicks and touch taps suppress the blue outline. Cached Grades shows one neutral connectivity strip with **Retry**.

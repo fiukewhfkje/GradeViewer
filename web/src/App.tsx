@@ -3326,7 +3326,14 @@ export default function App() {
                                 </small>
                               )}
                             </div>
-                            <Grade {...grade} />
+                            <Grade
+                              percent={grade.percent}
+                              letter={
+                                grade.percent === undefined
+                                  ? grade.letter
+                                  : undefined
+                              }
+                            />
                             <ChevronRight size={22} aria-hidden="true" />
                           </button>
                         );

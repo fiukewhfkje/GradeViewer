@@ -30,7 +30,7 @@ describe("Dublin semester GPA", () => {
   it("uses published plus/minus points, with no bonus at D+ or below", () => {
     const courses = [
       semester("1", "AP Literature", { letter: "A" }),
-      semester("2", "Honors Geometry", { percent: 92.99 }),
+      semester("2", "Honors Geometry", { percent: 92.49 }),
       semester("3", "Regular Science", { percent: 87 }),
       semester("4", "AP History", { letter: "D+" }),
       semester("5", "AP Physics", { percent: 0 }),
@@ -39,6 +39,22 @@ describe("Dublin semester GPA", () => {
     expect(result.weighted).toBeCloseTo((5 + 4.17 + 3.33 + 1.33) / 5);
     expect(result.unweighted).toBeCloseTo((4 + 3.67 + 3.33 + 1.33) / 5);
     expect(result.incomplete).toBe(0);
+  });
+
+  it("rounds percentage-only grades before assigning Dublin GPA points", () => {
+    for (const [percent, letter, points] of [
+      [92.49, "A-", 3.67],
+      [92.5, "A", 4],
+      [89.49, "B+", 3.33],
+      [89.5, "A-", 3.67],
+      [86.49, "B", 3],
+      [86.5, "B+", 3.33],
+    ] as const) {
+      const result = estimate([semester("1", "Science", { percent })]);
+
+      expect(result.rows[0]).toMatchObject({ percent, grade: letter });
+      expect(result.unweighted).toBe(points);
+    }
   });
 
   it("keeps one contribution per section, scopes by semester and explains omitted grades", () => {
