@@ -14,10 +14,12 @@ import {
   LogIn,
   ListChecks,
   ExternalLink,
+  WifiOff,
 } from "lucide-react";
 import {
   api as request,
-  errorMessage,
+  requestFeedback,
+  type RequestFeedback,
   RequestError,
   type PortalStatus,
 } from "./api";
@@ -25,6 +27,7 @@ import type { CampusChoice } from "./core/campus";
 import { usePortalHealth, type ConnectionTone } from "./portal-health";
 import { CarmenReport } from "./CarmenReport";
 import { LoadingIndicator } from "./LoadingIndicator";
+import { useDisclosureMotion } from "./useDisclosureMotion";
 
 type PortalLogin = { url: string; expires: number; attempt?: string };
 export type PortalSignIn = { login?: PortalLogin; opened: boolean };
@@ -52,21 +55,26 @@ export function ConnectionDisclosure({
   experimental?: boolean;
   children: ReactNode;
 }) {
+  const disclosure = useDisclosureMotion(open, onToggle);
   return (
-    <details
-      className={"settings-provider " + className}
-      open={open}
-      onToggle={(event) => onToggle(event.currentTarget.open)}
-    >
-      <summary className="connection-heading">
+    <details className={"settings-provider " + className} ref={disclosure.ref}>
+      <summary
+        className="connection-heading"
+        aria-expanded={open}
+        onClick={disclosure.toggle}
+      >
         <span className="settings-icon">{icon}</span>
-        <strong>
-          {title}
-          {experimental && <small className="carmen-label">Experimental</small>}
-        </strong>
-        <span className="connection" data-health={tone}>
-          <span className="status-dot" />
-          {label}
+        <span className="connection-labels">
+          <strong>
+            {title}
+            {experimental && (
+              <small className="carmen-label">Experimental</small>
+            )}
+          </strong>
+          <span className="connection" data-health={tone}>
+            <span className="status-dot" />
+            {label}
+          </span>
         </span>
         <span className="provider-chevron" aria-hidden="true">
           <ChevronDown size={16} />
@@ -115,7 +123,7 @@ export function PortalConnection({
   const api = <T,>(path: string, data?: unknown) =>
     request<T>(path.replace("campus/", provider + "/"), data);
   const [working, setWorking] = useState(""),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useState<RequestFeedback>(),
     [courses, setCourses] = useState<CampusChoice[]>(),
     [choosing, setChoosing] = useState(false),
     [selected, setSelected] = useState(status?.selected ?? []);
@@ -153,7 +161,7 @@ export function PortalConnection({
     if (workingOwner.current) return;
     workingOwner.current = true;
     setWorking(label);
-    setMessage("");
+    setMessage(undefined);
     try {
       await task();
     } catch (e) {
@@ -170,7 +178,7 @@ export function PortalConnection({
         );
         if (current && !carmen && e.code === "portalSignInRequired") return;
       }
-      setMessage(errorMessage(e));
+      setMessage(requestFeedback(e));
     } finally {
       workingOwner.current = false;
       setWorking("");
@@ -229,7 +237,7 @@ export function PortalConnection({
           error.code === "portalSignInExpired"
         )
           closeSignIn();
-        setMessage(errorMessage(error));
+        setMessage(requestFeedback(error));
         if (carmen) await refreshStatus().catch(() => {});
       }
     }
@@ -249,6 +257,12 @@ export function PortalConnection({
     onSignInChange({ login: pending, opened: false });
   }
   const count = status?.selected.length ?? 0;
+  const phoneSignIn = !disabled && (
+    <p className="portal-description portal-phone-sign-in">
+      Use a computer to sign in if the phone keyboard doesn’t open. Then reopen
+      GradeViewer here to use the same connection.
+    </p>
+  );
   return (
     <ConnectionDisclosure
       title={title}
@@ -266,16 +280,11 @@ export function PortalConnection({
       open={open}
       onToggle={onToggle}
     >
-      <div aria-busy={busy}>
+      <div className="portal-panels" aria-busy={busy}>
         {children}
-        {!disabled && (login || needsReconnect || !status?.connected) && (
-          <p className="portal-description portal-phone-sign-in">
-            Use a computer to sign in if the phone keyboard doesn’t open. Then
-            reopen GradeViewer here to use the same connection.
-          </p>
-        )}
         {login ? (
           <div className="portal-body">
+            {phoneSignIn}
             <div className="portal-login-note">
               <LogIn size={22} aria-hidden="true" />
               <div>
@@ -501,6 +510,7 @@ export function PortalConnection({
               </button>
             )}
             <div className="portal-body">
+              {needsReconnect && phoneSignIn}
               {!carmen && needsReconnect && !message && (
                 <p className="portal-reconnect-note" role="alert">
                   {status.recentOutage === "maintenance"
@@ -551,6 +561,7 @@ export function PortalConnection({
                   ? "Connect Schoology first to add Infinite Campus classes."
                   : "Find your district and sign in to add classes that only use Infinite Campus. The temporary sign-in browser closes when you finish."}
             </p>
+            {phoneSignIn}
             <button
               ref={connectButton}
               className="primary portal-connect"
@@ -574,8 +585,14 @@ export function PortalConnection({
           </div>
         )}
         {message && (
-          <p className="portal-notice" role="alert">
-            {message}
+          <p
+            className={`portal-notice ${message.tone}`}
+            role={message.tone === "offline" ? "status" : "alert"}
+          >
+            {message.tone === "offline" && (
+              <WifiOff size={16} aria-hidden="true" />
+            )}
+            {message.message}
           </p>
         )}
       </div>

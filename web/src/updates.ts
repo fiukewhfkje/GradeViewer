@@ -2,12 +2,77 @@ import { compareVersions, releaseVersion } from "./release";
 export interface Installation {
   version: string;
   automation: "installed" | "missing";
-  repository?: string;
   channel?: "stable" | "preview";
 }
 export interface OfficialRelease {
   version: string;
   publishedAt?: string;
+}
+export interface UpdateDispatchInfo {
+  configured: boolean;
+  workflowUrl?: string;
+}
+export interface UpdateDispatchResult {
+  status:
+    | "dispatched"
+    | "alreadyRunning"
+    | "unauthorized"
+    | "unavailable"
+    | "notConfigured"
+    | "officialRepo"
+    | "upToDate";
+  version?: string;
+  workflowUrl?: string;
+}
+export interface UpdateWorkflowStatus {
+  state: "running" | "succeeded" | "failed" | "idle" | "unavailable";
+  updatedAt?: string;
+}
+export type UpdateProgressPhase =
+  | "starting"
+  | "running"
+  | "deploying"
+  | "failed"
+  | "timeout";
+
+export function updatingProgressMessage(
+  version: string,
+  phase: UpdateProgressPhase,
+): string {
+  switch (phase) {
+    case "starting":
+      return `Starting update to ${version}…`;
+    case "running":
+      return `Updating to ${version}…`;
+    case "deploying":
+      return `Deploying ${version}…`;
+    case "failed":
+      return "Update couldn’t finish. Try Check again; your saved data is retained.";
+    case "timeout":
+      return `Update ${version} is taking longer than expected. Check again in a minute.`;
+  }
+}
+
+export function updateDispatchMessage(
+  officialVersion: string,
+  result: UpdateDispatchResult,
+): string {
+  switch (result.status) {
+    case "dispatched":
+      return `Update requested for ${officialVersion}.`;
+    case "alreadyRunning":
+      return `An update for ${officialVersion} is already running or was recently requested.`;
+    case "unauthorized":
+      return `Update ${officialVersion} is available. Check your GitHub token’s Actions permissions to request it now.`;
+    case "unavailable":
+      return `The update workflow is unavailable right now. Try again later or check GitHub Actions.`;
+    case "notConfigured":
+      return `Update ${officialVersion} is available. Your copy checks automatically at midnight Eastern.`;
+    case "officialRepo":
+      return `Update ${officialVersion} is available. In-app workflow requests are available for personal copies.`;
+    case "upToDate":
+      return "You’re up to date.";
+  }
 }
 const releasePath = (installation?: Installation) =>
   installation?.channel === "preview"
@@ -71,10 +136,13 @@ export function updateMessage(
   }
   return "You’re up to date." + setup;
 }
-export async function readInstallation(): Promise<Installation> {
+export async function readInstallation(
+  signal?: AbortSignal,
+): Promise<Installation> {
+  const timeout = AbortSignal.timeout(10_000);
   const response = await fetch("/installation.json", {
     cache: "no-store",
-    signal: AbortSignal.timeout(10000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   if (!response.ok) throw new Error("Deployment information unavailable.");
   const value = (await response.json()) as Installation;
@@ -137,12 +205,15 @@ export async function activateAppUpdate(
   reload();
 }
 
-export async function isNewAppShell(worker: ServiceWorker) {
+export async function isNewAppShell(
+  worker: ServiceWorker,
+  signal?: AbortSignal,
+) {
   if (!["installed", "activating", "activated"].includes(worker.state))
     return false;
   const current = pageBuild();
   if (!current) return true;
-  const build = await shellBuild(worker);
+  const build = await shellBuild(worker, signal);
   return build !== undefined && build !== current;
 }
 
@@ -152,16 +223,20 @@ function pageBuild() {
   )?.content;
 }
 
-function shellBuild(worker: ServiceWorker) {
+function shellBuild(worker: ServiceWorker, signal?: AbortSignal) {
   return new Promise<string | undefined>((resolve) => {
     const channel = new MessageChannel();
     const finish = (build?: string) => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
       channel.port1.close();
       channel.port2.close();
       resolve(build);
     };
+    const aborted = () => finish();
     const timer = setTimeout(finish, 3000);
+    if (signal?.aborted) return aborted();
+    signal?.addEventListener("abort", aborted, { once: true });
     channel.port1.onmessage = (event) =>
       finish(
         typeof event.data?.build === "string" ? event.data.build : undefined,
@@ -193,18 +268,23 @@ export async function checkForAppUpdate(
   container = typeof navigator !== "undefined"
     ? navigator.serviceWorker
     : undefined,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   if (registration.waiting) return registration.waiting;
   await registration.update();
+  signal?.throwIfAborted();
   if (registration.waiting) return registration.waiting;
   const worker = registration.installing;
   if (worker)
     await new Promise<void>((resolve, reject) => {
       const finish = (error?: Error) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", aborted);
         worker.removeEventListener("statechange", changed);
         error ? reject(error) : resolve();
       };
+      const aborted = () => finish(new Error("Update check aborted"));
       const changed = () => {
         if (worker.state === "installed" || worker.state === "activated")
           finish();
@@ -216,6 +296,7 @@ export async function checkForAppUpdate(
         20000,
       );
       worker.addEventListener("statechange", changed);
+      signal?.addEventListener("abort", aborted, { once: true });
       changed();
     });
   if (registration.waiting) return registration.waiting;
@@ -223,7 +304,7 @@ export async function checkForAppUpdate(
   if (
     controller &&
     pageBuild() &&
-    (await isNewAppShell(controller)) &&
+    (await isNewAppShell(controller, signal)) &&
     container?.controller === controller
   )
     return controller;

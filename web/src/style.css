@@ -136,14 +136,63 @@ textarea,
 summary {
   touch-action: manipulation;
 }
-button:focus-visible,
-a:focus-visible,
-summary:focus-visible {
+:where(:root:not([data-pointer-focus])) :is(button, a, summary):focus-visible {
   outline: 3px solid var(--blue);
-  outline-offset: 3px;
+  outline-offset: var(--control-focus-offset, 3px);
 }
 :root[data-pointer-focus] :is(button, a, summary):focus {
   outline: none;
+}
+:is(
+  .back,
+  .text-button,
+  .help-link,
+  .password-help > summary,
+  .password-help a,
+  .refresh-status button,
+  .update-feedback a
+) {
+  border-radius: 8px;
+}
+:is(
+  .back,
+  .text-button,
+  .help-link,
+  .password-help > summary,
+  .password-help a,
+  .refresh-status button
+) {
+  --control-focus-offset: -3px;
+}
+:is(
+  .settings-action,
+  .app-actions .settings-card > button,
+  .settings-provider > summary,
+  .assignment-group-trigger,
+  .device-preference,
+  .assignment .menu summary
+) {
+  position: relative;
+}
+:root:not([data-pointer-focus])
+  :is(
+    .settings-action,
+    .app-actions .settings-card > button,
+    .settings-provider > summary,
+    .assignment-group-trigger,
+    .device-preference,
+    .assignment .menu summary
+  ):focus-visible {
+  outline: none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border: 3px solid var(--blue);
+    border-radius: 12px;
+    pointer-events: none;
+  }
 }
 a {
   color: inherit;
@@ -264,9 +313,9 @@ header > div {
 .back {
   display: flex;
   align-items: center;
-  padding: 0;
+  padding: 0 8px 0 5px;
   min-height: 44px;
-  min-width: 0;
+  min-width: 44px;
   max-width: 100%;
   overflow-wrap: anywhere;
   text-align: left;
@@ -276,7 +325,6 @@ header > div {
 }
 .back svg {
   flex-shrink: 0;
-  margin-inline-start: -5px;
   margin-inline-end: 4px;
 }
 .icon {
@@ -573,6 +621,24 @@ body,
 .notice.error {
   border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
 }
+.notice.offline,
+.refresh-status.offline,
+.portal-notice.offline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+.offline > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.profile .connection-body > .notice {
+  margin: 0 18px 12px;
+}
 .notice + .notice {
   margin-top: -8px;
 }
@@ -757,6 +823,7 @@ form > p {
   align-items: center;
   gap: 8px;
   min-height: 44px;
+  padding-inline: 4px;
   justify-self: start;
   font-weight: 600;
 }
@@ -817,6 +884,9 @@ select {
 .gate p {
   color: var(--muted);
   max-width: 320px;
+}
+.gate.offline > .secondary {
+  border: 1px solid var(--control-line);
 }
 .pills {
   position: relative;
@@ -999,7 +1069,6 @@ select {
   background: color-mix(in srgb, var(--ink) 10%, transparent);
 }
 .assignment .menu summary {
-  position: relative;
   isolation: isolate;
   border-radius: 0;
   transform: none;
@@ -1448,10 +1517,6 @@ dialog form > p + button {
 .assignment-group[data-open="true"] .assignment-group-trigger {
   border-radius: 15px 15px 0 0;
 }
-.assignment-group-trigger:focus-visible,
-.settings-provider > summary:focus-visible {
-  outline-offset: -3px;
-}
 .assignment-group-title {
   display: grid;
   align-self: center;
@@ -1597,9 +1662,11 @@ dialog form > p + button {
   text-transform: uppercase;
 }
 .settings-card {
+  --settings-card-radius: 18px;
+  --settings-row-radius: calc(var(--settings-card-radius) - 1px);
   min-width: 0;
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: var(--settings-card-radius);
   box-shadow: var(--card-shadow);
   background: var(--surface);
   overflow: hidden;
@@ -1616,16 +1683,37 @@ dialog form > p + button {
   box-shadow: none;
 }
 .settings-card[data-disclosure-slide] > .connection-card-surface {
+  --shadow-bleed: -16px;
   display: block;
   position: absolute;
   inset: -1px;
   z-index: -1;
   pointer-events: none;
+}
+.connection-card-surface::before,
+.connection-card-surface-clip,
+.connection-card-surface-fill {
+  position: absolute;
+  inset: 0;
+}
+.connection-card-surface::before,
+.connection-card-surface-fill {
   border: 1px solid var(--line);
-  border-radius: inherit;
+  border-radius: var(--settings-card-radius);
   background: var(--surface);
   box-shadow: var(--card-shadow);
-  transform-origin: top;
+}
+.connection-card-surface::before {
+  content: "";
+  clip-path: inset(
+    var(--shadow-bleed) var(--shadow-bleed)
+      calc(100% - var(--settings-card-radius))
+  );
+}
+.connection-card-surface-clip {
+  clip-path: inset(
+    var(--settings-card-radius) var(--shadow-bleed) var(--shadow-bleed)
+  );
 }
 .disclosure-surface {
   display: none;
@@ -1681,6 +1769,17 @@ dialog form > p + button {
 .connection-reveal {
   overflow: hidden;
 }
+.connection-content {
+  position: relative;
+}
+.connection-content::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  border-top: 1px solid var(--line);
+  z-index: 1;
+  pointer-events: none;
+}
 .connection-body {
   display: flow-root;
 }
@@ -1708,15 +1807,31 @@ dialog form > p + button {
   font-size: 16px;
   font-weight: 500;
 }
+.settings-card:has(> .connection-card-surface) {
+  --connection-pad: 18px;
+  --connection-gap: 12px;
+  --connection-text-inset: calc(
+    var(--connection-pad) + 36px + var(--connection-gap)
+  );
+}
 .connection-heading {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) max-content 16px;
+  grid-template-columns: 36px minmax(0, 1fr) 16px;
   align-items: center;
-  gap: 4px 12px;
-  padding: 14px 18px;
+  column-gap: var(--connection-gap);
+  padding: 14px var(--connection-pad);
   min-height: 72px;
 }
-.connection-heading > strong {
+.connection-labels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--connection-gap);
+  min-width: 0;
+}
+.connection-labels > strong {
+  flex: 1 0 auto;
+  max-width: 100%;
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: 15px;
@@ -1726,14 +1841,15 @@ dialog form > p + button {
 .connection-heading .connection {
   font-size: 11px;
   margin: 0;
-  justify-self: end;
+  margin-inline-start: auto;
+  max-width: 100%;
   gap: 6px;
   color: var(--muted);
   padding: 5px 8px;
   border: 1px solid var(--line);
   border-radius: 20px;
   background: var(--bg);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .connection-heading .status-dot {
   background: var(--muted);
@@ -1749,16 +1865,42 @@ dialog form > p + button {
   list-style: none;
   cursor: pointer;
 }
+.connection-card-surface + .settings-provider > summary,
+.settings-card > .settings-action:first-child,
+.app-actions .settings-card > button:first-child {
+  border-start-start-radius: var(--settings-row-radius);
+  border-start-end-radius: var(--settings-row-radius);
+}
+.settings-card
+  > .settings-provider:last-child:is(
+    :not([open]),
+    [data-disclosure-open="false"]
+  )
+  > summary,
+.settings-card > .settings-action:last-child,
+.app-actions .settings-card > button:last-child,
+.settings-card
+  > .settings-provider:last-child
+  .connection-body
+  > .settings-action:last-child {
+  border-end-start-radius: var(--settings-row-radius);
+  border-end-end-radius: var(--settings-row-radius);
+}
 .settings-provider > summary::-webkit-details-marker {
   display: none;
 }
 .provider-chevron {
   display: grid;
   color: var(--muted);
-  grid-area: 1 / 4;
+  grid-area: 1 / 3;
+  transform: scaleY(1);
 }
-.settings-provider[open] > summary .provider-chevron {
-  transform: rotate(180deg);
+.settings-provider:is([open], [data-disclosure-open="true"]):not(
+    [data-disclosure-open="false"]
+  )
+  > summary
+  .provider-chevron {
+  transform: scaleY(-1);
 }
 .password-help {
   margin-top: 16px;
@@ -1787,6 +1929,12 @@ dialog form > p + button {
 .password-help li + li {
   margin-top: 6px;
 }
+.password-help a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding-inline: 4px;
+}
 .password-help code {
   overflow-wrap: anywhere;
 }
@@ -1812,48 +1960,32 @@ dialog form > p + button {
   margin-left: auto;
   color: var(--muted);
 }
-.app-actions .settings-card > button:first-child {
+.app-actions .settings-card > button:first-child,
+.connection-body > .settings-action,
+.connection-body > .portal-panels > :first-child {
   border-top: 0;
 }
 .connection-body > .settings-action {
-  padding-inline-start: 66px;
+  padding-inline: var(--connection-text-inset) var(--connection-pad);
+}
+.connection-body > .settings-action + .settings-action {
+  border-top: 1px solid var(--line);
 }
 @container settings (max-width: 380px),
 settings (min-width: 700px) and (max-width: 788px) {
-  .connection-heading {
-    padding-inline: 14px;
-    gap: 4px 10px;
-    grid-template-rows: auto auto;
-  }
-  .connection-heading .connection {
-    grid-column: 2 / 4;
-    grid-row: 2;
-    justify-self: start;
-  }
-  .connection-heading > .settings-icon,
-  .connection-heading > .provider-chevron {
-    grid-row: 1 / -1;
-    align-self: center;
-  }
-  .connection-heading > .settings-icon {
-    grid-column: 1;
-  }
-  .connection-heading > .provider-chevron {
-    grid-column: 4;
-  }
-  .connection-heading > strong {
-    grid-column: 2 / 4;
-    grid-row: 1;
-    overflow-wrap: break-word;
-  }
-  .connection-body > .settings-action {
-    padding-inline-start: 60px;
+  .settings-card:has(> .connection-card-surface) {
+    --connection-pad: 14px;
+    --connection-gap: 10px;
   }
 }
-.settings-card > button:focus-visible,
-.settings-card .settings-action:focus-visible,
-.settings-card .update-action:focus-visible {
-  outline-offset: -4px;
+@container settings (max-width: 320px) {
+  .settings-card:has(> .connection-card-surface) {
+    --connection-gap: 8px;
+  }
+  .connection-heading .connection {
+    gap: 4px;
+    padding-inline: 6px;
+  }
 }
 .settings-row {
   margin: 0;
@@ -1991,10 +2123,10 @@ settings (min-width: 700px) and (max-width: 788px) {
 }
 .device-preference {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   width: 100%;
   min-height: 44px;
-  padding: 8px 18px 8px 66px;
+  padding: 4px 18px 8px 66px;
   color: var(--blue);
   text-align: left;
   font-size: 12px;
@@ -2008,10 +2140,11 @@ settings (min-width: 700px) and (max-width: 788px) {
   gap: 0 12px;
   padding: 14px 18px;
 }
-.device-preference:focus-visible {
-  outline-offset: -3px;
+.appearance-card > .settings-row:has(+ .preference-reset[data-visible="true"]) {
+  padding-block-end: 2px;
 }
-.profile .settings-card > form:first-child {
+.profile .settings-card > form:first-child,
+.profile .connection-body > form:first-child {
   border-top: 0;
 }
 .profile .settings-card form {
@@ -2091,11 +2224,18 @@ settings (min-width: 700px) and (max-width: 788px) {
   font-size: 13px;
   line-height: 1.5;
 }
-.settings-description {
-  padding: 18px 18px 6px;
+.settings-description,
+.schoology-offline-note {
   color: var(--muted);
   font-size: 13px;
   line-height: 1.5;
+}
+.settings-description {
+  padding: 18px 18px 6px;
+}
+.schoology-offline-note {
+  margin: 0;
+  padding: 10px var(--connection-pad) 6px var(--connection-text-inset);
 }
 .hidden-course {
   display: flex;
@@ -2137,52 +2277,58 @@ settings (min-width: 700px) and (max-width: 788px) {
 }
 .app-update-row {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  grid-template-areas: "icon title action" "icon result action";
-  align-items: center;
-  gap: 2px 12px;
+  grid-template-columns: 20px minmax(0, 1fr);
+  column-gap: 12px;
   padding: 12px 18px;
 }
-.app-update-row[data-feedback="true"] {
-  grid-template-areas: "icon title action" ". result result";
-  row-gap: 4px;
-}
 .app-update-icon {
-  grid-area: icon;
   display: grid;
   place-items: center;
+  height: 44px;
   width: 20px;
   color: var(--muted);
 }
 .app-update-copy {
-  display: contents;
+  display: flow-root;
+  min-width: 0;
+  padding-block-start: 2px;
 }
 .app-update-copy > strong {
-  grid-area: title;
-  align-self: end;
+  display: block;
+  margin-block-end: 2px;
   font-size: 15px;
   font-weight: 500;
   line-height: 1.3;
 }
-.app-update-row[data-feedback="true"] .app-update-copy > strong {
-  align-self: center;
+.update-feedback {
+  overflow-wrap: anywhere;
 }
-.app-update-copy > .update-result {
-  grid-area: result;
-  align-self: start;
+.update-feedback > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 0;
+  color: var(--blue);
+  font-size: 13px;
+}
+.update-feedback > a > svg {
+  flex-shrink: 0;
 }
 .update-action {
-  grid-area: action;
+  --control-focus-offset: -3px;
+  float: inline-end;
+  min-width: 44px;
   min-height: 44px;
   padding: 8px 10px;
-  margin-inline-end: -8px;
+  margin: -2px -8px 0 8px;
   border-radius: 9px;
   color: var(--blue);
   font-size: 14px;
   font-weight: 500;
 }
-.update-action[aria-disabled="true"]:not([aria-busy="true"]) {
-  opacity: 0.5;
+.update-action[aria-disabled="true"] {
+  color: var(--muted);
   cursor: default;
 }
 .app-actions .settings-card > button > svg:first-child,
@@ -2204,6 +2350,13 @@ settings (min-width: 700px) and (max-width: 788px) {
   color: var(--muted);
   font-size: 12px;
 }
+.refresh-status.offline {
+  padding: 2px 10px;
+}
+.refresh-status.offline > button {
+  margin-inline-start: auto;
+  color: var(--blue);
+}
 .refresh-status button {
   text-decoration: underline;
   padding: 6px;
@@ -2212,8 +2365,14 @@ settings (min-width: 700px) and (max-width: 788px) {
   opacity: 0.4;
   cursor: default;
 }
+.refresh-status.offline button[aria-disabled="true"] {
+  color: var(--muted);
+  opacity: 1;
+}
 @media (pointer: coarse) {
-  .refresh-status button {
+  .update-feedback > a,
+  .refresh-status button,
+  .password-help a {
     min-inline-size: 44px;
     min-block-size: 44px;
   }
@@ -2527,14 +2686,17 @@ settings (min-width: 700px) and (max-width: 788px) {
   background: var(--bg);
   transform: translateX(16px);
 }
-.gpa-check input:focus-visible + .gpa-toggle-track {
+:root:not([data-pointer-focus])
+  .gpa-check
+  input:focus-visible
+  + .gpa-toggle-track {
   outline: 2px solid var(--blue);
   outline-offset: 3px;
 }
 
 .portal-body {
   border-top: 1px solid var(--line);
-  padding: 18px;
+  padding: 18px var(--connection-pad);
 }
 .portal-description {
   margin: 0 0 16px;
@@ -2544,9 +2706,6 @@ settings (min-width: 700px) and (max-width: 788px) {
 }
 .portal-phone-sign-in {
   display: none;
-  margin: 0;
-  border-top: 1px solid var(--line);
-  padding: 14px 18px;
 }
 @media (max-width: 760px) and (pointer: coarse) {
   .portal-phone-sign-in {
@@ -2561,19 +2720,15 @@ settings (min-width: 700px) and (max-width: 788px) {
   align-items: center;
   justify-content: center;
 }
-@container settings (min-width: 520px) {
-  .portal-connect {
-    inline-size: min(100%, 24rem);
-  }
-}
 .portal-action {
   width: 100%;
   min-height: 56px;
-  padding: 16px 18px;
-  gap: 12px;
+  padding: 16px var(--connection-pad);
+  gap: var(--connection-gap);
   text-align: left;
 }
 .portal-action > svg:first-child {
+  width: 36px;
   color: var(--muted);
   flex-shrink: 0;
 }
@@ -2768,7 +2923,7 @@ settings (min-width: 700px) and (max-width: 788px) {
 }
 .carmen-report > .secondary {
   background: var(--bg);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   min-height: 44px;
 }
 @media (max-width: 360px) {
@@ -2937,7 +3092,6 @@ dialog[open]::backdrop {
     transform: translate3d(0, 0, 0);
   }
 }
-.settings-provider[data-disclosure-open="false"] > summary .provider-chevron,
 .password-help[data-disclosure-open="false"] > summary > svg {
   transform: rotate(0);
 }

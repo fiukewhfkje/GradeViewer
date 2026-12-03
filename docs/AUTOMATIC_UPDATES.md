@@ -26,6 +26,14 @@ An unchanged installation records a check receipt at most every 28 days to avoid
 
 The app compares its running version with deployed installation metadata and official stable release metadata from its own Worker (cached 15 minutes per isolate via GitHub’s latest-release `manifest.json` asset). Static-only service-worker updates cache before offering activation; reload requires explicit consent in each tab and blocks while forms or pending saves are open. API responses, credentials and grades never enter the app-shell cache.
 
+## Optional immediate updates from Settings
+
+After unlocking GradeViewer, **Settings → Check for updates** can request a run of your copy’s `gradeviewer-update.yml` workflow when a newer official release is available. To enable this, create a fine-grained GitHub personal access token for **only your `gradeviewer` repository** with **Actions: Read and write**. Add it to your Cloudflare Worker’s **Settings → Variables and Secrets** as a secret named `GITHUB_UPDATE_TOKEN`. If the deploy did not detect your repository, set `GITHUB_UPDATE_REPO` to `OWNER/REPOSITORY` there. With no branch detected, GradeViewer uses your repository’s default branch. Set `GITHUB_UPDATE_BRANCH` if you need to specify a branch explicitly. [GitHub workflow dispatch permissions](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
+
+With the token configured, Settings shows **Updating…** while GitHub Actions runs and **Deploying…** while Cloudflare Builds deploys. Settings checks progress every 15 seconds for up to four minutes after you request an update, pausing checks when the app is hidden or offline. The update can finish after that window. Settings shows **Update ready** once the new app is cached, then you can choose **Update now**. A personal copy with repository metadata and no dispatch configuration shows a direct link to its GitHub workflow.
+
+The workflow verifies official release provenance and SHA-256 hashes before updating the copy. Your nightly midnight Eastern updates require no extra setup.
+
 ## Immediate development updates
 
 The maintainer's main-branch Cloudflare connection deploys a normal source push immediately. Publishing a release does not make ordinary copies check before midnight.

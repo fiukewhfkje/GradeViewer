@@ -1,5 +1,39 @@
 # Project status
 
+## Settings polish and live update progress — December 3, 2026
+
+Schoology, Infinite Campus, and CarmenCanvas chevrons flip vertically. Provider statuses fit beside names on phones and tablets, with extra room for long sign-in messages. The Schoology divider stays in place as its details slide, and CarmenCanvas hover paint joins the expanding body without a corner snap. Settings actions and assignment menus retain rounded keyboard focus, while mouse clicks and touch taps suppress the blue outline. Cached Grades shows one neutral connectivity strip with **Retry**.
+
+Configured personal copies show **Updating…**, **Deploying…**, and **Update ready** in Settings. The app checks progress every 15 seconds for up to four minutes and pauses checks while hidden or offline. At the limit, it reports a delay without guessing the workflow stage. Unconfigured copies with repository metadata keep a manual GitHub link. Live delivery time still needs a successful personal-copy update measured from dispatch through Cloudflare deployment.
+
+Strict TypeScript, the production build, 465 unit tests, 48 Chromium CI browser checks, 47 full browser checks each in Chromium and WebKit, 11 standalone Chromium client regressions, 9 local workerd checks with synthetic GitHub responses, Wrangler dry-run, and 108-file release packaging passed. For four Schoology open-and-close cycles at each of 390px, 768px, and 1280px, headless Chromium counted 36 layout recalculations per width on both `d712e01` and the final build. This measures layout work, with physical-device smoothness and battery use still open.
+
+Deployed `7aedc2b` to the [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev). Version `1e06cfd7-19de-490a-9073-b2000271406a` served tested build `db599d58246d7e0d` at 100% of traffic. The live HTML, service worker, installation metadata, JavaScript, and CSS matched byte for byte. Cloudflare reported the same bindings, vault namespace, and migration `v1` as the previous version. Anonymous status remained locked and the workflow status route required an owner session. The owner checked the Schoology Settings changes on their phone and reported that they looked good. Broader device and live provider checks remain open. The official source Worker skips personal-copy dispatch.
+
+## Live update workflow status — December 3, 2026
+
+The same-origin, owner-only `GET /api/updates/status` reads the latest GitHub Actions run for a configured personal copy. The response contains a state and, when available, a validated timestamp. The GitHub request runs outside the vault queue so app status and logout remain responsive. Client types and messages are ready for the separate Settings integration. [Automatic updates](docs/AUTOMATIC_UPDATES.md).
+
+Strict TypeScript, the production build, **464 unit tests across 20 files**, **47 Chromium CI browser checks**, **9 local workerd HTTP checks with synthetic GitHub responses**, Wrangler dry-run, and release packaging (**108 source files**) passed before Settings integration. The changed code had **0 non-directive comments**. Live GitHub Actions and Cloudflare deployment acceptance on a personal copy is pending.
+
+## Wave 4 on dev — December 3, 2026
+
+- **Settings and Unlock disclosures.** The `.connection-card-surface` keeps a fixed rounded top cap and slides its rounded bottom fill, replacing the vertical `scale3d` that flattened the corners. Desktop hover highlights stay clipped to the card corners during the slide. A quick tab switch mid-animation preserves the intended open or closed state.
+- **Offline feedback and provider isolation.** Cached Grades shows one neutral status strip (`role="status"`) with **Retry**. Without a usable cache, a single offline screen explains that the connection may be down or Wi-Fi restricted. A saved Schoology connection shows neutral **Offline** after offline reload. Schoology stays **Connected** when only Infinite Campus loses connectivity. Failed Schoology disconnects show an error only in Settings.
+- **Owner-triggered updates.** The owner-only, same-origin `POST /api/updates/dispatch` uses an optional repository-scoped `GITHUB_UPDATE_TOKEN` on a personal copy. Repository and branch metadata come from the build or Worker environment and stay out of public `/installation.json`. The Vault checks for active runs, applies a durable three-minute cooldown after dispatch, and serves status and logout while GitHub responds. GitHub requests use `redirect: "manual"` and reject `3xx` responses in `workerd`. When a newer release is available, **Settings → Check for updates** requests the workflow on a configured copy or offers a one-click GitHub workflow link if the copy has repository metadata and dispatch is unconfigured. The existing updater still verifies signed provenance and SHA-256 hashes. [Automatic updates](docs/AUTOMATIC_UPDATES.md).
+
+Local synthetic verification passed strict TypeScript (`tsc --noEmit --noUnusedLocals --noUnusedParameters`), the production build, **434 unit tests across 20 files**, **47 Chromium CI E2E checks**, **46 Chromium full E2E checks**, **46 WebKit full E2E checks**, **11 standalone Chromium client-regression checks**, local `workerd` dispatch, concurrency and redirect checks, Wrangler dry-run, and release packaging (**108 source files**). The scan found **0 non-directive comments** across 16 changed code files.
+
+Wave 4 verification was local to `dev` at that checkpoint. Physical-device checks, live personal-copy GitHub Actions dispatch and provider acceptance remain open.
+
+## Course What-if fixes on dev — December 2, 2026
+
+The semester projection includes weighted What-if edits from both quarters and shows the same value in Course Detail and on either quarter tab. Reset clears local What-if edits for that course's semester. The actual grade numbers move into place as soon as the projection clears. Reduce Motion updates the numbers immediately.
+
+The production build, 398 unit tests, 44 Chromium CI browser checks, 43 WebKit browser checks, 11 standalone Chromium client checks, Wrangler dry-run, and source packaging passed locally. The browser regression used synthetic grades and sampled reset motion at a phone viewport. Broader physical-device and live provider checks remain open.
+
+The owner confirmed the fix on the [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev). Build `15f9132a444e5cc8` serves 100% of traffic as Worker version `42c0da8d-4a8e-45f1-b6ee-d23d45e60c0b`. The live HTML, service worker, JavaScript, and CSS match the tested build byte for byte. Anonymous status remains locked and non-cacheable.
+
 ## UI/UX polish and GPA redesign on dev — December 2, 2026
 
 The `dev` branch refines the visual design system, responsive layout, GPU animations, accessibility, and Semester GPA / Final Grade workflows across phone, tablet, and desktop viewports while preserving version `0.2.10`, IndexedDB schema `1`, updater protocol `1`, Experimental CarmenCanvas, and `web/src/core/` + `web/worker/` logic untouched:
@@ -25,6 +59,12 @@ Grade Progression gives diagonal drags priority once they move at least 8 CSS pi
 
 Buttons and disclosure controls now suppress the focus outline after a pointer action while retaining focus restoration and keyboard outlines. The GPA dialog reproduced the lingering blue outline in WebKit. Headless Chromium and WebKit checks verified that clicking Close returns focus without an outline and pressing Escape restores the keyboard outline. Physical-device verification is pending.
 
+## Current stable release — v0.2.10 (December 2, 2026)
+
+The tag workflow published [stable v0.2.10](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.10) from `dev` commit `0dc9055` after the owner confirmed the Course What-if fix. The original release from `8c81d49` is archived as a draft with its assets. The public latest manifest identifies the corrected commit, the 108-file archive matches the local package byte for byte, and GitHub provenance verifies against the official workflow and tag. Chromium and WebKit verification passed on the release commit. [Release workflow](https://github.com/fiukewhfkje/GradeViewer/actions/runs/46940254708).
+
+Copies running the original v0.2.10 build can run **Update GradeViewer** with version `0.2.10` explicitly selected to apply the corrected source.
+
 ## Core, Worker, and UI upgrade on dev — December 1, 2026
 
 The `dev` branch upgrades client modules, Worker reliability, asset routing, updater locking, and the UI while preserving version `0.2.9`, IndexedDB schema `1`, updater protocol `1`, and the Experimental CarmenCanvas boundary:
@@ -45,8 +85,8 @@ Verification after the final edits passed: `tsc --noEmit --noUnusedLocals --noUn
 
 All production PWA features, Worker routes/bindings, automatic updates and signed release packaging remain intact. No new stable tag, GitHub release or Cloudflare deployment was triggered by this cleanup.
 
-## Latest published stable release — v0.2.9 (November 30, 2026)
+## Previous stable release — v0.2.9 (November 30, 2026)
 
-[PR #29](https://github.com/fiukewhfkje/GradeViewer/pull/29) merged Infinite Campus background sign-in recovery into `main` as `b8f2d81`, and the signed tag workflow published [v0.2.9](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.9) as latest stable. The [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev) serves v0.2.9 at 100% traffic (`af6e2259-2e75-4b82-bc16-8329cd6294c2`) with verified public assets, preserved bindings/diagnostics and locked anonymous APIs.
+[PR #29](https://github.com/fiukewhfkje/GradeViewer/pull/29) merged Infinite Campus background sign-in recovery into `main` as `b8f2d81`, and the signed tag workflow published [v0.2.9](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.9) as latest stable. The [owner Worker](https://gradeviewer.fiukewhfkje.workers.dev) originally served v0.2.9 at 100% traffic (`af6e2259-2e75-4b82-bc16-8329cd6294c2`) with verified public assets, preserved bindings/diagnostics and locked anonymous APIs.
 
 Earlier release history, benchmark records and the retired native Swift app remain preserved in Git history.

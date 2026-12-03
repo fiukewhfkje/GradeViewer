@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   mkdir,
   mkdtemp,
@@ -7,7 +7,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -15,6 +15,12 @@ import ts from "typescript";
 import worker, { type Env } from "../worker/index";
 // @ts-expect-error
 import { deploy } from "../scripts/deploy.mjs";
+const { installationInfo } = vi.hoisted(() => ({
+  installationInfo: vi.fn<
+    () => Promise<{ repository?: string; branch?: string }>
+  >(async () => ({})),
+}));
+vi.mock("../scripts/installation.mjs", () => ({ installationInfo }));
 const password = "synthetic-owner-password-at-least-20";
 it("sets matching cache policies for Worker and direct static assets", async () => {
   const expected = {
@@ -134,6 +140,109 @@ async function buildServiceWorker(
   });
   return readFile(join(cwd, "dist/sw.js"), "utf8");
 }
+
+it("keeps a detected private repository and branch out of public installation metadata", async () => {
+  const cwd = await mkdtemp(
+    join(tmpdir(), "gradeviewer-private-installation-"),
+  );
+  try {
+    execFileSync("git", ["init", "-q", "-b", "private-branch"], { cwd });
+    execFileSync(
+      "git",
+      [
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/synthetic-owner/private-copy.git",
+      ],
+      { cwd },
+    );
+    await buildServiceWorker(cwd);
+    expect(
+      JSON.parse(await readFile(join(cwd, "dist/installation.json"), "utf8")),
+    ).toEqual({
+      version: "0.2.9",
+      automation: "missing",
+      channel: "stable",
+    });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it("rejects release source files containing the optional GitHub update token", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "gradeviewer-package-private-"));
+  const token = "synthetic-package-dispatch-token";
+  try {
+    for (const dir of [
+      "src",
+      "worker",
+      "public",
+      "scripts",
+      "tests",
+      ".github",
+    ])
+      await mkdir(join(cwd, dir));
+    for (const path of [
+      "README.md",
+      "package-lock.json",
+      "tsconfig.json",
+      "vite.config.ts",
+      "vitest.config.ts",
+      "wrangler.jsonc",
+      "wrangler.test.jsonc",
+      "index.html",
+      ".gitignore",
+      ".dev.vars.example",
+      "src/App.tsx",
+      "worker/index.ts",
+      "scripts/update.mjs",
+    ])
+      await writeFile(join(cwd, path), "");
+    await writeFile(join(cwd, "package.json"), '{"version":"0.2.10"}');
+    await writeFile(join(cwd, "worker/index.ts"), token);
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Synthetic Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "Packaging fixture",
+      ],
+      { cwd },
+    );
+    const result = spawnSync(
+      process.execPath,
+      [resolve("scripts/package-release.mjs")],
+      {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_REF_TYPE: "branch",
+          GITHUB_UPDATE_TOKEN: token,
+        },
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "Sensitive runtime material found in release source.",
+    );
+    expect(result.stderr + result.stdout).not.toContain(token);
+    await expect(stat(join(cwd, "release"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
 
 it("validates the shell build and all asset media types before writing the service worker cache", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "gradeviewer-sw-install-"));
@@ -331,6 +440,29 @@ it.each([
   }
 });
 describe("no-terminal password setup", () => {
+  it("defines the detected repository and branch only for the Worker bundle", async () => {
+    const environment = {
+      WORKERS_CI_BRANCH: "release/stable",
+      GITHUB_UPDATE_TOKEN: "synthetic-build-dispatch-token",
+    };
+    installationInfo.mockResolvedValueOnce({
+      repository: "synthetic-owner/private-copy",
+      branch: "release/stable",
+    });
+    const run = vi.fn();
+    await deploy(environment, run, ["--dry-run"]);
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      [
+        "deploy",
+        "--dry-run",
+        "--define",
+        '__GRADEVIEWER_REPO__:"synthetic-owner/private-copy"',
+        "--define",
+        '__GRADEVIEWER_BRANCH__:"release/stable"',
+      ],
+      { WORKERS_CI_BRANCH: "release/stable" },
+    );
+  });
   it("accepts a 12-character password and rejects 11 before changing deployment", async () => {
     const calls: string[][] = [];
     const run = async (args: string[]) => {

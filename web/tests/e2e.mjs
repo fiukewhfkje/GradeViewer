@@ -34,6 +34,8 @@ const bootstrap = "owner unlock and complete Schoology connection";
 const motionChecks = new Set([
   "appearance controls follow the device, persist overrides, and reduce motion",
   "connection disclosures slide and reverse without animating phone layout",
+  "Settings disclosure corners and intent survive full motion and tab switches",
+  "Settings and course controls keep rounded keyboard focus through pointer use",
   "navigation motion preserves open edits and honors reduced motion",
   "loading orbit follows real work and navigation surfaces honor reduced motion",
 ]);
@@ -205,6 +207,23 @@ async function settleMotion(page) {
 async function setTheme(page, theme) {
   const toggle = page.getByRole("switch", { name: "Dark mode", exact: true });
   if ((await toggle.isChecked()) !== (theme === "dark")) await toggle.click();
+}
+async function failNextFetch(page, path, status) {
+  await page.evaluate(
+    ({ path, status }) => {
+      const fetch = window.fetch;
+      window.fetch = (input, options) => {
+        if (input !== path) return fetch(input, options);
+        window.fetch = fetch;
+        return status
+          ? Promise.resolve(
+              Response.json({ error: "requestFailed" }, { status }),
+            )
+          : Promise.reject(new TypeError("Synthetic connection failure"));
+      };
+    },
+    { path, status },
+  );
 }
 async function completeCarmenSignIn(page, client, reconnect = false) {
   const progress = await holdFixture(client, "portal-progress");
@@ -1022,6 +1041,498 @@ try {
     },
   );
   await check(
+    "Settings disclosure corners and intent survive full motion and tab switches",
+    async () => {
+      const options = {
+        viewport: { width: 1280, height: 900 },
+        ignoreHTTPSErrors: true,
+        reducedMotion: "no-preference",
+      };
+      const connected = await browser.newContext(options);
+      const locked = await browser.newContext(options);
+      try {
+        await connected.request.post(base + "/api/login", {
+          headers: { Origin: base },
+          data: { password: "synthetic-owner-password-for-tests-only" },
+        });
+        const settings = await connected.newPage();
+        const unlock = await locked.newPage();
+        for (const [view, title] of [
+          [settings, "Schoology"],
+          [unlock, "Forgot your app password?"],
+        ]) {
+          await view.goto(base);
+          if (view === settings) await view.locator(".courses").waitFor();
+          await view
+            .getByRole("button", { name: "Settings", exact: true })
+            .click();
+          await view.waitForFunction(
+            () => document.documentElement.dataset.motion === "full",
+          );
+          await settleMotion(view);
+          const summary = view.locator("summary").filter({ hasText: title });
+          for (const opening of [true, false]) {
+            const samples = await summary.evaluate((node) => {
+              const card = node.closest(".settings-card");
+              const surface = card.querySelector(".connection-card-surface");
+              const fill = surface.querySelector(
+                ".connection-card-surface-fill",
+              );
+              node.click();
+              const slide = fill.getAnimations()[0];
+              const chevron = node.querySelector(".provider-chevron");
+              const seam = node.nextElementSibling;
+              const animations = card
+                .closest("main")
+                .getAnimations({ subtree: true });
+              const frames = [];
+              for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
+                for (const animation of animations) {
+                  animation.pause();
+                  animation.currentTime =
+                    Number(animation.effect.getTiming().duration) * progress;
+                }
+                const transform = new DOMMatrixReadOnly(
+                  getComputedStyle(fill).transform,
+                );
+                const glyph =
+                  chevron &&
+                  new DOMMatrixReadOnly(getComputedStyle(chevron).transform);
+                frames.push({
+                  top: surface.getBoundingClientRect().top,
+                  bottom: fill.getBoundingClientRect().bottom,
+                  size: [transform.a, transform.d],
+                  cap: getComputedStyle(surface, "::before")
+                    .borderTopLeftRadius,
+                  foot: getComputedStyle(fill).borderBottomLeftRadius,
+                  glyph: glyph && [glyph.a, glyph.b, glyph.c, glyph.d],
+                  seam: chevron && [
+                    seam.getBoundingClientRect().top -
+                      node.getBoundingClientRect().bottom,
+                    getComputedStyle(seam, "::before").borderTopWidth,
+                  ],
+                });
+              }
+              const keyframes = slide.effect
+                .getKeyframes()
+                .map((frame) => frame.transform);
+              const clip = getComputedStyle(fill.parentElement).clipPath;
+              for (const animation of animations) animation.finish();
+              return { frames, keyframes, clip };
+            });
+            assert.match(samples.clip, /^inset\(18px /);
+            assert.ok(
+              samples.keyframes.every((frame) =>
+                frame.startsWith("translate3d("),
+              ),
+            );
+            for (const [index, frame] of samples.frames.entries()) {
+              assert.equal(frame.top, samples.frames[0].top);
+              assert.deepEqual(frame.size, [1, 1]);
+              assert.equal(frame.cap, "18px");
+              assert.equal(frame.foot, "18px");
+              if (view === settings) {
+                assert.deepEqual(frame.glyph.slice(0, 3), [1, 0, 0]);
+                assert.deepEqual(frame.seam, [0, "1px"]);
+              }
+              if (index)
+                assert.ok(
+                  opening
+                    ? frame.bottom > samples.frames[index - 1].bottom
+                    : frame.bottom < samples.frames[index - 1].bottom,
+                );
+            }
+            if (view === settings) {
+              const scales = samples.frames.map((frame) => frame.glyph[3]);
+              assert.equal(scales[0], opening ? 1 : -1);
+              assert.equal(scales.at(-1), opening ? -1 : 1);
+              assert.ok(
+                scales.slice(1, -1).some((scale) => Math.abs(scale) < 1),
+              );
+            }
+            await settleMotion(view);
+          }
+        }
+        const schoology = settings.locator(".settings-provider > summary", {
+          hasText: "Schoology",
+        });
+        const carmen = settings.locator(".settings-provider > summary", {
+          hasText: "CarmenCanvas",
+        });
+        for (const width of [320, 390, 768, 1280]) {
+          await settings.setViewportSize({ width, height: 900 });
+          const headings = await settings
+            .locator(".connection-heading")
+            .evaluateAll((nodes) =>
+              nodes.map((node) => {
+                const title = node.querySelector("strong");
+                const badge = node.querySelector(".connection");
+                const row = node.getBoundingClientRect();
+                const titleBox = title.getBoundingClientRect();
+                const badgeBox = badge.getBoundingClientRect();
+                return {
+                  height: row.height,
+                  inline:
+                    badgeBox.left >= titleBox.right &&
+                    Math.abs(
+                      badgeBox.top +
+                        badgeBox.height / 2 -
+                        (titleBox.top + titleBox.height / 2),
+                    ) < 1,
+                  fits:
+                    node.scrollWidth === node.clientWidth &&
+                    row.right <= innerWidth,
+                };
+              }),
+            );
+          assert.equal(headings.length, 3);
+          for (const row of headings) {
+            assert.ok(
+              Math.abs(row.height - 72) <= 1,
+              `${width}px: ${JSON.stringify(row)}`,
+            );
+            assert.equal(row.inline, true);
+            assert.equal(row.fits, true);
+          }
+        }
+        await schoology.hover();
+        for (const color of ["light", "dark"]) {
+          await settings.emulateMedia({ colorScheme: color });
+          assert.equal(
+            await schoology.evaluate(
+              (node) => getComputedStyle(node).borderTopLeftRadius,
+            ),
+            "17px",
+          );
+          await carmen.hover();
+          assert.equal(
+            await carmen.evaluate(
+              (node) => getComputedStyle(node).borderBottomRightRadius,
+            ),
+            "17px",
+          );
+          const opening = await carmen.evaluate((node) => {
+            node.click();
+            const style = getComputedStyle(node);
+            return [
+              node.parentElement.dataset.disclosureOpen,
+              style.borderEndStartRadius,
+              style.borderEndEndRadius,
+            ];
+          });
+          assert.deepEqual(opening, ["true", "0px", "0px"]);
+          await settleMotion(settings);
+          assert.equal(
+            await carmen.evaluate(
+              (node) => getComputedStyle(node).borderBottomRightRadius,
+            ),
+            "0px",
+          );
+          await carmen.click();
+          await settleMotion(settings);
+          await schoology.hover();
+        }
+        for (const title of ["Schoology", "Infinite Campus", "CarmenCanvas"]) {
+          const summary = settings.locator(".settings-provider > summary", {
+            hasText: title,
+          });
+          await summary.click();
+          await settleMotion(settings);
+          await summary.evaluate((node) => {
+            node.click();
+            if (node.parentElement.dataset.disclosureOpen !== "false")
+              throw new Error("Expected an in-flight collapse");
+            document.querySelector('button[aria-label="Grades"]').click();
+          });
+          await settings
+            .getByRole("heading", { name: "My grades", exact: true })
+            .waitFor();
+          await settings
+            .getByRole("button", { name: "Settings", exact: true })
+            .click();
+          assert.equal(
+            await summary.evaluate((node) => node.parentElement.open),
+            false,
+          );
+        }
+        await carmen.click();
+        await settleMotion(settings);
+        await settings
+          .getByRole("switch", { name: "Use Carmen as main LMS" })
+          .check();
+        await schoology.waitFor({ state: "detached" });
+        await carmen.click();
+        await settleMotion(settings);
+        await carmen.hover();
+        assert.deepEqual(
+          await carmen.evaluate((node) => {
+            const style = getComputedStyle(node);
+            return [style.borderTopLeftRadius, style.borderBottomLeftRadius];
+          }),
+          ["17px", "17px"],
+        );
+
+        await unlock.setViewportSize({ width: 390, height: 568 });
+        const help = unlock.locator(".password-help > summary");
+        await help.click();
+        await settleMotion(unlock);
+        const scroll = await help.evaluate((node) => {
+          const main = node.closest("main");
+          const scroller = main.closest(".app-scroll");
+          scroller.scrollTop = scroller.scrollHeight;
+          const before = scroller.scrollTop;
+          node.click();
+          const slide = main
+            .getAnimations()
+            .find((animation) =>
+              animation.effect.getKeyframes().some((frame) => frame.transform),
+            );
+          const end = slide?.effect.getKeyframes().at(-1).transform;
+          return { before, clamp: end ? new DOMMatrixReadOnly(end).m42 : 0 };
+        });
+        assert.ok(scroll.clamp > 0);
+        await settleMotion(unlock);
+        assert.ok(
+          await unlock
+            .locator(".app-scroll")
+            .evaluate(
+              (node, scroll) =>
+                Math.abs(node.scrollTop - (scroll.before - scroll.clamp)) <= 1,
+              scroll,
+            ),
+        );
+      } finally {
+        await connected.close();
+        await locked.close();
+      }
+    },
+  );
+  await check(
+    "Settings and course controls keep rounded keyboard focus through pointer use",
+    async () => {
+      for (const hasTouch of [false, true]) {
+        const preview = await browser.newContext({
+          viewport: { width: 390, height: 844 },
+          ignoreHTTPSErrors: true,
+          hasTouch,
+          reducedMotion: "reduce",
+        });
+        try {
+          await preview.request.post(base + "/api/login", {
+            headers: { Origin: base },
+            data: { password: "synthetic-owner-password-for-tests-only" },
+          });
+          const view = await preview.newPage();
+          await view.goto(base);
+          await view.locator(".courses").waitFor();
+          await view.evaluate(() => {
+            const ring = (node) => {
+              const outline = getComputedStyle(node);
+              const inset = getComputedStyle(node, "::after");
+              const custom =
+                inset.content !== "none" && inset.borderTopStyle === "solid";
+              const paint = custom ? inset : outline;
+              return {
+                visible: custom || outline.outlineStyle !== "none",
+                radius: [
+                  paint.borderTopLeftRadius,
+                  paint.borderTopRightRadius,
+                  paint.borderBottomLeftRadius,
+                  paint.borderBottomRightRadius,
+                ].map(parseFloat),
+              };
+            };
+            window.focusRing = ring;
+            document.addEventListener(
+              "pointerdown",
+              () => {
+                window.ringOnPress = ring(document.activeElement).visible;
+              },
+              true,
+            );
+          });
+          const keyboard = async (control) => {
+            await view.keyboard.press("Tab");
+            await control.focus();
+            const { visible, radius } = await control.evaluate((node) =>
+              window.focusRing(node),
+            );
+            assert.ok(
+              visible && radius.every((value) => value > 0),
+              JSON.stringify({ visible, radius }),
+            );
+          };
+          const activate = async (control) => {
+            if (hasTouch) await control.tap();
+            else await control.click();
+          };
+          const pointer = async (control) => {
+            await keyboard(control);
+            await activate(control);
+            assert.equal(await view.evaluate(() => window.ringOnPress), false);
+            assert.equal(
+              await view.evaluate(
+                () =>
+                  document.activeElement.matches("button, a, summary") &&
+                  window.focusRing(document.activeElement).visible,
+              ),
+              false,
+            );
+          };
+          const settings = view.getByRole("button", {
+            name: "Settings",
+            exact: true,
+          });
+          await settings.click();
+          const schoology = view.locator(".settings-provider > summary", {
+            hasText: "Schoology",
+          });
+          await pointer(schoology);
+          const updateConnection = view.getByRole("button", {
+            name: "Update connection",
+            exact: true,
+          });
+          const disconnect = view.getByRole("button", {
+            name: "Disconnect",
+            exact: true,
+          });
+          await keyboard(disconnect);
+          await pointer(updateConnection);
+          const keysLink = view.getByRole("link", {
+            name: "Get my Schoology keys",
+          });
+          await keysLink.evaluate((node) =>
+            node.addEventListener("click", (event) => event.preventDefault(), {
+              once: true,
+            }),
+          );
+          await pointer(keysLink);
+          await pointer(
+            view.getByRole("button", { name: "Cancel", exact: true }),
+          );
+          assert.equal(
+            await updateConnection.evaluate(
+              (node) => window.focusRing(node).visible,
+            ),
+            false,
+          );
+
+          const changePassword = view.getByRole("button", {
+            name: "Change app password",
+            exact: true,
+          });
+          const lock = view.getByRole("button", {
+            name: "Lock app",
+            exact: true,
+          });
+          const install = view.getByRole("button", {
+            name: "Add to Home Screen",
+            exact: true,
+          });
+          const refresh = view
+            .locator(".app-actions")
+            .getByRole("button", { name: "Refresh grades", exact: true });
+          for (const [control, radii] of [
+            [changePassword, ["17px", "0px"]],
+            [lock, ["0px", "17px"]],
+            [install, ["0px", "17px"]],
+            [refresh, ["0px", "17px"]],
+          ]) {
+            await keyboard(control);
+            assert.deepEqual(
+              await control.evaluate((node) => {
+                const style = getComputedStyle(node);
+                return [
+                  style.borderTopLeftRadius,
+                  style.borderBottomLeftRadius,
+                ];
+              }),
+              radii,
+            );
+          }
+          await pointer(install);
+          await activate(
+            view.getByRole("button", { name: "Close dialog", exact: true }),
+          );
+          await view.getByRole("dialog").waitFor({ state: "hidden" });
+          assert.deepEqual(
+            await install.evaluate((node) => [
+              document.activeElement === node,
+              window.focusRing(node).visible,
+            ]),
+            [true, false],
+          );
+
+          await activate(
+            view.getByRole("switch", { name: "Dark mode", exact: true }),
+          );
+          const theme = view.getByRole("button", {
+            name: "Use device theme",
+            exact: true,
+          });
+          await keyboard(theme);
+          const size = await theme.boundingBox();
+          assert.ok(size.height >= 44);
+          await pointer(theme);
+          await activate(
+            view.getByRole("switch", { name: "Reduce motion", exact: true }),
+          );
+          await pointer(
+            view.getByRole("button", {
+              name: "Use device motion setting",
+              exact: true,
+            }),
+          );
+
+          await activate(
+            view.getByRole("button", { name: "Grades", exact: true }),
+          );
+          const course = view
+            .locator(".courses")
+            .getByRole("button", { name: /AP Biology/ });
+          await activate(course);
+          const back = view.locator("button.back");
+          await pointer(back);
+          await activate(course);
+          await activate(view.locator(".view-all"));
+          const category = view.getByRole("button", {
+            name: "Practice",
+            exact: true,
+          });
+          if ((await category.getAttribute("aria-expanded")) === "false")
+            await activate(category);
+          await keyboard(category);
+          await view.keyboard.press("Tab");
+          assert.ok(
+            await view
+              .getByRole("button", { name: "Add Grade to Practice" })
+              .evaluate((node) => node === document.activeElement),
+          );
+          await view.keyboard.press("Tab");
+          const menu = view
+            .locator(".assignment-group")
+            .filter({ has: category })
+            .locator(".assignment .menu summary")
+            .first();
+          assert.deepEqual(
+            await menu.evaluate((node) => [
+              document.activeElement === node,
+              window.focusRing(node).radius,
+              node.clientWidth,
+              node.clientHeight,
+            ]),
+            [true, [12, 12, 12, 12], 44, 44],
+          );
+          await pointer(menu);
+          await view.keyboard.press("Escape");
+          await pointer(category);
+        } finally {
+          await preview.close();
+        }
+      }
+    },
+  );
+  await check(
     "navigation motion preserves open edits and honors reduced motion",
     async () => {
       for (const reducedMotion of ["no-preference", "reduce"]) {
@@ -1729,6 +2240,38 @@ try {
         await whatIf.locator(":scope > span").innerText(),
         baseline.replace(/[()]/g, ""),
       );
+      const q2Projection = await whatIf.locator(":scope > span").innerText();
+      await page.getByRole("button", { name: "View All Assignments" }).click();
+      await page.getByRole("button", { name: "Q1", exact: true }).click();
+      await quarterCard.getByRole("heading", { name: "Q1 Grade" }).waitFor();
+      const q1Projection = await page
+        .locator(".summary .grade > span")
+        .innerText();
+      assert.equal(await quarter.count(), 0);
+      await page.getByRole("button", { name: "Add Grade to Practice" }).click();
+      await page.getByLabel("Name", { exact: true }).fill("Synthetic Q1 grade");
+      await page.getByLabel("Score", { exact: true }).fill("50");
+      await page.getByLabel("Total points", { exact: true }).fill("100");
+      await page.getByRole("button", { name: "Add", exact: true }).click();
+      await quarter.waitFor();
+      const q1Delta = Number.parseFloat(
+        await quarter.locator(".scenario-delta").innerText(),
+      );
+      const combined = await whatIf.locator(":scope > span").innerText();
+      assert.ok(
+        Math.abs(
+          Number.parseFloat(combined) -
+            Number.parseFloat(baseline) -
+            ((pointsChange / 320) * 100 + q1Delta) * 0.5,
+        ) < 0.02,
+        "the semester projection includes both weighted quarter edits",
+      );
+      await page.getByRole("button", { name: "Q2", exact: true }).click();
+      await quarterCard.getByRole("heading", { name: "Q2 Grade" }).waitFor();
+      assert.equal(await whatIf.locator(":scope > span").innerText(), combined);
+      await page.getByLabel("Back", { exact: true }).click();
+      assert.equal(await whatIf.locator(":scope > span").innerText(), combined);
+      assert.equal(q1Projection, q2Projection);
       await menu.click();
       await page
         .getByRole("button", { name: "Drop Assignment", exact: true })
@@ -1739,8 +2282,49 @@ try {
       await reset.click();
       await page.locator(".assignment.dropped").waitFor({ state: "detached" });
       assert.equal(await score.innerText(), original);
+      await whatIf.waitFor();
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.waitForFunction(
+        () => document.documentElement.dataset.motion === "full",
+      );
+      await page.locator(".app-scroll").evaluate((node) => (node.scrollTop = 0));
+      await settleMotion(page);
+      const resetMotion = await page.evaluate(async () => {
+        const summary = document.querySelector(".summary");
+        const top = () =>
+          summary.querySelector(".grade > span").getBoundingClientRect().top;
+        const start = top();
+        summary.querySelector(".summary-reset").click();
+        const deadline = performance.now() + 2000;
+        while (summary.querySelector(".what-if") && performance.now() < deadline)
+          await new Promise(requestAnimationFrame);
+        const frames = [];
+        const end = performance.now() + 270;
+        do {
+          frames.push(top());
+          await new Promise(requestAnimationFrame);
+        } while (performance.now() < end);
+        return { start, frames };
+      });
+      await page.emulateMedia({ reducedMotion: "reduce" });
       assert.equal(await page.locator(".summary .grade").innerText(), baseline);
+      const { start, frames } = resetMotion;
+      const end = frames.at(-1);
+      const distance = Math.abs(end - start);
+      assert.ok(distance > 2, "reset changes the number's resting position");
+      assert.ok(
+        frames.slice(0, 5).some(
+          (y) =>
+            Math.abs(y - start) < distance - 0.5 &&
+            Math.abs(y - end) < distance - 0.5,
+        ),
+        "the actual grade starts gliding as soon as the projection is cleared",
+      );
       assert.equal(await page.locator(".what-if").count(), 0);
+      await page.getByRole("button", { name: "View All Assignments" }).click();
+      await page.getByRole("button", { name: "Q1", exact: true }).click();
+      await quarterCard.getByRole("heading", { name: "Q1 Grade" }).waitFor();
+      assert.equal(await quarter.count(), 0);
       await page.getByLabel("Close course", { exact: true }).click();
     },
   );
@@ -2480,34 +3064,50 @@ try {
     async () => {
       await context.setOffline(false);
       await page.waitForFunction(() => navigator.onLine);
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page
         .getByRole("button", { name: "Check for updates", exact: true })
         .click();
       await page.getByText("You’re up to date.", { exact: true }).waitFor();
       const feedback = await page.locator(".update-result").evaluate((node) => {
         const card = node.closest(".settings-card");
-        if (!card) return { contained: false, separated: false };
-        const box = node.getBoundingClientRect();
         const bounds = card.getBoundingClientRect();
+        const title = card
+          .querySelector(".app-update-copy > strong")
+          .getBoundingClientRect();
         const action = card
           .querySelector(".update-action")
           .getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const lines = Array.from(range.getClientRects());
         return {
-          contained:
-            box.top >= bounds.top &&
-            box.bottom <= bounds.bottom &&
-            box.left >= bounds.left &&
-            box.right <= bounds.right,
-          separated: box.top >= action.bottom - 1,
+          contained: lines.every(
+            (line) =>
+              line.top >= bounds.top &&
+              line.bottom <= bounds.bottom &&
+              line.left >= bounds.left &&
+              line.right <= bounds.right,
+          ),
+          tight: lines[0].top - title.bottom < 7,
+          clearOfButton: lines.every(
+            (line) => line.right <= action.left || line.top >= action.bottom,
+          ),
+          targetHeight: action.height,
         };
       });
-      assert.deepEqual(feedback, { contained: true, separated: true });
+      assert.deepEqual(feedback, {
+        contained: true,
+        tight: true,
+        clearOfButton: true,
+        targetHeight: 44,
+      });
       await context.setOffline(true);
       await page
         .getByRole("button", { name: "Check for updates", exact: true })
         .click();
       await page
-        .getByText("You’re offline. Connect to check for updates.", {
+        .getByText("Offline right now — check again when you’re connected.", {
           exact: true,
         })
         .waitFor();
@@ -2547,6 +3147,286 @@ try {
         await page.getByRole("status").filter({ hasText: message }).waitFor();
       }
       await release({ version: "0.1.3" });
+    },
+  );
+  await check(
+    "Settings update check dispatches configured workflows and links personal copies",
+    async () => {
+      const updatesContext = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        ignoreHTTPSErrors: true,
+        isMobile: true,
+        hasTouch: true,
+        reducedMotion: "reduce",
+      });
+      const page = await updatesContext.newPage();
+      page.setDefaultTimeout(8_000);
+      await page.clock.install();
+      const workflowUrl =
+        "https://github.com/example/gradeviewer/actions/workflows/gradeviewer-update.yml";
+      const resultUrl = workflowUrl + "?query=event%3Aworkflow_dispatch";
+      const release = base + "/api/fixture/release";
+      let configured = true;
+      let failing = false;
+      let dispatchStatus = "dispatched";
+      let workflow = { state: "running" };
+      let statusReads = 0;
+      let onStatusRead;
+      const paths = ["index.html", "sw.js", "installation.json"].map((file) =>
+        resolve(assets, file),
+      );
+      const originals = await Promise.all(paths.map((path) => readFile(path)));
+      const dispatches = [];
+      await page.exposeFunction("updateFixture", (path, method, body) => {
+        if (path === "/api/status") return { configured, workflowUrl };
+        if (path === "/api/updates/dispatch") {
+          dispatches.push({ method, body: JSON.parse(body) });
+          return failing
+            ? { status: 500, json: { error: "requestFailed" } }
+            : {
+                status: 200,
+                json: { status: dispatchStatus, workflowUrl: resultUrl },
+              };
+        }
+        assert.equal(method, "GET");
+        statusReads++;
+        onStatusRead?.();
+        return { status: 200, json: workflow };
+      });
+      await page.addInitScript(() => {
+        const original = window.fetch;
+        window.fetch = async (path, options) => {
+          if (path === "/api/status") {
+            const response = await original(path, options);
+            const status = await response.json();
+            const updateDispatch = await window.updateFixture(path);
+            return Response.json(
+              { ...status, updateDispatch },
+              { status: response.status },
+            );
+          }
+          if (
+            path === "/api/updates/status" ||
+            path === "/api/updates/dispatch"
+          ) {
+            options.signal?.throwIfAborted();
+            const reply = await window.updateFixture(
+              path,
+              options.method,
+              options.body,
+            );
+            options.signal?.throwIfAborted();
+            return Response.json(reply.json, { status: reply.status });
+          }
+          return original(path, options);
+        };
+      });
+      const statusRead = () =>
+        new Promise((resolve) => {
+          onStatusRead = resolve;
+        });
+      const nextTick = async () => {
+        await Promise.all([statusRead(), page.clock.fastForward(15_000)]);
+      };
+      const settings = async () => {
+        await page.locator(".courses").waitFor();
+        await page
+          .getByRole("button", { name: "Settings", exact: true })
+          .click();
+      };
+      try {
+        const login = await updatesContext.request.post(base + "/api/login", {
+          headers: { Origin: base },
+          data: { password: "synthetic-owner-password-for-tests-only" },
+        });
+        assert.ok(login.ok());
+        await page.goto(base);
+        await settings();
+        await page.waitForFunction(
+          () => navigator.serviceWorker.controller !== null,
+        );
+        await context.request.post(release, { data: { version: "0.99.0" } });
+        const action = page.getByRole("button", {
+          name: "Check for updates",
+          exact: true,
+        });
+        const copy = page.locator(".app-update-copy");
+        const version = (
+          await (await context.request.get(base + "/installation.json")).json()
+        ).version;
+        await page.clock.fastForward(240_000);
+        assert.equal(statusReads, 0);
+        await action.click();
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        assert.equal(await action.getAttribute("aria-busy"), "true");
+        assert.equal(await action.getAttribute("aria-disabled"), "true");
+        assert.equal(
+          await page.locator(".app-update-icon .loading-indicator").count(),
+          1,
+        );
+        assert.deepEqual(dispatches, [
+          {
+            method: "POST",
+            body: { channel: "stable", currentVersion: version },
+          },
+        ]);
+        assert.equal(await copy.getByRole("link").count(), 0);
+        await page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.clock.fastForward(30_000);
+        assert.equal(statusReads, 0);
+        await updatesContext.setOffline(true);
+        await page.waitForFunction(() => !navigator.onLine);
+        await page.evaluate(() => {
+          Reflect.deleteProperty(document, "visibilityState");
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.clock.fastForward(30_000);
+        assert.equal(statusReads, 0);
+        workflow = { state: "failed", updatedAt: new Date(0).toISOString() };
+        await Promise.all([statusRead(), updatesContext.setOffline(false)]);
+        assert.equal(await action.getAttribute("aria-busy"), "true");
+        workflow = { state: "running" };
+        await nextTick();
+        assert.equal(statusReads, 2);
+        workflow = { state: "failed" };
+        await nextTick();
+        await copy.getByText(/Update couldn’t finish/).waitFor();
+        assert.equal(await action.getAttribute("aria-busy"), "false");
+        await page.clock.fastForward(30_000);
+        assert.equal(statusReads, 3);
+
+        failing = true;
+        await action.click();
+        await copy.getByText(/The update workflow is unavailable/).waitFor();
+        const manual = copy.getByRole("link", { name: "Run update on GitHub" });
+        assert.equal(await manual.getAttribute("href"), workflowUrl);
+        assert.equal(dispatches.length, 2);
+
+        failing = false;
+        dispatchStatus = "alreadyRunning";
+        await action.click();
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        await page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.clock.fastForward(240_000);
+        await copy
+          .getByText(
+            "Update 0.99.0 is taking longer than expected. Check again in a minute.",
+            { exact: true },
+          )
+          .waitFor();
+        assert.equal(statusReads, 3);
+
+        configured = false;
+        await page.reload();
+        await settings();
+        for (const width of [320, 390, 1280]) {
+          await page.setViewportSize({ width, height: 844 });
+          for (const theme of ["light", "dark"]) {
+            await setTheme(page, theme);
+            await action.click();
+            await manual.waitFor();
+            const bounds = await manual.evaluate((node) => {
+              const link = node.getBoundingClientRect();
+              const row = node
+                .closest(".app-update-row")
+                .getBoundingClientRect();
+              const result =
+                node.previousElementSibling.getBoundingClientRect();
+              return {
+                contained:
+                  link.left >= row.left &&
+                  link.right <= row.right &&
+                  link.top >= result.bottom &&
+                  link.bottom <= row.bottom,
+                height: link.height,
+              };
+            });
+            assert.equal(bounds.contained, true);
+            assert.ok(bounds.height >= 44);
+            assert.equal(await manual.getAttribute("href"), workflowUrl);
+            assert.equal(
+              await manual.getAttribute("rel"),
+              "noopener noreferrer",
+            );
+          }
+        }
+        assert.equal(dispatches.length, 3);
+        assert.equal(statusReads, 3);
+
+        configured = true;
+        await page.reload();
+        await settings();
+        await action.click();
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        await page
+          .getByRole("button", { name: "Lock app", exact: true })
+          .click();
+        await page.getByLabel("App password", { exact: true }).waitFor();
+        await page.clock.fastForward(30_000);
+        assert.equal(statusReads, 3);
+        await page
+          .getByLabel("App password", { exact: true })
+          .fill("synthetic-owner-password-for-tests-only");
+        await page
+          .getByRole("button", { name: "Unlock app", exact: true })
+          .click();
+        await page
+          .getByRole("button", { name: "Lock app", exact: true })
+          .waitFor();
+        await action.click();
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        workflow = { state: "succeeded" };
+        await nextTick();
+        await copy.getByText("Deploying 0.99.0…", { exact: true }).waitFor();
+        assert.equal(await action.getAttribute("aria-busy"), "true");
+        assert.equal(await copy.getByRole("link").count(), 0);
+
+        await writeFile(
+          paths[0],
+          originals[0]
+            .toString()
+            .replace(
+              "</head>",
+              '<meta name="synthetic-progress" content="ready"></head>',
+            ),
+        );
+        execFileSync(
+          process.execPath,
+          [resolve("scripts/service-worker.mjs")],
+          { cwd: directory },
+        );
+        await writeFile(
+          paths[2],
+          JSON.stringify({ version: "0.99.0", automation: "installed" }),
+        );
+        await page.clock.fastForward(15_000);
+        await copy.getByText("Update ready", { exact: true }).waitFor();
+        await copy.getByText("Reload to install.", { exact: true }).waitFor();
+        await copy
+          .getByRole("button", { name: "Update now", exact: true })
+          .waitFor();
+        assert.equal(await copy.getByRole("link").count(), 0);
+        await page.clock.fastForward(240_000);
+        assert.equal(statusReads, 4);
+      } finally {
+        await Promise.all(
+          paths.map((path, index) => writeFile(path, originals[index])),
+        );
+        await updatesContext.close();
+        await context.request.post(release, { data: { version: "0.1.3" } });
+      }
     },
   );
   await check(
@@ -2725,7 +3605,7 @@ try {
     },
   );
   await check(
-    "previously unlocked browser opens saved grades offline without a loading gate",
+    "previously unlocked browser shows one offline Grades strip and keeps saved Schoology Settings",
     async () => {
       await page.evaluate(async () => {
         await navigator.serviceWorker.register("/sw.js");
@@ -2735,28 +3615,121 @@ try {
       await page.waitForFunction(
         () => !document.querySelector(".desktop-refresh")?.disabled,
       );
+      const schoology = page.locator(".settings-provider > summary", {
+        hasText: "Schoology",
+      });
+      const strip = page.locator('.refresh-status.offline[role="status"]');
+      const retry = strip.getByRole("button", { name: "Retry", exact: true });
+      const grades = page.getByRole("button", { name: "Grades", exact: true });
+      const settings = page.getByRole("button", {
+        name: "Settings",
+        exact: true,
+      });
       await context.setOffline(true);
       await page.reload();
-      await page
-        .getByRole("button", { name: "Settings", exact: true })
-        .waitFor();
       await page
         .locator(".courses")
         .getByRole("button", { name: /AP Biology/ })
         .waitFor();
       assert.equal(await page.locator(".course").count(), 5);
       assert.equal(await page.locator(".gate").count(), 0);
-      await page.getByRole("alert").waitFor();
-      assert.match(
-        await page.locator("body").innerText(),
-        /connection|internet|unavailable/i,
-      );
-      await context.setOffline(false);
-      await page.reload();
-      await page
-        .locator(".courses")
-        .getByRole("button", { name: /AP Biology/ })
+      await strip
+        .getByText("Offline or restricted Wi-Fi · Showing saved grades")
         .waitFor();
+      assert.equal(await page.locator(".refresh-status").count(), 1);
+      assert.equal(await page.locator(".notice").count(), 0);
+      assert.equal(await page.getByRole("alert").count(), 0);
+      const hit = await retry.boundingBox();
+      assert.ok(hit.width >= 44 && hit.height >= 44);
+      await page.keyboard.press("Tab");
+      await retry.focus();
+      assert.deepEqual(
+        await retry.evaluate((node) => {
+          const style = getComputedStyle(node);
+          return [style.outlineStyle, style.borderRadius];
+        }),
+        ["solid", "8px"],
+      );
+      await retry.tap();
+      assert.equal(
+        await retry.evaluate((node) => getComputedStyle(node).outlineStyle),
+        "none",
+      );
+      await settings.click();
+      await page.locator('.notice.offline[role="status"]').waitFor();
+      await schoology
+        .locator('[data-health="neutral"]')
+        .getByText("Offline", { exact: true })
+        .waitFor();
+      await schoology.click();
+      await page.getByText(/Your Schoology connection is saved/).waitFor();
+      assert.equal(
+        await page.getByLabel("Schoology API key", { exact: true }).count(),
+        0,
+      );
+      await grades.click();
+      await context.setOffline(false);
+      await page.waitForFunction(() => navigator.onLine);
+      await retry.focus();
+      await retry.press("Enter");
+      await strip.waitFor({ state: "hidden" });
+      assert.ok(
+        await page.evaluate(() =>
+          document.activeElement.matches("h1, .desktop-refresh"),
+        ),
+      );
+      await settings.click();
+      await schoology
+        .locator('[data-health="connected"]')
+        .getByText("Connected", { exact: true })
+        .waitFor();
+
+      await failNextFetch(page, "/api/refresh/start");
+      await page
+        .locator(".app-actions")
+        .getByRole("button", { name: "Refresh grades", exact: true })
+        .click();
+      await schoology
+        .locator('[data-health="neutral"]')
+        .getByText("Offline", { exact: true })
+        .waitFor();
+      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await grades.click();
+      await strip.waitFor();
+      assert.equal(await page.getByRole("alert").count(), 0);
+      await retry.click();
+      await strip.waitFor({ state: "hidden" });
+    },
+  );
+  await check(
+    "uncached Grades shows a single calm connectivity gate",
+    async () => {
+      const blank = await browser.newContext({
+        ignoreHTTPSErrors: true,
+        viewport: { width: 320, height: 568 },
+        serviceWorkers: "block",
+      });
+      try {
+        const offline = await blank.newPage();
+        const start = /\/api\/(?:status|refresh\/start)$/;
+        await offline.route(start, (route) => route.abort("failed"));
+        await offline.goto(base);
+        const gate = offline.locator('.gate.offline[role="status"]');
+        await gate
+          .getByRole("heading", { name: "Can’t connect right now" })
+          .waitFor();
+        assert.equal(
+          await offline
+            .locator(".notice, .refresh-status, [role=alert]")
+            .count(),
+          0,
+        );
+        await offline.unroute(start);
+        await gate.getByRole("button", { name: "Retry", exact: true }).click();
+        await offline.getByLabel("App password", { exact: true }).waitFor();
+      } finally {
+        await blank.close();
+      }
     },
   );
   await check("service worker caches shell only", async () => {
@@ -3312,6 +4285,36 @@ try {
         "IC selection must not refresh Schoology",
       );
       assert.match(await ic.innerText(), /90/);
+      await failNextFetch(page, "/api/campus/snapshot");
+      await failNextFetch(page, "/api/refresh/start", 404);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().endsWith("/api/scan/commit") && r.ok(),
+        ),
+        page
+          .getByRole("button", { name: "Refresh grades", exact: true })
+          .click(),
+      ]);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const feedback = page.locator(".refresh-status");
+      await feedback.waitFor();
+      assert.equal(await page.evaluate(() => navigator.onLine), true);
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const schoologyStatus = page
+        .locator(".settings-provider > summary", { hasText: "Schoology" })
+        .locator(".connection");
+      assert.equal(await schoologyStatus.innerText(), "Connected");
+      assert.equal(
+        await schoologyStatus.getAttribute("data-health"),
+        "connected",
+      );
+      await page.getByRole("button", { name: "Grades", exact: true }).click();
+      await feedback.getByText(/Saved Infinite Campus grades/).waitFor();
+      assert.equal(await page.locator(".refresh-status.offline").count(), 0);
+      assert.match(await ic.innerText(), /90/);
+      await feedback.getByRole("button", { name: "Retry", exact: true }).click();
+      await feedback.waitFor({ state: "hidden" });
       await ic.click();
       await page
         .getByRole("button", { name: "View All Assignments", exact: true })
@@ -3591,7 +4594,7 @@ try {
       });
       assert.equal(await copyReport.isEnabled(), false);
       await completeCarmenSignIn(page, context.request);
-      const otherConnections = page.locator(".connection-heading > strong", {
+      const otherConnections = page.locator(".connection-labels > strong", {
         hasText: /^(Schoology|Infinite Campus)$/,
       });
       await page
@@ -3765,6 +4768,24 @@ try {
     },
   );
   await check("disconnect clears data and revokes sessions", async () => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openConnection(page, "Schoology");
+    await failNextFetch(page, "/api/disconnect", 500);
+    await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Disconnect and clear data", exact: true })
+      .click();
+    await page
+      .locator(".settings-provider", { hasText: "Schoology" })
+      .getByRole("alert")
+      .filter({ hasText: "Couldn’t disconnect Schoology." })
+      .waitFor();
+    await page.getByRole("button", { name: "Grades", exact: true }).click();
+    await page.locator(".courses .course").first().waitFor();
+    assert.equal(
+      await page.locator(".refresh-status, .notice.error").count(),
+      0,
+    );
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await openConnection(page, "Schoology");
     await page.getByRole("button", { name: "Disconnect", exact: true }).click();

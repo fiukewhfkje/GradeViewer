@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useLayoutEffect, useRef, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 
 const slideTiming = {
@@ -37,22 +37,19 @@ export function* followingRows(start: Element, boundary: Element) {
 
 const rowSlides = new WeakMap<HTMLElement, Animation>();
 
-export function measureFollowingRows(start: Element, boundary: Element) {
-  const positions = Array.from(followingRows(start, boundary), (row) => {
-    const translation = rowSlides.has(row) ? translationY(row) : 0;
-    const layoutTop = row.getBoundingClientRect().top - translation;
-    return { row, layoutTop, translation };
-  });
+export function measureRowMotion(rows: Iterable<HTMLElement>) {
+  const positions = Array.from(rows, (row) => ({
+    row,
+    top: row.getBoundingClientRect().top,
+  }));
   return () => {
-    const offsets = positions.map(({ row, layoutTop, translation }) => {
+    const offsets = positions.flatMap(({ row, top }) => {
       rowSlides.get(row)?.cancel();
-      return {
-        row,
-        offset: layoutTop - row.getBoundingClientRect().top + translation,
-      };
+      if (!row.isConnected || row.closest("[data-leaving]")) return [];
+      return [{ row, offset: top - row.getBoundingClientRect().top }];
     });
     for (const { row, offset } of offsets) {
-      if (!row.isConnected || Math.abs(offset) < 0.5) continue;
+      if (Math.abs(offset) < 0.5) continue;
       const animation = row.animate(
         [{ transform: translate(offset) }, { transform: translate(0) }],
         slideTiming,
@@ -195,7 +192,7 @@ function setDisclosure(details: HTMLDetailsElement, open: boolean) {
     ".connection-body, .disclosure-body",
   );
   const surface = card.querySelector<HTMLElement>(
-    ":scope > :is(.connection-card-surface, .disclosure-surface)",
+    ".connection-card-surface-fill",
   );
   const previous = boundary && slides.get(boundary);
   if (!open && details.contains(document.activeElement))
@@ -262,12 +259,12 @@ function setDisclosure(details: HTMLDetailsElement, open: boolean) {
       slideTiming,
     ),
   ];
-  if (surface && expandedHeight > 0)
+  if (surface)
     animations.push(
       surface.animate(
         pair(
-          { transform: `scale3d(1, ${collapsedHeight / expandedHeight}, 1)` },
-          { transform: "scale3d(1, 1, 1)" },
+          { transform: translate(collapsedHeight - expandedHeight) },
+          { transform: translate(0) },
         ),
         slideTiming,
       ),
@@ -302,7 +299,8 @@ function setDisclosure(details: HTMLDetailsElement, open: boolean) {
       clip.inert = false;
       delete details.dataset.disclosureOpen;
       for (const animation of animations) animation.cancel();
-      if (!slide.open && scroller) scroller.scrollTop = position;
+      if (!slide.open && details.isConnected && scroller)
+        scroller.scrollTop = position;
       delete card.dataset.disclosureSlide;
     },
   };
@@ -310,42 +308,47 @@ function setDisclosure(details: HTMLDetailsElement, open: boolean) {
   void animations[0].finished.then(slide.finish, slide.finish);
 }
 
-export function useDisclosureMotion(root: RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    const container = root.current;
-    if (!container) return;
-    const click = (event: MouseEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        !(event.target instanceof Element) ||
-        event.target.closest("a, button, input, select, textarea")
-      )
-        return;
-      const details = event.target.closest("summary")?.parentElement;
-      if (
-        !(details instanceof HTMLDetailsElement) ||
-        !details.matches(
-          ".settings-provider, .password-help",
-        )
-      )
-        return;
-      event.preventDefault();
-      setDisclosure(
-        details,
-        details.dataset.disclosureOpen === "false" || !details.open,
-      );
-    };
+export function useDisclosureMotion(
+  open?: boolean,
+  onToggle?: (open: boolean) => void,
+) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    const details = ref.current;
+    const boundary = details?.closest("main");
+    if (!boundary) return;
     const finish = () => {
-      const main = container.querySelector("main");
-      if (main) slides.get(main)?.finish();
+      const slide = slides.get(boundary);
+      if (slide && slide.details === details) slide.finish();
     };
-    container.addEventListener("click", click);
     window.addEventListener("resize", finish);
     return () => {
-      container.removeEventListener("click", click);
       window.removeEventListener("resize", finish);
       finish();
     };
-  }, [root]);
+  }, []);
+  useLayoutEffect(() => {
+    const details = ref.current;
+    if (
+      !details ||
+      open === undefined ||
+      details.dataset.disclosureOpen === String(open)
+    )
+      return;
+    const boundary = details.closest("main");
+    const slide = boundary && slides.get(boundary);
+    if (slide && slide.details === details) slide.finish();
+    details.open = open;
+  }, [open]);
+  return {
+    ref,
+    toggle(event: MouseEvent<HTMLElement>) {
+      const details = ref.current;
+      if (!details || event.defaultPrevented || event.button !== 0) return;
+      event.preventDefault();
+      const next = details.dataset.disclosureOpen === "false" || !details.open;
+      setDisclosure(details, next);
+      onToggle?.(next);
+    },
+  };
 }

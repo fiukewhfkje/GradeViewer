@@ -3,6 +3,7 @@ import type {
   CarmenRecoveryStep,
 } from "./core/carmen-diagnostics";
 import type { SchoologyVisibility } from "./core/model";
+import type { UpdateDispatchInfo } from "./updates";
 export class RequestError extends Error {
   constructor(
     public code: string,
@@ -42,6 +43,7 @@ export interface PortalStatus {
   cooldown?: number;
 }
 export interface Status {
+  updateDispatch?: UpdateDispatchInfo;
   schoologyVisibility?: SchoologyVisibility;
   portals?: { campus?: PortalStatus; carmen?: PortalStatus };
   schoologyConnected?: boolean;
@@ -53,18 +55,23 @@ export interface Status {
   committedScan?: string;
   cooldown?: number;
 }
-export async function api<T>(path: string, data?: unknown): Promise<T> {
+export async function api<T>(
+  path: string,
+  data?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   let response: Response;
   try {
+    const timeout = AbortSignal.timeout(
+      /^(campus|carmen)\/start$/.test(path) ? 75_000 : 35_000,
+    );
     response = await fetch("/api/" + path, {
       method: data === undefined ? "GET" : "POST",
       credentials: "same-origin",
       headers: data === undefined ? {} : { "Content-Type": "application/json" },
       body: data === undefined ? undefined : JSON.stringify(data),
       cache: "no-store",
-      signal: AbortSignal.timeout(
-        /^(campus|carmen)\/start$/.test(path) ? 75_000 : 35_000,
-      ),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   } catch {
     throw new RequestError("networkUnavailable");
@@ -94,6 +101,9 @@ export async function api<T>(path: string, data?: unknown): Promise<T> {
     );
   return value as T;
 }
+export const offlineMessage =
+  "Can’t reach your site right now — you may be offline or on restricted Wi-Fi.";
+
 const messages: Record<string, string> = {
   compatibilityUnavailable: "Connect Carmen to collect a compatibility report.",
   invalidNewPassword: "Choose a new password between 12 and 256 characters.",
@@ -151,8 +161,7 @@ const messages: Record<string, string> = {
     "GradeViewer couldn’t prepare the sign-in browser. Please try again.",
   portalPasswordChanged:
     "Your app password changed. Reconnect Infinite Campus.",
-  networkUnavailable:
-    "Unable to reach your site. Check your internet connection and retry.",
+  networkUnavailable: offlineMessage,
   unlockRequired: "Unlock your app in Settings.",
   incorrectAppPassword: "That app password was not accepted.",
   loginLimited: "Too many attempts. Please wait before trying again.",
@@ -190,3 +199,19 @@ export const errorMessage = (error: unknown): string => {
         .replaceAll("Infinite Campus", "Carmen")
     : message;
 };
+
+export const isOffline = (error: unknown) =>
+  error instanceof RequestError
+    ? error.code === "networkUnavailable"
+    : !navigator.onLine;
+
+export interface RequestFeedback {
+  tone: "offline" | "error";
+  message: string;
+}
+
+export function requestFeedback(error: unknown): RequestFeedback {
+  return isOffline(error)
+    ? { tone: "offline", message: offlineMessage }
+    : { tone: "error", message: errorMessage(error) };
+}

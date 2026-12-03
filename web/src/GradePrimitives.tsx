@@ -52,17 +52,13 @@ export function measureFeedbackExit(node: HTMLElement) {
   };
 }
 
-export function GradeFeedback({
-  as: Element,
-  className,
+export function QuarterSummary({
   show,
   exitPlacement,
   children,
 }: {
-  as: "section" | "span" | "small";
-  className: string;
   show: boolean;
-  exitPlacement?: RefObject<ReturnType<typeof measureFeedbackExit> | undefined>;
+  exitPlacement: RefObject<ReturnType<typeof measureFeedbackExit> | undefined>;
   children: ReactNode;
 }) {
   const element = useRef<HTMLElement>(null);
@@ -77,22 +73,17 @@ export function GradeFeedback({
       setRetained(undefined);
       return;
     }
-    const { opacity, transform } = getComputedStyle(node);
-    if (exitPlacement) {
-      const captured = exitPlacement.current;
-      const { top, left, width } =
-        captured?.node === node ? captured : measureFeedbackExit(node);
-      node.style.setProperty("--exit-top", `${top}px`);
-      node.style.setProperty("--exit-left", `${left}px`);
-      node.style.setProperty("--exit-width", `${width}px`);
-    }
+    const { opacity } = getComputedStyle(node);
+    const captured = exitPlacement.current;
+    const { top, left, width } =
+      captured?.node === node ? captured : measureFeedbackExit(node);
+    node.style.setProperty("--exit-top", `${top}px`);
+    node.style.setProperty("--exit-left", `${left}px`);
+    node.style.setProperty("--exit-width", `${width}px`);
     node.dataset.leaving = "";
     const animation = node.animate(
       [
-        {
-          opacity,
-          transform: exitPlacement ? "translate3d(0, 0, 0)" : transform,
-        },
+        { opacity, transform: "translate3d(0, 0, 0)" },
         { opacity: 0, transform: "translate3d(0, 4px, 0)" },
       ],
       { duration: 140, easing: "ease-out", fill: "forwards" },
@@ -105,11 +96,9 @@ export function GradeFeedback({
     return () => {
       active = false;
       delete node.dataset.leaving;
-      if (exitPlacement) {
-        node.style.removeProperty("--exit-top");
-        node.style.removeProperty("--exit-left");
-        node.style.removeProperty("--exit-width");
-      }
+      node.style.removeProperty("--exit-top");
+      node.style.removeProperty("--exit-left");
+      node.style.removeProperty("--exit-width");
       animation.cancel();
     };
   }, [show, retained, exitPlacement]);
@@ -120,14 +109,14 @@ export function GradeFeedback({
   )
     return null;
   return (
-    <Element
+    <section
       ref={element}
-      className={className}
+      className="quarter-summary row"
       inert={!show}
       aria-hidden={!show || undefined}
     >
       {show ? children : retained}
-    </Element>
+    </section>
   );
 }
 
@@ -492,18 +481,6 @@ export function PeriodPills({
   );
 }
 
-export function WhatIfGrade({
-  label,
-  percent,
-  delta,
-}: {
-  label: string;
-  percent: number;
-  delta?: number;
-}) {
-  return <SummaryGrade label={label} projection={{ percent, delta }} />;
-}
-
 export function SummaryGrade({
   label,
   projection,
@@ -520,18 +497,12 @@ export function SummaryGrade({
       role={projection ? "group" : undefined}
       aria-label={projection ? label : undefined}
     >
-      {projection ? (
-        <span>{percentText(projection.percent)}</span>
-      ) : (
-        gradeValue(actual)
+      {gradeValue(projection ?? actual)}
+      {delta !== undefined && (
+        <small className="scenario-delta">
+          {`${delta >= 0 ? "+" : ""}${delta.toFixed(2)}%`}
+        </small>
       )}
-      <GradeFeedback
-        as="small"
-        className="scenario-delta"
-        show={delta !== undefined}
-      >
-        {delta !== undefined && `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}%`}
-      </GradeFeedback>
     </div>
   );
 }
