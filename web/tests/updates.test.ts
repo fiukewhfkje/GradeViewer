@@ -43,7 +43,10 @@ it.each([
     "failed",
     "Update couldn’t finish. Try Check again; your saved data is retained.",
   ],
-  ["timeout", "Still deploying 0.2.11. Try Check again in a minute."],
+  [
+    "timeout",
+    "Update 0.2.11 is taking longer than expected. Check again in a minute.",
+  ],
 ] as const)("describes the %s update phase", (phase, message) =>
   expect(updatingProgressMessage("0.2.11", phase)).toBe(message),
 );

@@ -49,7 +49,7 @@ export function updatingProgressMessage(
     case "failed":
       return "Update couldn’t finish. Try Check again; your saved data is retained.";
     case "timeout":
-      return `Still deploying ${version}. Try Check again in a minute.`;
+      return `Update ${version} is taking longer than expected. Check again in a minute.`;
   }
 }
 

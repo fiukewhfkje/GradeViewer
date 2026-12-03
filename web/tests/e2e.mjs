@@ -3320,7 +3320,12 @@ try {
           document.dispatchEvent(new Event("visibilitychange"));
         });
         await page.clock.fastForward(240_000);
-        await copy.getByText(/Still deploying 0\.99\.0/).waitFor();
+        await copy
+          .getByText(
+            "Update 0.99.0 is taking longer than expected. Check again in a minute.",
+            { exact: true },
+          )
+          .waitFor();
         assert.equal(statusReads, 3);
 
         configured = false;
