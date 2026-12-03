@@ -136,7 +136,7 @@ it.each([
       ["POST", `${workflowApi}/dispatches`],
     ]);
     for (const request of requests) {
-      expect(request.redirect).toBe("error");
+      expect(request.redirect).toBe("manual");
       expect(request.signal.aborted).toBe(false);
       expect(Object.fromEntries(request.headers)).toMatchObject({
         authorization: `Bearer ${token}`,
@@ -172,13 +172,23 @@ it.each([
   },
 );
 
-it.each([
-  () => Promise.reject(new Error("private redirect or network error")),
-  () =>
-    new Response("private response", {
+it("rejects a GitHub redirect without following it or dispatching", async () => {
+  const cancel = vi.fn();
+  const fetchFn = vi.fn(async () =>
+    new Response(new ReadableStream({ cancel }), {
       status: 302,
       headers: { Location: "https://other.test/" },
     }),
+  );
+  await expect(
+    dispatchUpdateWorkflow({ repository, token, fetchFn }),
+  ).resolves.toEqual({ status: "unavailable", workflowUrl });
+  expect(fetchFn).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+it.each([
+  () => Promise.reject(new Error("private network error")),
   () => new Response("x".repeat(1_000_001)),
   () => Response.json({ workflow_runs: [{}] }),
 ])("does not dispatch after a failed or invalid run check", async (respond) => {

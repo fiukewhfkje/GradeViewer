@@ -205,8 +205,8 @@ export async function dispatchUpdateWorkflow({
   const workflowUrl = `https://github.com/${repository}${workflowPath}`;
   const repoUrl = `https://api.github.com/repos/${repository}`;
   const workflowApi = repoUrl + workflowPath;
-  const request = (url: string, body?: { ref: string }) =>
-    fetchFn(
+  const request = async (url: string, body?: { ref: string }) => {
+    const response = await fetchFn(
       new Request(url, {
         method: body ? "POST" : "GET",
         headers: {
@@ -216,11 +216,17 @@ export async function dispatchUpdateWorkflow({
           "User-Agent": "GradeViewer-update-dispatch",
           ...(body && { "Content-Type": "application/json" }),
         },
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(10000),
         body: body && JSON.stringify(body),
       }),
     );
+    if (response.status >= 300 && response.status < 400) {
+      void cancelBody(response.body);
+      throw new Error("Unexpected GitHub redirect.");
+    }
+    return response;
+  };
   const failure = (response: Response): UpdateDispatchResult => {
     void cancelBody(response.body);
     return {
