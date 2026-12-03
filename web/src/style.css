@@ -497,7 +497,7 @@ body,
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.grade-percent {
+.grade-secondary {
   color: var(--muted);
   font-size: 0.7em;
   font-weight: 500;

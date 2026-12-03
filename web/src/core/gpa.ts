@@ -45,6 +45,12 @@ const osuScale = [
 export const osuLetters = osuScale.map(([letter]) => letter);
 export const gpaLetters = scale.map(([letter]) => letter);
 
+export function dublinGrade(percent: number | undefined) {
+  if (percent === undefined || percent < 0 || !Number.isFinite(percent)) return;
+  const rounded = Math.round(percent);
+  return scale.find(([, cutoff]) => rounded >= cutoff);
+}
+
 export function suggestLevel(title: string): CourseLevel {
   const name = normalize(title);
   if (
@@ -209,13 +215,7 @@ export function estimateGpa(
           (policy === "osu" ? override?.letter : undefined) ??
           (policy === "osu" && reportedMark === "EN" ? "E" : reportedMark),
         percent = course?.grade.percent,
-        fromPercent =
-          policy === "dublin" &&
-          percent !== undefined &&
-          percent >= 0 &&
-          Number.isFinite(percent)
-            ? gradingScale.find(([, cutoff]) => Math.round(percent) >= cutoff)
-            : undefined,
+        fromPercent = policy === "dublin" ? dublinGrade(percent) : undefined,
         grade = mark
           ? gradingScale.find(([letter]) => letter === mark)
           : fromPercent,

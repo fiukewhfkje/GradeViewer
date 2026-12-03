@@ -1948,6 +1948,7 @@ export default function App() {
     const scope = descriptor(c),
       est = estimateQuarter(c, state.courses);
     const age = updateAge(latestGradeUpdate(c, state.courses));
+    const useDublinScale = !usingCarmen;
     const courseSummary = (
       <div className="summary row">
         <div className="row-text">
@@ -1994,6 +1995,7 @@ export default function App() {
           label="What-If grade"
           projection={overallProjection}
           actual={base.grade}
+          useDublinScale={useDublinScale}
         />
         <Menu label="Course options">
           {view !== "assignments" && (
@@ -2054,6 +2056,7 @@ export default function App() {
             label={scope.kind === "quarter" ? "What-If quarter grade" : "What-If period grade"}
             projection={periodProjection}
             actual={est ? { percent: est.percent, digits: est.digits, estimate: true } : c.grade}
+            useDublinScale={useDublinScale}
           />
         </div>
         {!periodProjection && est && (
@@ -3326,14 +3329,7 @@ export default function App() {
                                 </small>
                               )}
                             </div>
-                            <Grade
-                              percent={grade.percent}
-                              letter={
-                                grade.percent === undefined
-                                  ? grade.letter
-                                  : undefined
-                              }
-                            />
+                            <Grade percent={grade.percent} />
                             <ChevronRight size={22} aria-hidden="true" />
                           </button>
                         );
@@ -3492,9 +3488,7 @@ export default function App() {
                     >
                       <span>{c.title}</span>
                       <span className="sidebar-percent">
-                        {grade.percent !== undefined
-                          ? percentText(grade.percent)
-                          : (grade.letter ?? "—")}
+                        {percentText(grade.percent)}
                       </span>
                     </button>
                   );

@@ -2176,7 +2176,10 @@ try {
         .locator(".courses")
         .getByRole("button", { name: /Computer Science A/ })
         .click();
-      const baseline = await page.locator(".summary .grade").innerText();
+      const summaryGrade = page.locator(".summary .grade");
+      const primaryGrade = summaryGrade.locator(":scope > span").first();
+      const baseline = await summaryGrade.innerText();
+      const baselinePercent = await primaryGrade.innerText();
       const assignment = page.locator(".assignment").first();
       const menu = assignment.locator(".menu summary");
       const score = assignment.locator(".score");
@@ -2236,17 +2239,12 @@ try {
       assert.equal(await page.locator(".what-if").count(), 2);
       assert.equal(await page.locator(".summary .grade").count(), 1);
       assert.equal(await quarterCard.locator(".grade").count(), 1);
-      assert.notEqual(
-        await whatIf.locator(":scope > span").innerText(),
-        baseline.replace(/[()]/g, ""),
-      );
-      const q2Projection = await whatIf.locator(":scope > span").innerText();
+      const q2Projection = await primaryGrade.innerText();
+      assert.notEqual(q2Projection, baselinePercent);
       await page.getByRole("button", { name: "View All Assignments" }).click();
       await page.getByRole("button", { name: "Q1", exact: true }).click();
       await quarterCard.getByRole("heading", { name: "Q1 Grade" }).waitFor();
-      const q1Projection = await page
-        .locator(".summary .grade > span")
-        .innerText();
+      const q1Projection = await primaryGrade.innerText();
       assert.equal(await quarter.count(), 0);
       await page.getByRole("button", { name: "Add Grade to Practice" }).click();
       await page.getByLabel("Name", { exact: true }).fill("Synthetic Q1 grade");
@@ -2257,20 +2255,20 @@ try {
       const q1Delta = Number.parseFloat(
         await quarter.locator(".scenario-delta").innerText(),
       );
-      const combined = await whatIf.locator(":scope > span").innerText();
+      const combined = await primaryGrade.innerText();
       assert.ok(
         Math.abs(
           Number.parseFloat(combined) -
-            Number.parseFloat(baseline) -
+            Number.parseFloat(baselinePercent) -
             ((pointsChange / 320) * 100 + q1Delta) * 0.5,
         ) < 0.02,
         "the semester projection includes both weighted quarter edits",
       );
       await page.getByRole("button", { name: "Q2", exact: true }).click();
       await quarterCard.getByRole("heading", { name: "Q2 Grade" }).waitFor();
-      assert.equal(await whatIf.locator(":scope > span").innerText(), combined);
+      assert.equal(await primaryGrade.innerText(), combined);
       await page.getByLabel("Back", { exact: true }).click();
-      assert.equal(await whatIf.locator(":scope > span").innerText(), combined);
+      assert.equal(await primaryGrade.innerText(), combined);
       assert.equal(q1Projection, q2Projection);
       await menu.click();
       await page
@@ -2307,7 +2305,7 @@ try {
         return { start, frames };
       });
       await page.emulateMedia({ reducedMotion: "reduce" });
-      assert.equal(await page.locator(".summary .grade").innerText(), baseline);
+      assert.equal(await summaryGrade.innerText(), baseline);
       const { start, frames } = resetMotion;
       const end = frames.at(-1);
       const distance = Math.abs(end - start);
@@ -2465,7 +2463,10 @@ try {
       .locator(".courses")
       .getByRole("button", { name: /AP Biology/ })
       .click();
-    assert.equal(await page.locator(".summary .grade").innerText(), homeGrade);
+    assert.deepEqual(
+      await page.locator(".summary .grade > span").allTextContents(),
+      [homeGrade, "A"],
+    );
     assert.ok(await page.locator(".chart-line").first().getAttribute("d"));
     assert.equal(
       await page
@@ -2997,7 +2998,7 @@ try {
     await page.getByRole("button", { name: "Save", exact: true }).click();
     const whatIf = page.getByLabel("What-If grade", { exact: true });
     await whatIf.waitFor();
-    const projected = await whatIf.locator(":scope > span").innerText();
+    const projected = await whatIf.locator(":scope > span").first().innerText();
     const projectedPercent = Number(projected.replace("%", ""));
     await page
       .locator(".detail-actions")
@@ -5048,7 +5049,7 @@ try {
       await page.locator(".chart-tooltip").waitFor({ state: "hidden" });
       await chart.press("End");
       const expected = (
-        await page.locator(".summary .grade").innerText()
+        await page.locator(".summary .grade > span").first().innerText()
       ).replace(/[%()\s]/g, "");
       assert.equal(
         Number(await page.locator(".chart-tooltip strong").innerText()),

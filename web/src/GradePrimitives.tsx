@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { MoreVertical } from "lucide-react";
+import { dublinGrade } from "./core/gpa";
 import { percentText, type Course } from "./core/model";
 import { descriptor } from "./core/periods";
 
@@ -25,11 +26,15 @@ function gradeValue({
 }: GradeProps) {
   return (
     <>
-      {letter && <span>{letter}</span>}
       {(percent !== undefined || !letter) && (
-        <span className={letter ? "grade-percent" : undefined}>
+        <span>
           {percent === undefined ? "—" : percentText(percent, digits)}
           {estimate ? "*" : ""}
+        </span>
+      )}
+      {letter && (
+        <span className={percent === undefined ? undefined : "grade-secondary"}>
+          {letter}
         </span>
       )}
     </>
@@ -485,11 +490,17 @@ export function SummaryGrade({
   label,
   projection,
   actual = {},
+  useDublinScale = false,
 }: {
   label: string;
   projection?: { percent: number; delta?: number };
   actual?: GradeProps;
+  useDublinScale?: boolean;
 }) {
+  const grade: GradeProps = projection ?? actual;
+  const letter =
+    grade.letter ??
+    (useDublinScale ? dublinGrade(grade.percent)?.[0] : undefined);
   const delta = projection?.delta;
   return (
     <div
@@ -497,7 +508,7 @@ export function SummaryGrade({
       role={projection ? "group" : undefined}
       aria-label={projection ? label : undefined}
     >
-      {gradeValue(projection ?? actual)}
+      {gradeValue({ ...grade, letter })}
       {delta !== undefined && (
         <small className="scenario-delta">
           {`${delta >= 0 ? "+" : ""}${delta.toFixed(2)}%`}

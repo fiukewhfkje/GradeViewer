@@ -1,5 +1,11 @@
 # Project status
 
+## Course detail grades — v0.2.11 (December 3, 2026)
+
+My grades and the sidebar show percentages, with a dash when a course reports only a letter. Course and period summaries show the percentage above the letter. Schoology and Infinite Campus summaries use a reported letter when available and otherwise use the same rounded Dublin scale as semester GPA. A letter-only grade remains visible in course details. Carmen uses its reported letter.
+
+The production build, strict TypeScript, 466 unit tests, 48 Chromium CI browser checks, 47 full WebKit browser checks, Wrangler dry-run, and 108-file release packaging passed. Headless Chromium verified the grade hierarchy on desktop and at 320px with synthetic data, including the letter-only course and the 92.5%, 89.5%, and 86.5% cutoffs.
+
 ## Course cards and Dublin GPA rounding — December 3, 2026
 
 My grades cards show a percentage whenever one is available and fall back to the reported letter for letter-only grades. Course details show both when available. The Dublin GPA estimate rounds percentages to the nearest whole number before applying the grade scale, so 92.5% maps to A, 89.5% to A−, and 86.5% to B+. Reported letters still take precedence in the estimate.
@@ -65,7 +71,7 @@ Grade Progression gives diagonal drags priority once they move at least 8 CSS pi
 
 Buttons and disclosure controls now suppress the focus outline after a pointer action while retaining focus restoration and keyboard outlines. The GPA dialog reproduced the lingering blue outline in WebKit. Headless Chromium and WebKit checks verified that clicking Close returns focus without an outline and pressing Escape restores the keyboard outline. Physical-device verification is pending.
 
-## Current stable release — v0.2.10 (December 2, 2026)
+## Stable release history — v0.2.10 (December 2, 2026)
 
 The tag workflow published [stable v0.2.10](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.2.10) from `dev` commit `0dc9055` after the owner confirmed the Course What-if fix. The original release from `8c81d49` is archived as a draft with its assets. The public latest manifest identifies the corrected commit, the 108-file archive matches the local package byte for byte, and GitHub provenance verifies against the official workflow and tag. Chromium and WebKit verification passed on the release commit. [Release workflow](https://github.com/fiukewhfkje/GradeViewer/actions/runs/46940254708).
 
