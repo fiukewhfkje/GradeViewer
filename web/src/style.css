@@ -474,6 +474,13 @@ body,
   min-height: 76px;
   padding: 15px 16px;
 }
+.courses[data-density="compact"] {
+  gap: 8px;
+}
+.courses[data-density="compact"] > .course {
+  min-height: 60px;
+  padding-block: 8px;
+}
 .course,
 .summary,
 .quarter-summary,
@@ -2143,6 +2150,97 @@ settings (min-width: 700px) and (max-width: 788px) {
 .appearance-card > .settings-row:has(+ .preference-reset[data-visible="true"]) {
   padding-block-end: 2px;
 }
+.grade-display-settings {
+  display: grid;
+  gap: 12px;
+}
+.appearance-card > .grade-display-settings,
+.course-display-setting {
+  padding: 14px 18px;
+  border-block-start: 1px solid var(--line);
+}
+.grade-order {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.grade-order legend {
+  padding: 0;
+  margin-block-end: 8px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.grade-order label {
+  position: relative;
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px;
+  margin: 0;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.grade-order label::before {
+  content: "";
+  flex: 0 0 14px;
+  height: 14px;
+  border: 1px solid var(--control-line);
+  border-radius: 50%;
+}
+.grade-order input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.grade-order label:has(:checked) {
+  border-color: var(--blue);
+  background: var(--blue-bg);
+}
+.grade-order label:has(:checked)::before {
+  border: 4px solid var(--blue);
+}
+.grade-order label:has(:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.grade-display-preview {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 68px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 13px;
+}
+.course-display-setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.course-display-setting select {
+  block-size: 44px;
+  min-height: 44px;
+  padding: 6px 8px;
+}
 .profile .settings-card > form:first-child,
 .profile .connection-body > form:first-child {
   border-top: 0;
@@ -2550,6 +2648,9 @@ settings (min-width: 700px) and (max-width: 788px) {
     font-variant-numeric: tabular-nums;
     color: var(--grade-text);
     white-space: nowrap;
+  }
+  .courses[data-layout="list"] {
+    grid-template-columns: minmax(0, 1fr);
   }
   .course {
     min-height: 92px;

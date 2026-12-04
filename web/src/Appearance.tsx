@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Accessibility, SunMoon } from "lucide-react";
+import { Grade } from "./GradePrimitives";
 import { followingRows } from "./useDisclosureMotion";
 
 export const COMPACT_MOTION_QUERY = "(max-width: 760px)";
@@ -13,6 +14,22 @@ function savedPreference(key: string) {
   } catch {
     return null;
   }
+}
+
+function useSavedChoice<Choice extends string>(
+  key: string,
+  fallback: Choice,
+  alternative: Choice,
+) {
+  const [choice, setChoice] = useState<Choice>(() =>
+    savedPreference(key) === alternative ? alternative : fallback,
+  );
+  useEffect(() => {
+    try {
+      localStorage.setItem(key, choice);
+    } catch {}
+  }, [key, choice]);
+  return [choice, setChoice] as const;
 }
 
 function useMediaPreference(query: string) {
@@ -36,6 +53,21 @@ export function useAppearance() {
     const saved = savedPreference("motion");
     return saved === "reduce" || saved === "full" ? saved : "system";
   });
+  const [gradeOrder, setGradeOrder] = useSavedChoice(
+    "gradeOrder",
+    "percent",
+    "letter",
+  );
+  const [courseDensity, setCourseDensity] = useSavedChoice(
+    "courseDensity",
+    "comfortable",
+    "compact",
+  );
+  const [courseLayout, setCourseLayout] = useSavedChoice(
+    "courseLayout",
+    "grid",
+    "list",
+  );
   const deviceDark = useMediaPreference("(prefers-color-scheme: dark)");
   const deviceReduced = useMediaPreference("(prefers-reduced-motion: reduce)");
   const dark = theme === "dark" || (theme === "system" && deviceDark);
@@ -56,7 +88,60 @@ export function useAppearance() {
       localStorage.setItem("motion", motion);
     } catch {}
   }, [theme, dark, motion, reducedMotion]);
-  return { theme, setTheme, dark, motion, setMotion, reducedMotion };
+  return {
+    theme,
+    setTheme,
+    dark,
+    motion,
+    setMotion,
+    reducedMotion,
+    gradeOrder,
+    setGradeOrder,
+    courseDensity,
+    setCourseDensity,
+    courseLayout,
+    setCourseLayout,
+  };
+}
+
+const gradeOrders = [
+  { value: "percent", label: "Percentage first" },
+  { value: "letter", label: "Letter first" },
+] as const;
+
+export function GradeDisplaySettings({
+  appearance,
+}: {
+  appearance: Pick<
+    ReturnType<typeof useAppearance>,
+    "gradeOrder" | "setGradeOrder"
+  >;
+}) {
+  const { gradeOrder, setGradeOrder } = appearance;
+  const radioGroup = useId();
+  return (
+    <div className="grade-display-settings">
+      <fieldset className="grade-order">
+        <legend>Grade display</legend>
+        {gradeOrders.map(({ value, label }) => (
+          <label key={value}>
+            <input
+              type="radio"
+              name={radioGroup}
+              value={value}
+              checked={gradeOrder === value}
+              onChange={() => setGradeOrder(value)}
+            />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      <div className="grade-display-preview">
+        <span>Example grade</span>
+        <Grade percent={94.25} letter="A" order={gradeOrder} />
+      </div>
+    </div>
+  );
 }
 
 export function AppearanceSettings({
@@ -266,6 +351,35 @@ export function AppearanceSettings({
           </button>
         </div>
       </div>
+      <GradeDisplaySettings appearance={appearance} />
+      <label className="course-display-setting">
+        Course card density
+        <select
+          value={appearance.courseDensity}
+          onChange={(event) =>
+            appearance.setCourseDensity(
+              event.target.value === "compact" ? "compact" : "comfortable",
+            )
+          }
+        >
+          <option value="comfortable">Comfortable</option>
+          <option value="compact">Compact</option>
+        </select>
+      </label>
+      <label className="course-display-setting">
+        Desktop course layout
+        <select
+          value={appearance.courseLayout}
+          onChange={(event) =>
+            appearance.setCourseLayout(
+              event.target.value === "list" ? "list" : "grid",
+            )
+          }
+        >
+          <option value="grid">Grid</option>
+          <option value="list">List</option>
+        </select>
+      </label>
     </div>
   );
 }

@@ -11,11 +11,14 @@ import { dublinGrade } from "./core/gpa";
 import { percentText, type Course } from "./core/model";
 import { descriptor } from "./core/periods";
 
+type GradeOrder = "percent" | "letter";
+
 type GradeProps = {
   percent?: number;
   letter?: string;
   estimate?: boolean;
   digits?: number;
+  order?: GradeOrder;
 };
 
 function gradeValue({
@@ -23,19 +26,19 @@ function gradeValue({
   letter,
   estimate = false,
   digits = 2,
+  order = "percent",
 }: GradeProps) {
+  const percentage =
+    percent === undefined
+      ? undefined
+      : percentText(percent, digits) + (estimate ? "*" : "");
+  const [primary, secondary] =
+    order === "letter" ? [letter, percentage] : [percentage, letter];
   return (
     <>
-      {(percent !== undefined || !letter) && (
-        <span>
-          {percent === undefined ? "—" : percentText(percent, digits)}
-          {estimate ? "*" : ""}
-        </span>
-      )}
-      {letter && (
-        <span className={percent === undefined ? undefined : "grade-secondary"}>
-          {letter}
-        </span>
+      <span>{primary || secondary || "—"}</span>
+      {primary && secondary && (
+        <span className="grade-secondary">{secondary}</span>
       )}
     </>
   );
@@ -488,13 +491,15 @@ export function PeriodPills({
 
 export function SummaryGrade({
   label,
+  order,
   projection,
   actual = {},
   useDublinScale = false,
 }: {
   label: string;
+  order: GradeOrder;
   projection?: { percent: number; delta?: number };
-  actual?: GradeProps;
+  actual?: Omit<GradeProps, "order">;
   useDublinScale?: boolean;
 }) {
   const grade: GradeProps = projection ?? actual;
@@ -508,7 +513,7 @@ export function SummaryGrade({
       role={projection ? "group" : undefined}
       aria-label={projection ? label : undefined}
     >
-      {gradeValue({ ...grade, letter })}
+      {gradeValue({ ...grade, letter, order })}
       {delta !== undefined && (
         <small className="scenario-delta">
           {`${delta >= 0 ? "+" : ""}${delta.toFixed(2)}%`}

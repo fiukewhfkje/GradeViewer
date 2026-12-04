@@ -1896,7 +1896,9 @@ export default function App() {
                     </small>
                   )}
                 </span>
-                {group.id === "total" && <Grade {...c.grade} />}
+                {group.id === "total" && (
+                  <Grade {...c.grade} order={appearance.gradeOrder} />
+                )}
               </button>
               {group.add && (
                 <button
@@ -2001,6 +2003,7 @@ export default function App() {
         </div>
         <SummaryGrade
           label="What-If grade"
+          order={appearance.gradeOrder}
           projection={overallProjection}
           actual={base.grade}
           useDublinScale={useDublinScale}
@@ -2062,6 +2065,7 @@ export default function App() {
           </div>
           <SummaryGrade
             label={scope.kind === "quarter" ? "What-If quarter grade" : "What-If period grade"}
+            order={appearance.gradeOrder}
             projection={periodProjection}
             actual={est ? { percent: est.percent, digits: est.digits, estimate: true } : c.grade}
             useDublinScale={useDublinScale}
@@ -3340,7 +3344,11 @@ export default function App() {
                   )
                 ) : !course || !courseGrades ? (
                   displayedCourses.length > 0 ? (
-                    <div className="courses">
+                    <div
+                      className="courses"
+                      data-density={appearance.courseDensity}
+                      data-layout={appearance.courseLayout}
+                    >
                       {displayedCourses.map((c, index) => {
                         const meta = courseMeta.get(c.id),
                           grade = meta?.overall.grade ?? c.grade,
@@ -3367,7 +3375,7 @@ export default function App() {
                                 </small>
                               )}
                             </div>
-                            <Grade percent={grade.percent} />
+                            <Grade {...grade} order={appearance.gradeOrder} />
                             <ChevronRight size={22} aria-hidden="true" />
                           </button>
                         );
@@ -3429,7 +3437,12 @@ export default function App() {
                           <div className="section-heading">
                             <h2>Exam</h2>
                             {(exam.grade.percent !== undefined ||
-                              exam.grade.letter) && <Grade {...exam.grade} />}
+                              exam.grade.letter) && (
+                              <Grade
+                                {...exam.grade}
+                                order={appearance.gradeOrder}
+                              />
+                            )}
                           </div>
                           <div className="exam-card">{list(exam, true, true)}</div>
                         </section>
