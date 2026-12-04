@@ -1275,6 +1275,25 @@ dialog::backdrop {
 .dialog-form > p + button {
   margin: 0;
 }
+dialog:has(.setup-guide) {
+  padding: clamp(14px, 4vw, 24px);
+}
+.setup-guide:focus,
+dialog:focus:has(.setup-guide) {
+  outline: none;
+}
+.setup-guide > form {
+  display: grid;
+  gap: 14px;
+}
+.setup-actions {
+  margin: 0;
+}
+.setup-actions > button {
+  flex-basis: auto;
+  min-width: 0;
+  padding-inline: 4px;
+}
 .dialog-form [role="alert"],
 .profile .settings-card form [role="alert"] {
   color: var(--danger);
@@ -2150,96 +2169,43 @@ settings (min-width: 700px) and (max-width: 788px) {
 .appearance-card > .settings-row:has(+ .preference-reset[data-visible="true"]) {
   padding-block-end: 2px;
 }
-.grade-display-settings {
-  display: grid;
-  gap: 12px;
+.appearance-card {
+  container: appearance / inline-size;
 }
-.appearance-card > .grade-display-settings,
-.course-display-setting {
-  padding: 14px 18px;
+.appearance-card > .appearance-choice,
+.appearance-card > .grade-display-preview {
   border-block-start: 1px solid var(--line);
 }
-.grade-order {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  min-inline-size: 0;
-  padding: 0;
-  margin: 0;
-  border: 0;
+.appearance-card > .appearance-choice {
+  grid-template-columns: 36px minmax(0, 1fr) auto;
 }
-.grade-order legend {
-  padding: 0;
-  margin-block-end: 8px;
-  font-size: 15px;
-  font-weight: 650;
-}
-.grade-order label {
-  position: relative;
-  flex-direction: row;
-  align-items: center;
+.appearance-choice select {
   min-height: 44px;
-  padding: 8px;
-  margin: 0;
-  border: 1px solid var(--control-line);
-  border-radius: 10px;
-  cursor: pointer;
-  font-size: 13px;
+  block-size: 44px;
+  padding: 6px 8px;
 }
-.grade-order label::before {
-  content: "";
-  flex: 0 0 14px;
-  height: 14px;
-  border: 1px solid var(--control-line);
-  border-radius: 50%;
+@container appearance (max-width: 290px) {
+  .appearance-card > .appearance-choice {
+    grid-template-columns: 36px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    row-gap: 4px;
+  }
+  .appearance-choice .settings-icon {
+    grid-row: span 2;
+    align-self: start;
+  }
+  .appearance-choice select {
+    justify-self: start;
+  }
 }
-.grade-order input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
+.appearance-card > .grade-display-preview {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-inline-start: 66px;
 }
-.grade-order label:has(:checked) {
-  border-color: var(--blue);
-  background: var(--blue-bg);
-}
-.grade-order label:has(:checked)::before {
-  border: 4px solid var(--blue);
-}
-.grade-order label:has(:focus-visible) {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-}
-.grade-display-preview {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  min-height: 68px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--bg);
+.appearance-card > .grade-display-preview .settings-label {
   color: var(--muted);
   font-size: 13px;
-}
-.course-display-setting {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 15px;
-  font-weight: 650;
-}
-.course-display-setting select {
-  block-size: 44px;
-  min-height: 44px;
-  padding: 6px 8px;
+  font-weight: 400;
 }
 .profile .settings-card > form:first-child,
 .profile .connection-body > form:first-child {

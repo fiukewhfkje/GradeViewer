@@ -1,5 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Accessibility, SunMoon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Accessibility,
+  LayoutGrid,
+  Percent,
+  Rows3,
+  SunMoon,
+  type LucideIcon,
+} from "lucide-react";
 import { Grade } from "./GradePrimitives";
 import { followingRows } from "./useDisclosureMotion";
 
@@ -109,45 +116,60 @@ const gradeOrders = [
   { value: "letter", label: "Letter first" },
 ] as const;
 
-export function GradeDisplaySettings({
-  appearance,
+const courseDensities = [
+  { value: "comfortable", label: "Comfortable" },
+  { value: "compact", label: "Compact" },
+] as const;
+
+const courseLayouts = [
+  { value: "grid", label: "Grid" },
+  { value: "list", label: "List" },
+] as const;
+
+function AppearanceChoice<Choice extends string>({
+  icon: Icon,
+  label,
+  value,
+  choices,
+  change,
 }: {
-  appearance: Pick<
-    ReturnType<typeof useAppearance>,
-    "gradeOrder" | "setGradeOrder"
-  >;
+  icon: LucideIcon;
+  label: string;
+  value: Choice;
+  choices: readonly { value: Choice; label: string }[];
+  change: (value: Choice) => void;
 }) {
-  const { gradeOrder, setGradeOrder } = appearance;
-  const radioGroup = useId();
   return (
-    <div className="grade-display-settings">
-      <fieldset className="grade-order">
-        <legend>Grade display</legend>
-        {gradeOrders.map(({ value, label }) => (
-          <label key={value}>
-            <input
-              type="radio"
-              name={radioGroup}
-              value={value}
-              checked={gradeOrder === value}
-              onChange={() => setGradeOrder(value)}
-            />
+    <label className="settings-row appearance-choice">
+      <span className="settings-icon">
+        <Icon size={20} aria-hidden="true" />
+      </span>
+      <span className="settings-label">{label}</span>
+      <select
+        value={value}
+        onChange={(event) => {
+          const choice = choices.find(
+            ({ value }) => value === event.target.value,
+          );
+          if (choice) change(choice.value);
+        }}
+      >
+        {choices.map(({ value, label }) => (
+          <option key={value} value={value}>
             {label}
-          </label>
+          </option>
         ))}
-      </fieldset>
-      <div className="grade-display-preview">
-        <span>Example grade</span>
-        <Grade percent={94.25} letter="A" order={gradeOrder} />
-      </div>
-    </div>
+      </select>
+    </label>
   );
 }
 
 export function AppearanceSettings({
   appearance,
+  duringSetup = false,
 }: {
   appearance: ReturnType<typeof useAppearance>;
+  duringSetup?: boolean;
 }) {
   const { theme, setTheme, dark, motion, setMotion, reducedMotion } =
     appearance;
@@ -159,7 +181,7 @@ export function AppearanceSettings({
   }>(undefined);
   const animations = useRef<Animation[]>([]);
   function measureReset(row: HTMLElement | null) {
-    const main = row?.closest("main");
+    const main = row?.closest("main, dialog");
     const reset = row?.nextElementSibling;
     if (!main || !(reset instanceof HTMLElement)) return;
     const rows = [...followingRows(reset, main)];
@@ -302,84 +324,88 @@ export function AppearanceSettings({
           </button>
         </div>
       </div>
-      <label className="settings-row gpa-check motion-setting">
-        <span className="settings-icon">
-          <Accessibility size={20} aria-hidden="true" />
-        </span>
-        <span className="settings-label">
-          Reduce motion
-          <small id="motion-help">
-            {motion === "system"
-              ? "Follows your device"
-              : reducedMotion
-                ? "Less animation and movement"
-                : "Full animations"}
-          </small>
-        </span>
-        <input
-          ref={motionSwitch}
-          type="checkbox"
-          role="switch"
-          aria-label="Reduce motion"
-          aria-describedby="motion-help"
-          checked={reducedMotion}
-          onChange={(event) => {
-            if (motion === "system")
-              measureReset(event.currentTarget.parentElement);
-            setMotion(event.target.checked ? "reduce" : "full");
-          }}
-        />
-        <span className="gpa-toggle-track" aria-hidden="true" />
-      </label>
-      <div
-        className="preference-reset"
-        data-visible={motion !== "system"}
-        inert={motion === "system"}
-        aria-hidden={motion === "system"}
-      >
-        <div>
-          <button
-            type="button"
-            className="device-preference"
-            onClick={() => {
-              measureReset(motionSwitch.current?.parentElement ?? null);
-              setMotion("system");
-              motionSwitch.current?.focus({ preventScroll: true });
-            }}
+      {!duringSetup && (
+        <>
+          <label className="settings-row gpa-check motion-setting">
+            <span className="settings-icon">
+              <Accessibility size={20} aria-hidden="true" />
+            </span>
+            <span className="settings-label">
+              Reduce motion
+              <small id="motion-help">
+                {motion === "system"
+                  ? "Follows your device"
+                  : reducedMotion
+                    ? "Less animation and movement"
+                    : "Full animations"}
+              </small>
+            </span>
+            <input
+              ref={motionSwitch}
+              type="checkbox"
+              role="switch"
+              aria-label="Reduce motion"
+              aria-describedby="motion-help"
+              checked={reducedMotion}
+              onChange={(event) => {
+                if (motion === "system")
+                  measureReset(event.currentTarget.parentElement);
+                setMotion(event.target.checked ? "reduce" : "full");
+              }}
+            />
+            <span className="gpa-toggle-track" aria-hidden="true" />
+          </label>
+          <div
+            className="preference-reset"
+            data-visible={motion !== "system"}
+            inert={motion === "system"}
+            aria-hidden={motion === "system"}
           >
-            Use device motion setting
-          </button>
-        </div>
+            <div>
+              <button
+                type="button"
+                className="device-preference"
+                onClick={() => {
+                  measureReset(motionSwitch.current?.parentElement ?? null);
+                  setMotion("system");
+                  motionSwitch.current?.focus({ preventScroll: true });
+                }}
+              >
+                Use device motion setting
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+      <AppearanceChoice
+        icon={Percent}
+        label="Grade display"
+        value={appearance.gradeOrder}
+        choices={gradeOrders}
+        change={appearance.setGradeOrder}
+      />
+      <div className="settings-row grade-display-preview">
+        <span className="settings-label">Example grade</span>
+        <Grade percent={94.25} letter="A" order={appearance.gradeOrder} />
       </div>
-      <GradeDisplaySettings appearance={appearance} />
-      <label className="course-display-setting">
-        Course card density
-        <select
-          value={appearance.courseDensity}
-          onChange={(event) =>
-            appearance.setCourseDensity(
-              event.target.value === "compact" ? "compact" : "comfortable",
-            )
-          }
-        >
-          <option value="comfortable">Comfortable</option>
-          <option value="compact">Compact</option>
-        </select>
-      </label>
-      <label className="course-display-setting">
-        Desktop course layout
-        <select
-          value={appearance.courseLayout}
-          onChange={(event) =>
-            appearance.setCourseLayout(
-              event.target.value === "list" ? "list" : "grid",
-            )
-          }
-        >
-          <option value="grid">Grid</option>
-          <option value="list">List</option>
-        </select>
-      </label>
+      {!duringSetup && (
+        <>
+          <AppearanceChoice
+            icon={Rows3}
+            label="Card density"
+            value={appearance.courseDensity}
+            choices={courseDensities}
+            change={appearance.setCourseDensity}
+          />
+          <AppearanceChoice
+            icon={LayoutGrid}
+            label="Desktop layout"
+            value={appearance.courseLayout}
+            choices={courseLayouts}
+            change={appearance.setCourseLayout}
+          />
+        </>
+      )}
     </div>
   );
 }

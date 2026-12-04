@@ -241,7 +241,7 @@ export default function App() {
       campus: { opened: false },
       carmen: { opened: false },
     }),
-    [install, setInstall] = useState(false),
+    [install, setInstall] = useState<"settings" | "setup">(),
     [prompt, setPrompt] = useState<InstallEvent>(),
     [copied, setCopied] = useState(false),
     [siteCopyMessage, setSiteCopyMessage] = useState(""),
@@ -2463,7 +2463,7 @@ export default function App() {
       nextFocus.current = ".settings-provider:has(.carmen-label) > summary";
     } else if (schoologyConnected) {
       setTab("grades");
-      if (next === "install") setInstall(true);
+      if (next === "install") setInstall("setup");
       else nextFocus.current = "h1";
     } else {
       nextFocus.current = "#connections-heading";
@@ -2816,13 +2816,8 @@ export default function App() {
                                 </div>
                               </div>
                               <Unlock
-                                onUnlock={async (password, keyboard, newPassword) => {
+                                onUnlock={async (password, keyboard) => {
                                   await api("login", { password });
-                                  if (newPassword !== undefined)
-                                    await api("password", {
-                                      currentPassword: password,
-                                      newPassword,
-                                    });
                                   await repository.unlock();
                                   invalidateRefresh();
                                   if (keyboard)
@@ -3168,7 +3163,7 @@ export default function App() {
                                 event.currentTarget.focus({
                                   preventScroll: true,
                                 });
-                                setInstall(true);
+                                setInstall("settings");
                               }}
                             >
                               <Download size={18} aria-hidden="true" /> Add to
@@ -3607,7 +3602,14 @@ export default function App() {
         />
       )}
       {install && (
-        <Dialog title="Add to Home Screen" close={() => setInstall(false)}>
+        <Dialog
+          title="Add to Home Screen"
+          close={() => {
+            setInstall(undefined);
+            if (install === "setup")
+              heading.current?.focus({ preventScroll: true });
+          }}
+        >
           <div className="install-shell">
             <div className="install-body" tabIndex={0}>
               <p>

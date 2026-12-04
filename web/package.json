@@ -45,7 +45,7 @@
   "cloudflare": {
     "bindings": {
       "APP_PASSWORD": {
-        "description": "Paste a GradeViewer setup code or choose a new app password of at least 12 characters. Use the setup code on first open to choose your app password."
+        "description": "Choose an app password of at least 12 characters. Save it in your password manager and use it to unlock GradeViewer."
       }
     }
   }

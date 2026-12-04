@@ -4,51 +4,24 @@ Your personal Schoology grade viewer, in a browser or on your phone. Your own Cl
 
 ## Set up GradeViewer
 
-**[Open the setup guide](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/setup.html)**, click **Download raw file** in GitHub, then open the downloaded file. It walks you through creating your copy, filling in Cloudflare, and opening GradeViewer. It also makes a setup code so you can pick your password in the app.
+1. **[Create your private copy on GitHub](https://github.com/new?template_owner=fiukewhfkje&template_name=GradeViewer&name=gradeviewer&visibility=private).** Keep the name `gradeviewer` and visibility **Private**. Your copy includes automatic updates. [Create a free GitHub account](https://github.com/signup) if needed.
+2. **[Connect it to Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create).** Choose **Continue with GitHub**, allow access to your own `gradeviewer` repository, then select it and click **Next**. [Create a free Cloudflare account](https://dash.cloudflare.com/sign-up) if needed.
 
-<details>
-<summary>Set up without the guide</summary>
+   If your repository is missing, select **Add GitHub account** and give Cloudflare access to `gradeviewer`.
 
-1. **Create your free accounts.** [Sign up for GitHub](https://github.com/signup) and [sign up for Cloudflare](https://dash.cloudflare.com/sign-up) if needed. Verify your email with both. Use the Free plan.
-
-2. **Create your GradeViewer copy.** Open **[Create your GradeViewer copy](https://github.com/new?template_owner=fiukewhfkje&template_name=GradeViewer&name=gradeviewer&visibility=private)**. Keep the name `gradeviewer`, choose **Private**, leave **Include all branches** off, and create the repository. Your copy includes the automatic updater. After its first automatic run, your copy’s README will link back to this current guide.
-
-3. **Connect your copy to Cloudflare.** Open **[Cloudflare setup](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create)**. If Cloudflare shows a welcome or domain-setup page after signup, use this link to go to app setup. Select your Cloudflare account if asked, then click **Continue with GitHub**.
-
-   If asked to connect GitHub, sign in to the same GitHub account you used above and allow Cloudflare to access your new `gradeviewer` repository. Back in Cloudflare, on **Select a repository**, choose your GitHub account, select `gradeviewer`, then click **Next**.
-
-4. **Fill in the deployment form.** On **Set up your application**, check that the repository at the top is **your account / gradeviewer**. Enter these values:
-
-   | Field | What to enter |
+   | On the setup form | Enter or confirm |
    | --- | --- |
    | Project name | `gradeviewer` |
-   | Build command | Leave blank. |
    | Deploy command | `npm run build && npm run deploy` |
-   | Preview command | Leave `npx wrangler preview` unchanged. |
-   | Enable Preview builds | Turn **Off**. The Preview command will not run. |
-   | Protect with Cloudflare Access | Leave **Off**. GradeViewer has its own app password. |
+   | Enable Preview builds | Off |
+   | Advanced settings → Path | `web` |
+   | Advanced settings → Variable | Name it `APP_PASSWORD`. Choose a password of at least 12 characters, save it in your password manager, and keep **Encrypt** checked. |
 
-   Open **Advanced settings**, then fill in these fields:
+   Leave **Build command** blank and **Protect with Cloudflare Access** off. Click **Deploy**. If prompted, choose an available `workers.dev` subdomain.
 
-   | Field | What to enter |
-   | --- | --- |
-   | Path | Replace `/` with `web`. |
-   | API token | Keep Cloudflare's default selection. |
-   | Variable name | `APP_PASSWORD` |
-   | Variable value | Paste the setup code from the helper or choose a new app password of at least 12 characters and save it in your password manager. |
-   | Encrypt | Leave checked. |
+3. **Open the address Cloudflare gives you.** Unlock with the same app password, follow the guide to connect Schoology, then bookmark or install GradeViewer. Your school must allow personal API access.
 
-   Keep your setup code handy until you create your password in step 6.
-
-5. **Deploy and save your website.** Click **Deploy** and wait for a successful deployment. If Cloudflare asks you to choose a `workers.dev` subdomain, choose an available name. Open the website address Cloudflare gives you and bookmark it. It will look like `https://gradeviewer.your-name.workers.dev`.
-
-6. **Set up GradeViewer.** On your new website, choose **I have a setup code** and set your app password, or unlock with the password you already chose. Follow the guide to connect Schoology and pick how your grades look. Your school must allow personal API access.
-
-You can now use GradeViewer at your bookmarked address. To install it on your phone, open **Settings → Add to Home Screen** and follow the instructions there. Future updates are automatic; you do not repeat setup.
-
-</details>
-
-**Why create the GitHub copy first?** It includes automatic updates. The old **Deploy to Cloudflare** import can omit the updater. [Setup details and verification](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/AUTOMATIC_UPDATES.md).
+For copy buttons and an offline password-length check, [open the setup helper](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/setup.html), select **Download raw file**, and open the downloaded file. [Setup and automatic update details](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/AUTOMATIC_UPDATES.md).
 
 ## Updates
 

@@ -481,8 +481,7 @@ try {
     assert.equal(r.headers.get("Cache-Control"), "no-store");
   });
   await check("owner unlock and complete Schoology connection", async () => {
-    const initialSecret = "synthetic-owner-password-for-tests-only";
-    const chosenPassword = "synthetic-onboarding-password-for-tests";
+    const password = "synthetic-owner-password-for-tests-only";
     const skipped = await browser.newContext({
       ignoreHTTPSErrors: true,
       reducedMotion: "reduce",
@@ -492,7 +491,7 @@ try {
       await view.goto(base);
       await view
         .getByLabel("App password", { exact: true })
-        .fill(initialSecret);
+        .fill(password);
       await view.getByRole("button", { name: "Unlock app", exact: true }).click();
       await view.getByRole("button", { name: "Skip setup", exact: true }).click();
       await view.getByLabel("Schoology API key", { exact: true }).waitFor();
@@ -519,59 +518,74 @@ try {
     await page.goto(base);
     await page.getByLabel("App password", { exact: true }).waitFor();
     await page.screenshot({ path: directory + "/setup-unlock.png" });
-    await page.getByRole("button", { name: "I have a setup code" }).click();
-    await page.getByLabel("Setup code", { exact: true }).waitFor();
-    await page.screenshot({ path: directory + "/setup-password.png" });
-    await page.getByLabel("Setup code", { exact: true }).fill(initialSecret);
-    await page.getByLabel("New password", { exact: true }).fill(chosenPassword);
-    await page
-      .getByLabel("Confirm new password", { exact: true })
-      .fill(chosenPassword);
-    await page.getByRole("button", { name: "Set app password", exact: true }).click();
-    const setup = page.getByRole("dialog", { name: "Set up GradeViewer" });
-    await setup.getByRole("heading", { name: "Connect your grades" }).waitFor();
+    await page.getByLabel("App password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Unlock app", exact: true }).click();
+    const connection = page.getByRole("dialog", { name: "Connect your grades" });
+    await connection.waitFor();
     await page.screenshot({ path: directory + "/setup-connect.png" });
-    await setup.getByLabel("Schoology API key", { exact: true }).fill("fixture");
-    await setup
+    await connection.getByLabel("Schoology API key", { exact: true }).fill("fixture");
+    await connection
       .getByLabel("Schoology API secret", { exact: true })
       .fill("fixture-secret");
-    await setup
+    await connection
       .getByRole("button", { name: "Connect Schoology", exact: true })
       .click();
-    await setup.getByRole("heading", { name: "Make it yours" }).waitFor();
-    await setup.getByRole("radio", { name: "Letter first" }).check();
+    const setup = page.getByRole("dialog", { name: "Appearance", exact: true });
+    await setup.waitFor();
+    const gradeDisplay = setup.getByRole("combobox", { name: "Grade display" });
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 320, height: 620 });
+    const display = await gradeDisplay.evaluate((select) => {
+      const control = select.getBoundingClientRect();
+      const label = document.createRange();
+      label.selectNodeContents(
+        select.labels[0].querySelector(".settings-label"),
+      );
+      const intersects = [...label.getClientRects()].some(
+        (text) =>
+          Math.min(text.right, control.right) >
+            Math.max(text.left, control.left) &&
+          Math.min(text.bottom, control.bottom) >
+            Math.max(text.top, control.top),
+      );
+      return { height: control.height, intersects };
+    });
+    assert.equal(
+      display.intersects,
+      false,
+      "Grade display label overlaps the selector",
+    );
+    assert.ok(
+      display.height >= 44,
+      "Grade display selector is too small to tap",
+    );
+    await page.screenshot({ path: directory + "/setup-appearance-320.png" });
+    await page.setViewportSize(viewport);
+    await gradeDisplay.selectOption("letter");
     assert.equal(
       await setup.locator(".grade-display-preview .grade > :first-child").textContent(),
       "A",
     );
-    await setup.getByRole("radio", { name: "Percentage first" }).check();
+    await gradeDisplay.selectOption("percent");
     await page.screenshot({ path: directory + "/setup-appearance.png" });
     await setup.getByRole("button", { name: "Add to Home Screen", exact: true }).click();
     const install = page.getByRole("dialog", { name: "Add to Home Screen" });
     await install.waitFor();
     await page.screenshot({ path: directory + "/setup-install.png" });
-    await install.getByRole("button", { name: "Close dialog" }).click();
+    await page.keyboard.press("Escape");
+    await install.waitFor({ state: "hidden" });
+    assert.ok(
+      await page.evaluate(
+        () => document.activeElement === document.querySelector("main h1"),
+      ),
+      "Focus should return to the Grades heading after onboarding",
+    );
     await page
       .locator(".courses")
       .getByRole("button", { name: /AP Biology/ })
       .waitFor();
     assert.equal(await page.locator(".course").count(), 5);
     await page.screenshot({ path: directory + "/home-light.png" });
-    const origin = { Origin: base };
-    assert.equal(
-      (await context.request.post(base + "/api/login", {
-        headers: origin,
-        data: { password: initialSecret },
-      })).status(),
-      401,
-    );
-    assert.equal(
-      (await context.request.post(base + "/api/password", {
-        headers: origin,
-        data: { currentPassword: chosenPassword, newPassword: initialSecret },
-      })).status(),
-      200,
-    );
   });
   await check(
     "Settings stays contained across phone, split view, laptop and monitor sizes",
@@ -851,7 +865,9 @@ try {
         const alignment = await settings
           .locator(".appearance-card")
           .evaluate((card) =>
-            [...card.querySelectorAll(".settings-label")].map(
+            [...card.querySelectorAll(
+              ".settings-row:has(+ .preference-reset) .settings-label",
+            )].map(
               (label, index) => {
                 const subtitle = label
                   .querySelector("small")
