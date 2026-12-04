@@ -4,6 +4,8 @@ Your personal Schoology grade viewer, in a browser or on your phone. Your own Cl
 
 ## Set up GradeViewer
 
+**Deploy first → Verify with GitHub → Set your password in GradeViewer → Connect Schoology.**
+
 ### 1. Create your private copy
 
 [Create your GradeViewer copy on GitHub](https://github.com/new?template_owner=fiukewhfkje&template_name=GradeViewer&name=gradeviewer&visibility=private). Under **Owner**, use your personal account. Keep the name `gradeviewer`, select **Private**, and click **Create repository**. [Sign up for GitHub](https://github.com/signup) if needed.
@@ -21,11 +23,11 @@ Your personal Schoology grade viewer, in a browser or on your phone. Your own Cl
 | Protect with Cloudflare Access | Off |
 | Advanced settings → Path | `web` |
 
-Click **Deploy**, choose a `workers.dev` subdomain if prompted, then open the GradeViewer address Cloudflare gives you.
+Leave **Build variables and secrets** empty for a new install. Click **Deploy**, choose a `workers.dev` subdomain if prompted, then open the GradeViewer address Cloudflare gives you.
 
 ### 3. Verify ownership and choose a password
 
-In GradeViewer, select **Verify with GitHub**. Submit the prefilled verification request in your private copy, then return to the same GradeViewer tab. Once verified, choose your app password (12 to 256 characters).
+In GradeViewer, select **Verify with GitHub**. GitHub opens a prefilled issue in your private copy. Submit it as-is, then return to the same GradeViewer tab. When the password field appears, choose your permanent app password (12 to 256 characters) and select **Save password and continue**.
 
 ### 4. Connect Schoology
 
