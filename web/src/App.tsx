@@ -2199,16 +2199,18 @@ export default function App() {
         return;
       } else {
         if (official.status === "rejected") throw official.reason;
-        if (shell.status === "rejected") throw shell.reason;
         if (deployed.status === "rejected") throw deployed.reason;
         const installed = deployed.value;
         const release = official.value;
+        const newerRelease =
+          installed.version === version &&
+          compareVersions(release.version, version) > 0;
+        if (shell.status === "rejected" && !newerRelease) throw shell.reason;
         setUpdateMessage(describeUpdate(version, installed, release, false));
         if (
           !status?.authenticated ||
-          installed.version !== version ||
           installed.automation !== "installed" ||
-          compareVersions(release.version, version) <= 0
+          !newerRelease
         )
           return;
 

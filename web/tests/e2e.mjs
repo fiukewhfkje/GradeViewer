@@ -3433,6 +3433,18 @@ try {
         configured = false;
         await page.reload();
         await settings();
+        await page.evaluate(() => {
+          const original = ServiceWorkerRegistration.prototype.update;
+          ServiceWorkerRegistration.prototype.update = async function () {
+            ServiceWorkerRegistration.prototype.update = original;
+            throw new DOMException(
+              "Synthetic shell refresh failure",
+              "NetworkError",
+            );
+          };
+        });
+        await action.click();
+        await manual.waitFor();
         for (const width of [320, 390, 1280]) {
           await page.setViewportSize({ width, height: 844 });
           for (const theme of ["light", "dark"]) {

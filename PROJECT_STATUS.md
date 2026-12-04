@@ -4,9 +4,9 @@
 
 My grades cards, the desktop course sidebar and course details now follow the same grade order. In Letter first mode, Schoology and Infinite Campus courses with only a percentage use the same Dublin scale as the detail view. A reported letter takes precedence. Synthetic browser checks cover a percentage-only course, verify both values in the sidebar and detail, then switch back to Percentage first.
 
-The production build, 468 unit tests, 48 Chromium browser checks, 47 WebKit browser checks, Wrangler dry-run and 110-file package passed locally. The owner Worker serves the tested build `1e3a282d4cc90eb6`. Cloudflare reported deployment success about 53 seconds after the push. Chromium CI runs unit tests before the browser suites after the password-reset test timed out when both ran concurrently.
+The production build, 468 unit tests, 48 Chromium browser checks, 47 WebKit browser checks, Wrangler dry-run and 110-file package passed locally. Cloudflare reported success for the initial owner-only deployment of build `1e3a282d4cc90eb6` about 53 seconds after the push. Chromium CI runs unit tests before the browser suites after the password-reset test timed out when both ran concurrently.
 
-The Settings update controls passed synthetic checks for in-app dispatch and the GitHub workflow link. Timing a signed update on a separate account is pending a stable release after owner review.
+When **Check for updates** confirms a newer release for the installed version, a transient service-worker check failure leaves the GitHub update option available. The browser regression injects that failure and checks the workflow link. Timing a signed update on a separate account is pending a stable release after owner review.
 
 ## GitHub owner verification — December 4, 2026
 
