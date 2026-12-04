@@ -30,7 +30,7 @@ Start at the top of the form. Use the copy icon on each code block to copy the v
 gradeviewer
 ```
 
-Leave **Build command** blank. Enter this in **Deploy command**.
+Leave **Build command** blank. The gray `npm run build` is placeholder text. Enter this in **Deploy command**. It builds GradeViewer first and deploys only if the build succeeds.
 
 ```bash
 npm run build && npm run deploy
@@ -44,7 +44,9 @@ Open **Advanced settings → Path**. Select and delete the default `/`, then ent
 web
 ```
 
-Leave **Build variables and secrets** empty, then click **Deploy**. If Cloudflare asks you to choose a `workers.dev` subdomain, choose an available name and continue.
+Leave **API token** set to **Create new token** and leave **API token name** blank. Cloudflare creates the build token automatically. Leave **Variable name** and **Variable value** blank. Then click **Deploy**. If Cloudflare asks you to choose a `workers.dev` subdomain, choose an available name and continue.
+
+If the build fails, open the failed build’s logs in Cloudflare and start with the first error above the final failure summary. Check **Path** and **Deploy command** against the values above. If the error mentions a short `APP_PASSWORD`, remove that build variable on a new install. Correct the settings and retry the build before continuing.
 
 #### Find your GradeViewer URL
 

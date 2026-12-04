@@ -10,7 +10,9 @@ const wrangler = fileURLToPath(
 function buildPassword(environment) {
   const password = environment.APP_PASSWORD;
   if (password && password.length < 12)
-    throw new Error("Choose an APP_PASSWORD of at least 12 characters in Cloudflare’s build variables.");
+    throw new Error(
+      "APP_PASSWORD must be at least 12 characters. For a new GitHub-verified install, remove APP_PASSWORD from Cloudflare’s build variables and set your password in GradeViewer after deployment.",
+    );
   return password;
 }
 function invoke(args, env, input) {
@@ -25,7 +27,7 @@ function invoke(args, env, input) {
     child.on("close", (code) =>
       code === 0
         ? resolve()
-        : reject(new Error("Cloudflare deployment command failed.")),
+        : reject(new Error("Cloudflare deployment failed. See the Wrangler error above.")),
     );
     child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");

@@ -2,7 +2,7 @@
 
 ## GitHub owner verification — December 4, 2026
 
-A dashboard walkthrough reached the Cloudflare build settings from a private template copy. The setup guide now names GitHub authorization and repository access as separate prompts. Both READMEs now spell out the default Preview command, replacing the default root path, and where to find the Worker URL. The test account’s live deployment and first unlock are still pending.
+A dashboard walkthrough reached the Cloudflare build settings from a private template copy. The setup guide now names GitHub authorization and repository access as separate prompts. Both READMEs now spell out the default Preview command, replacing the default root path, the automatic build token, how to read build failures, and where to find the Worker URL. The test account’s live deployment and first unlock are still pending.
 
 New personal copies deploy without a password or setup code. Both READMEs provide copyable Cloudflare settings and explain the in-app password step. On first launch, **Verify with GitHub** opens a prefilled issue in the owner’s private repository. Its workflow sends a signed proof scoped to the Worker and the initiating browser. GradeViewer then accepts the permanent password in the app and opens the guided Schoology connection and appearance setup. It rejects passwords under 12 characters before submitting. Each installation uses its owner’s Cloudflare account. Existing installs keep their passwords, sessions, and encrypted connections.
 
