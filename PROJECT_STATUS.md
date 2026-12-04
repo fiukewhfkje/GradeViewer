@@ -1,5 +1,13 @@
 # Project status
 
+## Setup walkthrough and branch cleanup — December 4, 2026
+
+The README leads through a private GitHub copy, one Cloudflare deploy command, and the Schoology key and secret form. The offline helper follows the same steps. GitHub's template preserves the updater, and the current Cloudflare GitHub App grants Contents access without Workflows write access. The setup uses one encrypted GradeViewer password and each owner's Cloudflare account.
+
+The documented command built and dry-ran on both the current default branch and the feature branch using a synthetic password. Both local Workers passed the first unlock and Schoology connection check. A fresh independent Cloudflare account and live Schoology sign-in still need acceptance.
+
+The local and remote branch lists retain `main` and `feature/appearance-and-onboarding`. The merged development and update branches were retired. Three older worktree checkouts retain their files and original commit IDs as detached checkouts. The setup guide changes are on the feature branch.
+
 ## First-run setup and appearance — December 4, 2026
 
 The README now leads directly from a private GitHub template copy to one Cloudflare deploy command and first unlock. Users choose their app password as the encrypted `APP_PASSWORD` build variable and use it to unlock GradeViewer. The optional offline helper provides copy buttons and checks password length locally. Unset build passwords are supported and a short supplied password fails before compilation. Each installation uses its owner's Worker.

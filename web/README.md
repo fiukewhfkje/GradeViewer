@@ -4,24 +4,35 @@ Your personal Schoology grade viewer, in a browser or on your phone. Your own Cl
 
 ## Set up GradeViewer
 
-1. **[Create your private copy on GitHub](https://github.com/new?template_owner=fiukewhfkje&template_name=GradeViewer&name=gradeviewer&visibility=private).** Keep the name `gradeviewer` and visibility **Private**. Your copy includes automatic updates. [Create a free GitHub account](https://github.com/signup) if needed.
-2. **[Connect it to Cloudflare](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create).** Choose **Continue with GitHub**, allow access to your own `gradeviewer` repository, then select it and click **Next**. [Create a free Cloudflare account](https://dash.cloudflare.com/sign-up) if needed.
+### 1. Create your private copy
 
-   If your repository is missing, select **Add GitHub account** and give Cloudflare access to `gradeviewer`.
+[Create your GradeViewer copy on GitHub](https://github.com/new?template_owner=fiukewhfkje&template_name=GradeViewer&name=gradeviewer&visibility=private). Keep the name `gradeviewer`, select **Private**, and leave **Include all branches** off. Select **Create repository**. The template includes the automatic updater. [Sign up for GitHub](https://github.com/signup) if needed.
 
-   | On the setup form | Enter or confirm |
-   | --- | --- |
-   | Project name | `gradeviewer` |
-   | Deploy command | `npm run build && npm run deploy` |
-   | Enable Preview builds | Off |
-   | Advanced settings → Path | `web` |
-   | Advanced settings → Variable | Name it `APP_PASSWORD`. Choose a password of at least 12 characters, save it in your password manager, and keep **Encrypt** checked. |
+### 2. Deploy your copy
 
-   Leave **Build command** blank and **Protect with Cloudflare Access** off. Click **Deploy**. If prompted, choose an available `workers.dev` subdomain.
+[Open Cloudflare Workers setup](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create). Select **Continue with GitHub**, allow Cloudflare to access your `gradeviewer` repository, then select it and click **Next**. Use **Add GitHub account** if the repository is missing. [Sign up for Cloudflare](https://dash.cloudflare.com/sign-up) if needed.
 
-3. **Open the address Cloudflare gives you.** Unlock with the same app password, follow the guide to connect Schoology, then bookmark or install GradeViewer. Your school must allow personal API access.
+| Field on the setup form | What to enter |
+| --- | --- |
+| Project name | `gradeviewer` |
+| Build command | Leave blank |
+| Deploy command | `npm run build && npm run deploy` |
+| Enable Preview builds | Off |
+| Protect with Cloudflare Access | Off |
+| Advanced settings → Path | `web` |
+| Advanced settings → Variable name | `APP_PASSWORD` |
+| Variable value | A new GradeViewer password with at least 12 characters |
+| Encrypt | Checked |
 
-For copy buttons and an offline password-length check, [open the setup helper](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/setup.html), select **Download raw file**, and open the downloaded file. [Setup and automatic update details](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/AUTOMATIC_UPDATES.md).
+Save the password in your password manager. Click **Deploy**, choose a `workers.dev` subdomain if prompted, then open the address Cloudflare gives you.
+
+### 3. Connect Schoology
+
+Unlock GradeViewer with the password you just saved. Open **Settings → Connections → Schoology** if the connection form isn't already visible. Select **Get my Schoology keys**, sign in, and generate an API key if needed. Copy the key and secret into the two matching GradeViewer fields, then select **Connect Schoology**. Your school must allow personal API access.
+
+Wait for your classes to appear under **My grades**. Bookmark your address or use **Settings → Add to Home Screen** to install GradeViewer.
+
+The [optional setup helper](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/setup.html) has copy buttons and checks your password length locally. On GitHub, select **Download raw file** and open the downloaded file. [Automatic update setup](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/AUTOMATIC_UPDATES.md).
 
 ## Updates
 
