@@ -2,6 +2,8 @@
 
 ## GitHub owner verification — December 4, 2026
 
+A dashboard walkthrough reached the Cloudflare build settings from a private template copy. The setup guide now names GitHub authorization and repository access as separate prompts. The test account’s live deployment and first unlock are still pending.
+
 New personal copies deploy without a password or setup code. Both READMEs provide copyable Cloudflare settings and explain the in-app password step. On first launch, **Verify with GitHub** opens a prefilled issue in the owner’s private repository. Its workflow sends a signed proof scoped to the Worker and the initiating browser. GradeViewer then accepts the permanent password in the app and opens the guided Schoology connection and appearance setup. It rejects passwords under 12 characters before submitting. Each installation uses its owner’s Cloudflare account. Existing installs keep their passwords, sessions, and encrypted connections.
 
 Live acceptance used an actual private GitHub template copy and a separate Cloudflare Worker deployed without `APP_PASSWORD`. The first run verified ownership but failed when Cloudflare rejected the native PBKDF2 call. A portable PBKDF2 implementation keeps the same 600,000 iterations and produces the same verifier for existing passwords. The corrected live run accepted the GitHub proof, rejected password setup from a different browser, validated the minimum length before sending a request, opened Schoology connection setup, unlocked a second browser, and verified a password change. The test used no school credentials. [Cloudflare runtime issue](https://github.com/cloudflare/workerd/issues/1346).

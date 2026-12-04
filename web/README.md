@@ -16,7 +16,9 @@ Use your personal GitHub account as the **Owner**, name the repository `gradevie
 
 ### 2. Deploy your copy
 
-In Cloudflare Workers, select **Continue with GitHub**, grant access to your new repository, and select it. If the repository is missing, use **Add GitHub account**. [Open Cloudflare Workers setup](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create).
+Open **Workers & Pages → Create application → From Git repository → Connect GitHub**. The setup link may take you directly to the GitHub connection screen. [Open Cloudflare Workers setup](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create).
+
+If GitHub shows an **Authorize** screen, confirm you’re signed into the account that owns your copy. If GitHub then asks you to install the Cloudflare app, select **Only select repositories** and grant access to `gradeviewer`. Back in Cloudflare, select that repository to open its build settings. If your account or repo is missing, use **Add GitHub account**.
 
 Use GitHub’s copy icon on each block to fill in the matching Cloudflare field.
 
