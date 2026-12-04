@@ -1499,6 +1499,8 @@ export default function App() {
     });
   }
   const usingCarmen = state.primaryLms === "carmen";
+  const gradeOrder = appearance.gradeOrder;
+  const useListDublinScale = gradeOrder === "letter" && !usingCarmen;
   const workspaceCourses = useMemo(
     () => selectWorkspaceCourses(state),
     [state],
@@ -3386,7 +3388,11 @@ export default function App() {
                                 </small>
                               )}
                             </div>
-                            <Grade {...grade} order={appearance.gradeOrder} />
+                            <Grade
+                              {...grade}
+                              order={gradeOrder}
+                              useDublinScale={useListDublinScale}
+                            />
                             <ChevronRight size={22} aria-hidden="true" />
                           </button>
                         );
@@ -3549,9 +3555,11 @@ export default function App() {
                       }}
                     >
                       <span>{c.title}</span>
-                      <span className="sidebar-percent">
-                        {percentText(grade.percent)}
-                      </span>
+                      <Grade
+                        {...grade}
+                        order={gradeOrder}
+                        useDublinScale={useListDublinScale}
+                      />
                     </button>
                   );
                 })}

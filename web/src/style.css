@@ -2615,10 +2615,9 @@ settings (min-width: 700px) and (max-width: 788px) {
     color: var(--ink);
     font-weight: 600;
   }
-  .sidebar-percent {
-    font-variant-numeric: tabular-nums;
-    color: var(--grade-text);
-    white-space: nowrap;
+  .sidebar-courses .grade {
+    font-size: inherit;
+    font-weight: inherit;
   }
   .courses[data-layout="list"] {
     grid-template-columns: minmax(0, 1fr);

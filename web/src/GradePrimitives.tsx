@@ -19,15 +19,20 @@ type GradeProps = {
   estimate?: boolean;
   digits?: number;
   order?: GradeOrder;
+  useDublinScale?: boolean;
 };
 
 function gradeValue({
   percent,
-  letter,
+  letter: reportedLetter,
   estimate = false,
   digits = 2,
   order = "percent",
+  useDublinScale = false,
 }: GradeProps) {
+  const letter =
+    reportedLetter ??
+    (useDublinScale ? dublinGrade(percent)?.[0] : undefined);
   const percentage =
     percent === undefined
       ? undefined
@@ -499,13 +504,9 @@ export function SummaryGrade({
   label: string;
   order: GradeOrder;
   projection?: { percent: number; delta?: number };
-  actual?: Omit<GradeProps, "order">;
+  actual?: Omit<GradeProps, "order" | "useDublinScale">;
   useDublinScale?: boolean;
 }) {
-  const grade: GradeProps = projection ?? actual;
-  const letter =
-    grade.letter ??
-    (useDublinScale ? dublinGrade(grade.percent)?.[0] : undefined);
   const delta = projection?.delta;
   return (
     <div
@@ -513,7 +514,7 @@ export function SummaryGrade({
       role={projection ? "group" : undefined}
       aria-label={projection ? label : undefined}
     >
-      {gradeValue({ ...grade, letter, order })}
+      {gradeValue({ ...(projection ?? actual), order, useDublinScale })}
       {delta !== undefined && (
         <small className="scenario-delta">
           {`${delta >= 0 ? "+" : ""}${delta.toFixed(2)}%`}

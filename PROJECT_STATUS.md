@@ -1,5 +1,11 @@
 # Project status
 
+## Letter first on My grades — December 4, 2026
+
+My grades cards, the desktop course sidebar and course details now follow the same grade order. In Letter first mode, Schoology and Infinite Campus courses with only a percentage use the same Dublin scale as the detail view. A reported letter takes precedence. Synthetic browser checks cover a percentage-only course, verify both values in the sidebar and detail, then switch back to Percentage first.
+
+The production build, 468 unit tests, 48 Chromium browser checks, 47 WebKit browser checks, Wrangler dry-run and 110-file package passed. The Settings update controls also passed synthetic checks for both in-app dispatch and the GitHub workflow link. The field timing for an ordinary signed update on a separate account is pending a stable release after owner review.
+
 ## GitHub owner verification — December 4, 2026
 
 A dashboard walkthrough reached the Cloudflare build settings from a private template copy. The setup guide now names GitHub authorization and repository access as separate prompts. Both READMEs now spell out the default Preview command, replacing the default root path, the automatic build token, how to read build failures, and where to find the Worker URL. The test account deployed through the Cloudflare dashboard. Headless Chromium submitted the prefilled GitHub issue, verified that only the initiating browser could set the first password, rejected a short password before submission, unlocked a fresh browser, and confirmed that a password change invalidated the old password.
