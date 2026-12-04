@@ -30,7 +30,7 @@ export class FixtureVault extends CredentialVault {
   }
   constructor(
     private fixtureState: DurableObjectState,
-    private fixtureEnv: Env,
+    fixtureEnv: Env,
   ) {
     super(fixtureState, fixtureEnv);
   }
@@ -68,7 +68,7 @@ export class FixtureVault extends CredentialVault {
     }
     return new FixturePortal(
       this.fixtureState.storage,
-      this.fixtureEnv.APP_PASSWORD,
+      this.vaultKey(),
       undefined,
       upstream,
       kind,

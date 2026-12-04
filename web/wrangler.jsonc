@@ -17,5 +17,4 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CredentialVault"] }],
   "send_metrics": false,
   "observability": { "enabled": false },
-  "secrets": { "required": ["APP_PASSWORD"] },
 }

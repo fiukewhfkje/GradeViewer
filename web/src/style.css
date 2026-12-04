@@ -2211,7 +2211,8 @@ settings (min-width: 700px) and (max-width: 788px) {
 .profile .connection-body > form:first-child {
   border-top: 0;
 }
-.profile .settings-card form {
+.profile .settings-card form,
+.profile .settings-card .owner-setup {
   display: grid;
   gap: 14px;
   padding: 18px;
@@ -2224,9 +2225,13 @@ settings (min-width: 700px) and (max-width: 788px) {
   :is(label, .help-link, .password-help, .text-button) {
   margin: 0;
 }
+.profile .owner-setup > p,
 .profile form > p {
   color: var(--muted);
   font-size: 14px;
+}
+.profile .owner-setup > p {
+  margin: 0;
 }
 .site-heading {
   display: flex;

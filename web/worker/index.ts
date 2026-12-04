@@ -28,6 +28,15 @@ import {
   updateDispatchConfig,
 } from "./updates";
 import { pooledFetcher } from "./request-pool";
+import {
+  githubOwnerVerifier,
+  ownerIssue,
+  ownerRepository,
+  setupChallenge,
+  setupCookie,
+  setupLifetime,
+  setupNonce,
+} from "./owner-setup";
 import type { SchoologyVisibility } from "../src/core/model";
 import { compareVersions, releaseVersion } from "../src/release";
 import type { UpdateDispatchResult } from "../src/updates";
@@ -37,7 +46,7 @@ interface VisibilityStore {
   choices: Record<string, boolean>;
 }
 export interface Env {
-  APP_PASSWORD: string;
+  APP_PASSWORD?: string;
   APP_PASSWORD_RESET?: string;
   CARMEN_DIAGNOSTICS_KEY?: string;
   GITHUB_UPDATE_TOKEN?: string;
@@ -80,6 +89,7 @@ interface Vault {
   failures: number;
   blockedUntil: number;
   passwordHash: string;
+  ownerManaged?: true;
   loginVerifier?: PasswordVerifier;
   lastPasswordReset?: PasswordVerifier;
   metadata: Record<
@@ -92,6 +102,9 @@ interface Vault {
   >;
 }
 const cookieName = "__Host-gradeviewer";
+const keyObjectName = "encryption-key";
+const keyAddress = "https://gradeviewer-key.invalid/key";
+const proofKey = "verified-owner";
 export const json = (
   value: unknown,
   status = 200,
@@ -105,8 +118,17 @@ export const json = (
       ...headers,
     },
   });
-const setCookie = (token: string, seconds = 60 * 60 * 24 * 90) =>
-  `${cookieName}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${seconds}`;
+const setCookie = (token: string, seconds = 60 * 60 * 24 * 90, name = cookieName) =>
+  `${name}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${seconds}`;
+function cookie(request: Request, name: string) {
+  return request.headers
+    .get("Cookie")
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(name + "="))
+    ?.slice(name.length + 1);
+}
+type OwnerProof = { challenge: string; expires: number };
 function initial(): Vault {
   return {
     revision: random(),
@@ -121,6 +143,14 @@ function initial(): Vault {
 }
 function ensure(value: unknown): asserts value {
   if (!value) throw new ApiError(400, "invalidRequest");
+}
+function validNewPassword(password: unknown): password is string {
+  return (
+    typeof password === "string" &&
+    password.length >= 12 &&
+    password.length <= 256 &&
+    !!password.trim()
+  );
 }
 function metadataReady(scan: Scan, section: string) {
   return ["section", "items", "categories", "periods"].every((r) =>
@@ -243,11 +273,125 @@ export class CredentialVault {
   private queue: Promise<unknown> = Promise.resolve();
   private updateDispatchRunning = false;
   private portalAcquisitions = new Set<"campus" | "carmen">();
+  private managedVaultKey?: string;
+  private githubOwner?: ReturnType<typeof githubOwnerVerifier>;
   constructor(
     private ctx: DurableObjectState,
     private env: Env,
   ) {}
   protected upstream: Fetcher = fetch;
+  protected vaultKey() {
+    const key = this.managedVaultKey ?? this.env.APP_PASSWORD;
+    if (!key) throw new ApiError(503, "deploymentPasswordRequired");
+    return key;
+  }
+  private async loadManagedKey(create = false) {
+    if (this.managedVaultKey) return this.managedVaultKey;
+    const response = await this.env.VAULT.get(
+      this.env.VAULT.idFromName(keyObjectName),
+    ).fetch(keyAddress, { method: create ? "POST" : "GET" });
+    if (!response.ok) throw new ApiError(503, "requestFailed");
+    const key = await response.text();
+    if (!setupNonce.test(key)) throw new ApiError(503, "requestFailed");
+    this.managedVaultKey = key;
+    return key;
+  }
+  private async serveVaultKey(request: Request) {
+    if (
+      this.ctx.id.toString() !== this.env.VAULT.idFromName(keyObjectName).toString() ||
+      !["GET", "POST"].includes(request.method)
+    )
+      return json({ error: "notFound" }, 404);
+    let key = await this.ctx.storage.get<string>("key");
+    if (!key && request.method === "POST") {
+      key = random();
+      await this.ctx.storage.put("key", key);
+    }
+    return new Response(key ?? null, {
+      status: key ? 200 : 404,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
+  private async verifyOwner(request: Request, url: URL) {
+    const copy = ownerRepository(url.origin);
+    const challenge = url.searchParams.get("challenge") ?? "";
+    const auth = request.headers.get("Authorization");
+    if (
+      request.method !== "POST" ||
+      !copy ||
+      this.env.APP_PASSWORD ||
+      !setupNonce.test(challenge) ||
+      url.search !== "?challenge=" + challenge ||
+      !auth?.startsWith("Bearer ") ||
+      auth.length > 8192 ||
+      (await this.ctx.storage.get<Vault>("vault"))
+    )
+      return json({ error: "ownerProofRejected" }, 403);
+    this.githubOwner ??= githubOwnerVerifier(this.upstream);
+    if (!(await this.githubOwner(auth.slice(7), url.href, copy)))
+      return json({ error: "ownerProofRejected" }, 403);
+    return this.enqueue(async () => {
+      if (await this.ctx.storage.get<Vault>("vault"))
+        return json({ error: "ownerProofRejected" }, 403);
+      await this.ctx.storage.put<OwnerProof>(proofKey, {
+        challenge,
+        expires: Date.now() + setupLifetime * 1000,
+      });
+      return json({ ok: true });
+    });
+  }
+  private async setupStatus(
+    request: Request,
+    url: URL,
+    repository: string,
+    combined: boolean,
+  ) {
+    const saved = cookie(request, setupCookie);
+    const existing = saved && setupNonce.test(saved) ? saved : undefined;
+    const nonce = existing ?? random();
+    const challenge = await setupChallenge(nonce);
+    const proof = await this.ctx.storage.get<OwnerProof>(proofKey);
+    const status = {
+      authenticated: false,
+      connected: false,
+      ownerSetup: {
+        url: ownerIssue(repository, url.origin, challenge),
+        verified: proof?.challenge === challenge && proof.expires > Date.now(),
+      },
+    };
+    return json(
+      combined ? { status } : status,
+      200,
+      existing
+        ? {}
+        : { "Set-Cookie": setCookie(nonce, setupLifetime, setupCookie) },
+    );
+  }
+  private async finishOwnerSetup(request: Request, password: unknown) {
+    const nonce = cookie(request, setupCookie) ?? "";
+    const proof = await this.ctx.storage.get<OwnerProof>(proofKey);
+    if (
+      !setupNonce.test(nonce) ||
+      !proof ||
+      proof.expires <= Date.now() ||
+      proof.challenge !== (await setupChallenge(nonce))
+    )
+      throw new ApiError(403, "ownerProofRequired");
+    if (!validNewPassword(password))
+      throw new ApiError(400, "invalidNewPassword");
+    const key = await this.loadManagedKey(true);
+    const session = random();
+    const vault = initial();
+    vault.ownerManaged = true;
+    vault.passwordHash = await hash(key);
+    vault.loginVerifier = passwordVerifier(password);
+    vault.sessions[await hash(session)] = Date.now() + 90 * 86400000;
+    await this.ctx.storage.put("vault", vault);
+    await this.ctx.storage.delete(proofKey).catch(() => {});
+    const response = json({ ok: true }, 200, { "Set-Cookie": setCookie(session) });
+    response.headers.append("Set-Cookie", setCookie("", 0, setupCookie));
+    return response;
+  }
   private enqueue<T>(task: () => Promise<T>) {
     const result = this.queue.then(task);
     this.queue = result.catch(() => {});
@@ -274,7 +418,7 @@ export class CredentialVault {
     const waitUntil = this.ctx.waitUntil?.bind(this.ctx);
     return new PortalService(
       this.ctx.storage,
-      this.env.APP_PASSWORD,
+      this.vaultKey(),
       this.env.BROWSER,
       upstream,
       kind,
@@ -299,6 +443,8 @@ export class CredentialVault {
   }
   async alarm() {
     await this.enqueue(async () => {
+      if ((await this.ctx.storage.get<Vault>("vault"))?.ownerManaged)
+        await this.loadManagedKey();
       let retry = false;
       for (const kind of ["campus", "carmen"] as const) {
         try {
@@ -354,6 +500,7 @@ export class CredentialVault {
       }
     }
     const verifier = vault.loginVerifier;
+    const deployPassword = vault.ownerManaged ? undefined : this.env.APP_PASSWORD;
     const valid =
       typeof password === "string" &&
       (verifier
@@ -361,7 +508,8 @@ export class CredentialVault {
             passwordVerifier(password, verifier.salt).digest,
             verifier.digest,
           )
-        : await equal(password, this.env.APP_PASSWORD));
+        : deployPassword !== undefined &&
+          (await equal(password, deployPassword)));
     if (valid) {
       vault.failures = 0;
       return { password };
@@ -374,6 +522,10 @@ export class CredentialVault {
   }
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.href === keyAddress)
+      return this.enqueue(() => this.serveVaultKey(request));
+    if (url.pathname === "/api/setup/verify")
+      return this.verifyOwner(request, url);
     if (url.pathname === "/api/updates/status") {
       if (request.method !== "GET")
         return json({ error: "methodNotAllowed" }, 405);
@@ -485,7 +637,7 @@ export class CredentialVault {
       );
     const credentials =
       verifiedCredentials ??
-      (await unseal<Credentials>(scan.credentials, this.env.APP_PASSWORD));
+      (await unseal<Credentials>(scan.credentials, this.vaultKey()));
     let data: Record<string, unknown>;
     try {
       data = prefetched ?? (await readProvider(path, credentials, upstream));
@@ -574,7 +726,7 @@ export class CredentialVault {
       );
     const credentials =
       verifiedCredentials ??
-      (await unseal<Credentials>(scan.credentials, this.env.APP_PASSWORD));
+      (await unseal<Credentials>(scan.credentials, this.vaultKey()));
 
     const [sectionResult, gradeResult] = await Promise.allSettled([
       readProvider(
@@ -691,7 +843,7 @@ export class CredentialVault {
       now < vault.cooldown
         ? undefined
         : (verifiedCredentials ??
-          (await unseal<Credentials>(scan.credentials, this.env.APP_PASSWORD)));
+          (await unseal<Credentials>(scan.credentials, this.vaultKey())));
     const results: unknown[] = new Array(jobs.length);
 
     const required = jobs.flatMap((j, i) =>
@@ -830,7 +982,7 @@ export class CredentialVault {
       try {
         credentials = await unseal<Credentials>(
           vault.credentials,
-          this.env.APP_PASSWORD,
+          this.vaultKey(),
         );
       } catch {
         throw new ApiError(409, "reenterSchoologyKeys");
@@ -858,7 +1010,7 @@ export class CredentialVault {
       credentials:
         b.key === undefined && vault.credentials && vault.account === account
           ? vault.credentials
-          : await seal(credentials, this.env.APP_PASSWORD),
+          : await seal(credentials, this.vaultKey()),
       sections: [],
       owners: {},
       done: [],
@@ -1033,7 +1185,7 @@ export class CredentialVault {
   }
   private async visibilityStore(vault: Vault): Promise<VisibilityStore> {
     const saved = vault.visibility
-      ? await unseal<VisibilityStore>(vault.visibility, this.env.APP_PASSWORD)
+      ? await unseal<VisibilityStore>(vault.visibility, this.vaultKey())
       : undefined;
     return saved && saved.account === vault.account
       ? saved
@@ -1084,7 +1236,7 @@ export class CredentialVault {
     if (JSON.stringify(next) !== JSON.stringify(saved.choices)) {
       vault.visibility = await seal(
         { ...saved, revision: saved.revision + 1, choices: next },
-        this.env.APP_PASSWORD,
+        this.vaultKey(),
       );
     }
     return this.visibility(vault);
@@ -1246,14 +1398,43 @@ export class CredentialVault {
             )) ?? null,
         });
       }
-      if (!this.env.APP_PASSWORD || this.env.APP_PASSWORD.length < 12)
+      const saved = await this.ctx.storage.get<Vault>("vault");
+      const copy = !saved && !this.env.APP_PASSWORD && ownerRepository(url.origin);
+      if (
+        !copy &&
+        !saved?.ownerManaged &&
+        (!this.env.APP_PASSWORD || this.env.APP_PASSWORD.length < 12)
+      )
         throw new ApiError(503, "deploymentPasswordRequired");
-      vault = (await this.ctx.storage.get<Vault>("vault")) ?? initial();
+      const route = url.pathname.slice(5),
+        post = request.method === "POST";
+      if (!post && (request.method !== "GET" || route === "updates/dispatch"))
+        throw new ApiError(405, "methodNotAllowed");
+      if (
+        post &&
+        (request.headers.get("Origin") !== url.origin ||
+          request.headers.get("Sec-Fetch-Site") === "cross-site")
+      )
+        throw new ApiError(403, "originRejected");
+
+      if (copy) {
+        if (route === "setup/finish" && post)
+          return await this.finishOwnerSetup(request, body().password);
+        if (route === "status" && !post)
+          return await this.setupStatus(request, url, copy.repository, false);
+        if (route === "refresh/start" && post)
+          return await this.setupStatus(request, url, copy.repository, true);
+        throw new ApiError(403, "ownerProofRequired");
+      }
+      if (saved?.ownerManaged) await this.loadManagedKey();
+      vault = saved ?? initial();
       previous = JSON.stringify(vault);
       if (!Number.isFinite(vault.cooldown) || vault.cooldown < 0)
         vault.cooldown = 0;
-      const now = Date.now(),
-        fingerprint = await hash(this.env.APP_PASSWORD);
+      const now = Date.now();
+      const fingerprint = vault.ownerManaged
+        ? vault.passwordHash
+        : await hash(this.vaultKey());
       if (vault.passwordHash !== fingerprint) {
         vault.sessions = {};
         vault.scans = {};
@@ -1266,22 +1447,7 @@ export class CredentialVault {
       vault.scans = Object.fromEntries(
         Object.entries(vault.scans).filter(([, scan]) => scan.expires > now),
       );
-      const route = url.pathname.slice(5),
-        post = request.method === "POST";
-      if (!post && (request.method !== "GET" || route === "updates/dispatch"))
-        throw new ApiError(405, "methodNotAllowed");
-      if (
-        post &&
-        (request.headers.get("Origin") !== url.origin ||
-          request.headers.get("Sec-Fetch-Site") === "cross-site")
-      )
-        throw new ApiError(403, "originRejected");
-      const token = request.headers
-        .get("Cookie")
-        ?.split(";")
-        .map((s) => s.trim())
-        .find((s) => s.startsWith(cookieName + "="))
-        ?.slice(cookieName.length + 1);
+      const token = cookie(request, cookieName);
       const session = token ? await hash(token) : "",
         authenticated = !!vault.sessions[session];
       let result: Response | (() => Promise<Response>);
@@ -1337,12 +1503,7 @@ export class CredentialVault {
           result = json(await this.changeVisibility(vault, body()));
         } else if (route === "password" && post) {
           const { currentPassword, newPassword } = body();
-          if (
-            typeof newPassword !== "string" ||
-            newPassword.length < 12 ||
-            newPassword.length > 256 ||
-            !newPassword.trim()
-          )
+          if (!validNewPassword(newPassword))
             throw new ApiError(400, "invalidNewPassword");
           const { password: current } = await this.requirePassword(
             vault,
@@ -1411,6 +1572,7 @@ export class CredentialVault {
           await this.portals("carmen").handle("disconnect");
           vault = {
             ...initial(),
+            ownerManaged: vault.ownerManaged,
             loginVerifier: vault.loginVerifier,
             lastPasswordReset: vault.lastPasswordReset,
           };

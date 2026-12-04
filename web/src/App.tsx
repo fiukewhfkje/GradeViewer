@@ -145,7 +145,7 @@ import {
 } from "./GradePrimitives";
 import { ScoreDialog, Dialog, type Modal, type ScenarioEdit } from "./Dialogs";
 import { FinalCalculator } from "./FinalCalculator";
-import { Connection, PasswordChange, Unlock } from "./SettingsAuth";
+import { Connection, OwnerSetup, PasswordChange, Unlock } from "./SettingsAuth";
 import { SetupGuide } from "./SetupGuide";
 
 const setupPreference = "gradeviewer:setup-seen";
@@ -429,7 +429,7 @@ export default function App() {
     setCheckingUpdate(false);
     setUpdatingCopy(undefined);
   }
-  function hideCache() {
+  function hideCache(remote?: Status) {
     invalidateRefresh();
     setError(undefined);
     setUpdateWorkflowUrl(undefined);
@@ -443,8 +443,22 @@ export default function App() {
     setPeriod(undefined);
     setChangingPassword(false);
     dismissScoreDialog();
-    setStatus({ authenticated: false, connected: false });
+    setStatus(
+      remote?.ownerSetup ? remote : { authenticated: false, connected: false },
+    );
     setTab("profile");
+  }
+  async function openAfterUnlock(keyboard: boolean) {
+    await repository.unlock();
+    invalidateRefresh();
+    if (keyboard) nextFocus.current = "#connections-heading";
+    try {
+      await refresh(undefined, false, "active", false, true);
+    } catch (error) {
+      if (nextFocus.current === "#connections-heading")
+        nextFocus.current = undefined;
+      throw error;
+    }
   }
   const cacheExpired =
     !status?.authenticated &&
@@ -653,7 +667,7 @@ export default function App() {
             checked.receipt?.locked ||
             (await repository.revokeAccess(receipt, generation, current))
           ) {
-            if (current()) hideCache();
+            if (current()) hideCache(s);
           }
           return;
         }
@@ -2805,7 +2819,11 @@ export default function App() {
                       <div className="settings-column settings-connections">
                         {locked ? (
                           <section className="settings-group">
-                            <h2>Unlock GradeViewer</h2>
+                            <h2>
+                              {status?.ownerSetup
+                                ? "Set up GradeViewer"
+                                : "Unlock GradeViewer"}
+                            </h2>
                             <div className="settings-card">
                               <div
                                 className="connection-card-surface"
@@ -2815,30 +2833,28 @@ export default function App() {
                                   <div className="connection-card-surface-fill" />
                                 </div>
                               </div>
-                              <Unlock
-                                onUnlock={async (password, keyboard) => {
-                                  await api("login", { password });
-                                  await repository.unlock();
-                                  invalidateRefresh();
-                                  if (keyboard)
-                                    nextFocus.current = "#connections-heading";
-                                  try {
-                                    await refresh(
-                                      undefined,
-                                      false,
-                                      "active",
-                                      false,
-                                      true,
-                                    );
-                                  } catch (error) {
-                                    if (
-                                      nextFocus.current === "#connections-heading"
-                                    )
-                                      nextFocus.current = undefined;
-                                    throw error;
-                                  }
-                                }}
-                              />
+                              {status?.ownerSetup ? (
+                                <OwnerSetup
+                                  setup={status.ownerSetup}
+                                  onComplete={openAfterUnlock}
+                                  onCheck={async () => {
+                                    const remote = await api<Status>("status");
+                                    if (remote.authenticated)
+                                      await openAfterUnlock(false);
+                                    else
+                                      setStatus((current) =>
+                                        current?.ownerSetup ? remote : current,
+                                      );
+                                  }}
+                                />
+                              ) : (
+                                <Unlock
+                                  onUnlock={async (password, keyboard) => {
+                                    await api("login", { password });
+                                    await openAfterUnlock(keyboard);
+                                  }}
+                                />
+                              )}
                             </div>
                           </section>
                         ) : (

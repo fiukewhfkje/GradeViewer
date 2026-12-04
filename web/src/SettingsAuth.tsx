@@ -1,12 +1,19 @@
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
 } from "react";
 import { ChevronRight, ExternalLink, WifiOff } from "lucide-react";
-import { api, requestFeedback, type RequestFeedback } from "./api";
+import {
+  api,
+  RequestError,
+  requestFeedback,
+  type RequestFeedback,
+  type Status,
+} from "./api";
 import { Dialog } from "./Dialogs";
 import { useDisclosureMotion } from "./useDisclosureMotion";
 
@@ -19,6 +26,162 @@ function AuthNotice({ feedback }: { feedback: RequestFeedback }) {
       {feedback.tone === "offline" && <WifiOff size={16} aria-hidden="true" />}
       {feedback.message}
     </p>
+  );
+}
+
+export function OwnerSetup({
+  setup,
+  onCheck,
+  onComplete,
+}: {
+  setup: NonNullable<Status["ownerSetup"]>;
+  onCheck: () => Promise<void>;
+  onComplete: (keyboard: boolean) => Promise<void>;
+}) {
+  const [started, setStarted] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<RequestFeedback>();
+  const keyboard = useRef(false);
+  const check = useEffectEvent(onCheck);
+  useEffect(() => {
+    if (!started || setup.verified) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (document.visibilityState === "visible") await check().catch(() => {});
+      if (stopped) return;
+      if (Date.now() - started < 120_000) timer = setTimeout(poll, 3000);
+      else setWaiting(false);
+    }
+    timer = setTimeout(poll, 3000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [started, setup.verified]);
+
+  if (!setup.verified)
+    return (
+      <div className="owner-setup">
+        <p>
+          Submit the prefilled verification request in your private GitHub
+          repository, then return to this tab.
+        </p>
+        <a
+          className="primary full"
+          href={setup.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => {
+            setError(undefined);
+            setStarted(Date.now());
+            setWaiting(true);
+          }}
+        >
+          Verify with GitHub <ExternalLink size={16} aria-hidden="true" />
+        </a>
+        {started > 0 && (
+          <>
+            <p className="muted" role="status">
+              {waiting
+                ? "Waiting for GitHub to verify your request…"
+                : "Still waiting? Check again or open a new verification request. Make sure Issues and Actions are enabled in your private copy."}
+            </p>
+            <button
+              className="secondary full"
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(undefined);
+                try {
+                  await onCheck();
+                } catch (failure) {
+                  setError(requestFeedback(failure));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? "Checking…" : "Check verification"}
+            </button>
+          </>
+        )}
+        {error && <AuthNotice feedback={error} />}
+      </div>
+    );
+
+  return (
+    <form
+      className="owner-setup"
+      onInput={({ currentTarget }) => {
+        currentTarget.dataset.dirty = "true";
+      }}
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const password = new FormData(form).get("password");
+        if (
+          typeof password !== "string" ||
+          password.length < 12 ||
+          password.length > 256 ||
+          !password.trim()
+        ) {
+          setError(requestFeedback(new RequestError("invalidNewPassword")));
+          return;
+        }
+        setBusy(true);
+        setError(undefined);
+        try {
+          await api("setup/finish", { password });
+          delete form.dataset.dirty;
+          await onComplete(keyboard.current);
+        } catch (failure) {
+          setError(requestFeedback(failure));
+          if (
+            failure instanceof RequestError &&
+            (failure.code === "ownerProofRequired" ||
+              failure.code === "unlockRequired")
+          ) {
+            setStarted(0);
+            await onCheck().catch(() => {});
+          }
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <p role="status">
+        GitHub verified. Choose the password you’ll use to unlock GradeViewer.
+      </p>
+      <label>
+        App password
+        <input
+          name="password"
+          autoComplete="new-password"
+          type="password"
+          minLength={12}
+          maxLength={256}
+          aria-describedby="setup-password-length"
+          required
+          disabled={busy}
+        />
+      </label>
+      <p className="muted" id="setup-password-length">
+        Use 12 to 256 characters.
+      </p>
+      {error && <AuthNotice feedback={error} />}
+      <button
+        className="primary full"
+        disabled={busy}
+        onClick={(event) => {
+          keyboard.current = event.detail === 0;
+        }}
+      >
+        {busy ? "Saving…" : "Save password and continue"}
+      </button>
+    </form>
   );
 }
 
@@ -48,8 +211,9 @@ export function PasswordChange({
         className="dialog-form"
         data-dirty={isDirty ? "true" : undefined}
         onInput={({ currentTarget: form }) => {
-          const fields =
-            form.querySelectorAll<HTMLInputElement>('input[type="password"]');
+          const fields = form.querySelectorAll<HTMLInputElement>(
+            'input[type="password"]',
+          );
           setDirty(Array.from(fields).some((field) => field.value !== ""));
         }}
         onReset={() => setDirty(false)}
@@ -228,8 +392,9 @@ export function Unlock({
             </ol>
             <p>
               To reset again, reuse the same <code>APP_PASSWORD_RESET</code>{" "}
-              name with a fresh password. Keep <code>APP_PASSWORD</code> in
-              place so your connections stay saved.
+              name with a fresh password. If your Cloudflare settings already
+              contain <code>APP_PASSWORD</code>, leave it in place so your
+              connections stay saved.
             </p>
           </div>
         </div>

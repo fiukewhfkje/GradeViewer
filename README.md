@@ -6,7 +6,7 @@ Your personal Schoology grade viewer, in a browser or on your phone. Your own Cl
 
 ### 1. Create your private copy
 
-[Create your GradeViewer copy on GitHub](https://github.com/new?template_owner=fiukewhfkje&template_name=GradeViewer&name=gradeviewer&visibility=private). Keep the name `gradeviewer`, select **Private**, and leave **Include all branches** off. Select **Create repository**. The template includes the automatic updater. [Sign up for GitHub](https://github.com/signup) if needed.
+[Create your GradeViewer copy on GitHub](https://github.com/new?template_owner=fiukewhfkje&template_name=GradeViewer&name=gradeviewer&visibility=private). Under **Owner**, use your personal account. Keep the name `gradeviewer`, select **Private**, and click **Create repository**. [Sign up for GitHub](https://github.com/signup) if needed.
 
 ### 2. Deploy your copy
 
@@ -20,19 +20,20 @@ Your personal Schoology grade viewer, in a browser or on your phone. Your own Cl
 | Enable Preview builds | Off |
 | Protect with Cloudflare Access | Off |
 | Advanced settings → Path | `web` |
-| Advanced settings → Variable name | `APP_PASSWORD` |
-| Variable value | A new GradeViewer password with at least 12 characters |
-| Encrypt | Checked |
 
-Save the password in your password manager. Click **Deploy**, choose a `workers.dev` subdomain if prompted, then open the address Cloudflare gives you.
+Click **Deploy**, choose a `workers.dev` subdomain if prompted, then open the GradeViewer address Cloudflare gives you.
 
-### 3. Connect Schoology
+### 3. Verify ownership and choose a password
 
-Unlock GradeViewer with the password you just saved. Open **Settings → Connections → Schoology** if the connection form isn't already visible. Select **Get my Schoology keys**, sign in, and generate an API key if needed. Copy the key and secret into the two matching GradeViewer fields, then select **Connect Schoology**. Your school must allow personal API access.
+In GradeViewer, select **Verify with GitHub**. Submit the prefilled verification request in your private copy, then return to the same GradeViewer tab. Once verified, choose your app password (12 to 256 characters).
+
+### 4. Connect Schoology
+
+Select **Get my Schoology keys** in GradeViewer, sign in, and generate an API key if needed. Copy the key and secret into the matching fields, then select **Connect Schoology**. Your school must allow personal API access.
 
 Wait for your classes to appear under **My grades**. Bookmark your address or use **Settings → Add to Home Screen** to install GradeViewer.
 
-The [optional setup helper](docs/setup.html) has copy buttons and checks your password length locally. On GitHub, select **Download raw file** and open the downloaded file. [Automatic update setup](docs/AUTOMATIC_UPDATES.md).
+The [optional setup helper](docs/setup.html) has copy buttons for the Cloudflare fields. On GitHub, select **Download raw file** and open the downloaded file. [Automatic update setup](docs/AUTOMATIC_UPDATES.md).
 
 ## Updates
 
@@ -71,7 +72,7 @@ If Schoology limits requests, GradeViewer keeps saved grades visible and announc
 
 ## Your data
 
-Schoology keys are encrypted in your own Cloudflare account. Grades, history and hypothetical changes stay in each browser. Ordinary updates preserve the Worker, password, connection and browser storage. Clearing browser storage can lose local-only history and edits. Change the unlock password under **Settings → Security**. This keeps the encrypted connections and asks other browsers to unlock again. If you forget it, deploy your new password as a secret named `APP_PASSWORD_RESET` in your Worker’s Cloudflare **Settings → Variables and Secrets**. Unlock once with the new password. It becomes your regular app password. Remove the reset secret and deploy again to apply the deletion. Your new password still works. For another reset, reuse the same secret name with a fresh password. Leave the original `APP_PASSWORD` binding in place so the Worker can still decrypt your connections. Disconnect before switching students.
+Schoology keys are encrypted in your own Cloudflare account. Grades, history and hypothetical changes stay in each browser. Ordinary updates preserve the Worker, password, connection and browser storage. Clearing browser storage can lose local-only history and edits. Change the unlock password under **Settings → Security**. This keeps the encrypted connections and asks other browsers to unlock again. If you forget it, deploy your new password as a secret named `APP_PASSWORD_RESET` in your Worker’s Cloudflare **Settings → Variables and Secrets**. Unlock once with the new password. It becomes your regular app password. Remove the reset secret and deploy again to apply the deletion. Your new password still works. For another reset, reuse the same secret name with a fresh password. If your existing Worker has an `APP_PASSWORD` secret from an earlier setup, keep it so the Worker can decrypt your connections. Disconnect before switching students.
 
 There are no subscriptions, ads, analytics, provider grade writes or shared maintainer grade servers. The PWA does not import the native app's local history or edits.
 

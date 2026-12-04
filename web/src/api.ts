@@ -43,6 +43,7 @@ export interface PortalStatus {
   cooldown?: number;
 }
 export interface Status {
+  ownerSetup?: { url: string; verified: boolean };
   updateDispatch?: UpdateDispatchInfo;
   schoologyVisibility?: SchoologyVisibility;
   portals?: { campus?: PortalStatus; carmen?: PortalStatus };
@@ -164,6 +165,7 @@ const messages: Record<string, string> = {
   networkUnavailable: offlineMessage,
   unlockRequired: "Unlock your app in Settings.",
   incorrectAppPassword: "That app password was not accepted.",
+  ownerProofRequired: "Verify your GitHub account again to continue setup.",
   loginLimited: "Too many attempts. Please wait before trying again.",
   deploymentPasswordRequired:
     "Set an app password of at least 12 characters in your Cloudflare deployment.",

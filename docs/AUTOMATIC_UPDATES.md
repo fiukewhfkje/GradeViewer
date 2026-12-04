@@ -2,11 +2,9 @@
 
 ## Initial setup
 
-Use the [README steps](../README.md) to create a private GitHub template copy and connect it to Cloudflare with **Advanced settings → Path** set to `web`. Keep the default branch and turn preview builds off. Set your app password once as the encrypted `APP_PASSWORD` build variable, then use it to unlock GradeViewer. A short supplied password fails at the start of `npm run build`. Existing Workers can continue using their runtime secret without supplying a build password.
+Use the [README steps](../README.md) to create a private GitHub template copy and connect it to Cloudflare with **Advanced settings → Path** set to `web`. Keep the default branch and turn preview builds off. Open your `gradeviewer` Worker after it deploys, verify ownership through the GitHub request and choose the app password in GradeViewer. Leave GitHub Actions and Issues enabled on your copy. Existing Workers that used `APP_PASSWORD` should keep that runtime secret for vault encryption.
 
-Keep the Cloudflare secret for vault encryption after changing your login password in GradeViewer.
-
-The repository contains `.github/workflows/gradeviewer-update.yml` at its actual root. GitHub template generation copies it, enables Actions and starts its initial push run. No file editing, token setup or manual workflow trigger is needed for ordinary users. The full PWA verification workflow is restricted to the official source repository, so copied installations do not spend runner time on maintainer CI.
+GitHub template generation copies the root `gradeviewer-update.yml` and `gradeviewer-owner.yml` workflows. The updater starts on the initial push and owner verification runs when the owner submits the request. Copies already set up with a password can keep using it. The full PWA verification workflow is restricted to the official source repository, so copied installations do not spend runner time on maintainer CI.
 
 ### README in personal copies
 
@@ -52,7 +50,7 @@ For a specific release or rollback:
 npm run update:copy -- OWNER/REPOSITORY --version 0.2.9
 ```
 
-A rollback changes app source, not the existing URL, vault, secret or browser database. Releases with in-app password changes declare a `passwordSchema`; the updater blocks rollback to builds that ignore the new verifier.
+A rollback changes app source while preserving your existing URL, vault, secrets and browser database. Releases declare a `passwordSchema` so the updater can block rollback to a build that cannot read the existing password verifier or encryption key.
 
 ### Optional preview channel
 

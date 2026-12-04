@@ -1,0 +1,46 @@
+name: Verify GradeViewer ownership
+on:
+  issues:
+    types: [opened]
+permissions: {}
+jobs:
+  verify:
+    if: >-
+      github.repository != 'fiukewhfkje/GradeViewer' &&
+      github.event.repository.private &&
+      github.event.repository.owner.type == 'User' &&
+      github.actor == github.repository_owner &&
+      github.event.issue.author_association == 'OWNER' &&
+      github.event.issue.title == 'Verify GradeViewer ownership'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify the owner's browser
+        run: |
+          node --input-type=module <<'JS'
+          import { readFile } from "node:fs/promises";
+          const { issue } = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8"));
+          const target = issue.body?.trim();
+          if (!/^https:\/\/gradeviewer\.[a-z\d][a-z\d-]{0,62}\.workers\.dev\/api\/setup\/verify\?challenge=[\w-]{43}$/.test(target)) {
+            throw new Error("Open a new verification request from your GradeViewer website.");
+          }
+          const request = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          request.searchParams.set("audience", target);
+          const options = { redirect: "error", signal: AbortSignal.timeout(15000) };
+          const proof = await fetch(request, {
+            ...options,
+            headers: { Authorization: "Bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+          });
+          if (!proof.ok) throw new Error("GitHub could not verify this run.");
+          const { value } = await proof.json();
+          if (typeof value !== "string") throw new Error("GitHub returned an invalid proof.");
+          const result = await fetch(target, {
+            ...options,
+            method: "POST",
+            headers: { Authorization: "Bearer " + value },
+          });
+          if (!result.ok) throw new Error("GradeViewer could not accept this verification. Return to GradeViewer and try again.");
+          console.log("Ownership verified. Return to GradeViewer to choose your password.");
+          JS
