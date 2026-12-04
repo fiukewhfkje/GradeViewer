@@ -23,7 +23,7 @@ export function ownerRepository(origin: string) {
   const branch =
     typeof __GRADEVIEWER_BRANCH__ === "string" ? __GRADEVIEWER_BRANCH__ : "";
   if (
-    !/^https:\/\/gradeviewer\.[a-z\d](?:[a-z\d-]{0,62})\.workers\.dev$/.test(
+    !/^https:\/\/gradeviewer(?:-[a-z\d]+)*\.[a-z\d][a-z\d-]{0,62}\.workers\.dev$/.test(
       origin,
     ) ||
     !/^[a-z\d-]+\/[a-z\d_.-]+$/i.test(repository) ||

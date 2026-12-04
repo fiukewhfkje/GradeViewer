@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { createHmac } from "node:crypto";
+import { createHmac, pbkdf2Sync } from "node:crypto";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import {
   seal,
@@ -7,6 +7,7 @@ import {
   authorization,
   encode,
   base64,
+  passwordVerifier,
   type Envelope,
 } from "../worker/crypto";
 import { canvasAllowed } from "../worker/canvas";
@@ -24,6 +25,12 @@ import * as updates from "../worker/updates";
 import type { Status } from "../src/api";
 const password = "synthetic-password-at-least-20-characters";
 describe("vault cryptography", () => {
+  it("preserves verifiers derived with Node PBKDF2 at 600,000 iterations", () => {
+    const password = "synthetic-pässword-🔒";
+    const salt = "synthetic-salt";
+    const digest = pbkdf2Sync(password, salt, 600_000, 32, "sha256").toString("base64");
+    expect(passwordVerifier(password, salt)).toEqual({ salt, digest });
+  });
   it("preserves base64 compatibility for large envelopes and views", async () => {
     const input = Buffer.alloc(930_057, 231).subarray(1, 930_056);
     expect(base64(input)).toBe(input.toString("base64"));
@@ -344,7 +351,7 @@ it("requires the deploying GitHub owner and the initiating browser to set a firs
   try {
     const h = harness();
     delete h.env.APP_PASSWORD;
-    const origin = "https://gradeviewer.synthetic-owner.workers.dev";
+    const origin = "https://gradeviewer-setup-test.synthetic-owner.workers.dev";
     const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
     const jwk = { ...(await exportJWK(publicKey)), kid: "fixture-key" };
     h.respond((request) => {

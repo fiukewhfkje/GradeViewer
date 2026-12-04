@@ -23,7 +23,7 @@ jobs:
           import { readFile } from "node:fs/promises";
           const { issue } = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8"));
           const target = issue.body?.trim();
-          if (!/^https:\/\/gradeviewer\.[a-z\d][a-z\d-]{0,62}\.workers\.dev\/api\/setup\/verify\?challenge=[\w-]{43}$/.test(target)) {
+          if (!/^https:\/\/gradeviewer(?:-[a-z\d]+)*\.[a-z\d][a-z\d-]{0,62}\.workers\.dev\/api\/setup\/verify\?challenge=[\w-]{43}$/.test(target)) {
             throw new Error("Open a new verification request from your GradeViewer website.");
           }
           const request = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);

@@ -1,4 +1,5 @@
-import { pbkdf2Sync } from "node:crypto";
+import { pbkdf2 } from "@noble/hashes/pbkdf2.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 const encoder = new TextEncoder();
 const bytes = (s: string) => encoder.encode(s);
@@ -36,9 +37,7 @@ export function passwordVerifier(
 ): PasswordVerifier {
   return {
     salt,
-    digest: pbkdf2Sync(password, salt, 600_000, 32, "sha256").toString(
-      "base64",
-    ),
+    digest: base64(pbkdf2(sha256, password, salt, { c: 600_000, dkLen: 32 })),
   };
 }
 export interface Envelope {
