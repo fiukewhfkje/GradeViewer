@@ -7,6 +7,12 @@ import { installationInfo } from "./installation.mjs";
 const wrangler = fileURLToPath(
   new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url),
 );
+function buildPassword(environment) {
+  const password = environment.APP_PASSWORD;
+  if (password && password.length < 12)
+    throw new Error("Choose an APP_PASSWORD of at least 12 characters in Cloudflare’s build variables.");
+  return password;
+}
 function invoke(args, env, input) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [wrangler, ...args], {
@@ -30,9 +36,7 @@ export async function deploy(
   run = invoke,
   args = [],
 ) {
-  const password = environment.APP_PASSWORD;
-  if (password && password.length < 12)
-    throw new Error("Choose an APP_PASSWORD of at least 12 characters.");
+  const password = buildPassword(environment);
   const childEnv = { ...environment };
   delete childEnv.APP_PASSWORD;
   delete childEnv.GITHUB_UPDATE_TOKEN;
@@ -63,5 +67,13 @@ export async function deploy(
     await rm(directory, { recursive: true, force: true });
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  await deploy(process.env, invoke, process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    if (process.argv.length === 3 && process.argv[2] === "--check-config")
+      buildPassword(process.env);
+    else await deploy(process.env, invoke, process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

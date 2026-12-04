@@ -2,7 +2,9 @@
 
 ## Initial setup
 
-Use the short [README steps](../README.md): create a private GitHub copy using **Use this template**, then connect that **existing repository** to Cloudflare with **Advanced settings → Path** set to `web`. Keep the default branch and turn preview builds off. Set a private `APP_PASSWORD` build secret once.
+Use the [README steps](../README.md) to create a private GitHub template copy and connect that repository to Cloudflare with **Advanced settings → Path** set to `web`. Keep the default branch and turn preview builds off. Set the encrypted `APP_PASSWORD` build variable once. The offline helper can generate a setup code for choosing a password on first open, or check a password you already chose. A short supplied build password fails at the start of `npm run build`. Existing Workers can continue using their runtime secret without supplying a build password.
+
+The setup code authenticates the owner and seeds the vault key. Choosing a password in GradeViewer replaces the login verifier through the existing password-change flow. Keep the original Cloudflare secret for vault encryption after choosing a password.
 
 The repository contains `.github/workflows/gradeviewer-update.yml` at its actual root. GitHub template generation copies it, enables Actions and starts its initial push run. No file editing, token setup or manual workflow trigger is needed for ordinary users. The full PWA verification workflow is restricted to the official source repository, so copied installations do not spend runner time on maintainer CI.
 

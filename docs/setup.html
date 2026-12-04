@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-830EkmUIXb47ZpYO7zjhMShgM00IBepTBu1uEpy18KU='; form-action 'none'; base-uri 'none'">
+<title>GradeViewer setup</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    font: 16px/1.5 system-ui, sans-serif;
+    --canvas: #f6f4ef;
+    --surface: #fff;
+    --text: #1b1a17;
+    --muted: #67645c;
+    --line: #d5cfc4;
+    --accent: #1b7335;
+    --error: #a32d25;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --canvas: #121211;
+      --surface: #1d1d1b;
+      --text: #f3f1ec;
+      --muted: #aaa79e;
+      --line: #45433d;
+      --accent: #6ee07a;
+      --error: #f58a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px; color: var(--text); background: var(--canvas); }
+  main { width: min(100%, 620px); margin-inline: auto; }
+  section { margin-block: 14px; padding: clamp(16px, 4vw, 24px); border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
+  h1, h2 { margin: 0 0 8px; line-height: 1.2; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  p:last-child { margin-bottom: 0; }
+  ul { padding-inline-start: 20px; margin-block: 12px 0; }
+  label { display: block; font-weight: 600; margin-top: 10px; }
+  .copy-row { display: flex; gap: 8px; margin-top: 4px; }
+  input, button { font: inherit; min-height: 44px; border: 1px solid var(--line); border-radius: 9px; padding: 8px 12px; background: var(--canvas); color: var(--text); }
+  input { width: 100%; min-width: 0; font-family: ui-monospace, monospace; }
+  button { flex: none; cursor: pointer; font-weight: 600; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .6; cursor: default; }
+  a, .valid { color: var(--accent); }
+  .invalid { color: var(--error); }
+  #password-status, #copy-status { min-height: 1.5em; margin: 8px 0 0; }
+</style>
+<main>
+  <h1>GradeViewer setup</h1>
+  <p>Keep this file open while you connect your private GitHub copy to your Cloudflare account. This file checks your secret locally without saving or sending it.</p>
+  <section>
+    <h2>1. Prepare your secret</h2>
+    <p>Generate a setup code to choose your password when GradeViewer first opens. You can also check a password you already chose.</p>
+    <button type="button" id="generate">Generate setup code</button>
+    <label for="secret">Setup code or app password</label>
+    <div class="copy-row">
+      <input type="password" id="secret" autocomplete="off" spellcheck="false" aria-describedby="password-status">
+      <button type="button" aria-label="Copy setup code or app password" data-copy="secret" disabled>Copy</button>
+    </div>
+    <p id="password-status" role="status">Enter at least 12 characters.</p>
+    <noscript><p>Enable JavaScript to generate a code or check a password.</p></noscript>
+  </section>
+  <section>
+    <h2>2. Fill in Cloudflare</h2>
+    <p>Select your private <code>gradeviewer</code> repository in the <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages/create" target="_blank" rel="noopener noreferrer">Workers setup form</a>.</p>
+    <label for="project">Project name</label>
+    <div class="copy-row"><input id="project" readonly value="gradeviewer"><button data-copy="project" aria-label="Copy project name">Copy</button></div>
+    <label for="build">Build command</label>
+    <div class="copy-row"><input id="build" readonly value="npm run build"><button data-copy="build" aria-label="Copy build command">Copy</button></div>
+    <label for="deploy">Deploy command</label>
+    <div class="copy-row"><input id="deploy" readonly value="npm run deploy"><button data-copy="deploy" aria-label="Copy deploy command">Copy</button></div>
+    <label for="path">Advanced settings → Path</label>
+    <div class="copy-row"><input id="path" readonly value="web"><button data-copy="path" aria-label="Copy path">Copy</button></div>
+    <label for="path">Advanced settings → Path</label>
+    <div class="copy-row"><input id="path" readonly value="web"><button data-copy="path" aria-label="Copy path">Copy</button></div>
+    <label for="variable">Advanced settings → Variable name</label>
+    <div class="copy-row"><input id="variable" readonly value="APP_PASSWORD"><button data-copy="variable" aria-label="Copy variable name">Copy</button></div>
+    <ul>
+      <li>Set <strong>Variable value</strong> to the code or password above. Keep <strong>Encrypt</strong> checked.</li>
+      <li>Turn <strong>Enable Preview builds</strong> off and leave <strong>Protect with Cloudflare Access</strong> off.</li>
+      <li>Keep the default preview command and API token selection.</li>
+    </ul>
+    <p id="copy-status" role="status" aria-live="polite"></p>
+  </section>
+  <section>
+    <h2>3. Open your Worker</h2>
+    <p>Once Cloudflare finishes deploying, open and bookmark your <code>workers.dev</code> address. If you generated a code, select <strong>I have a setup code</strong> and set your app password. Keep the original <code>APP_PASSWORD</code> secret in Cloudflare so GradeViewer can encrypt saved connections.</p>
+  </section>
+</main>
+<script>
+  const secret = document.querySelector("#secret");
+  const passwordStatus = document.querySelector("#password-status");
+  const secretCopy = document.querySelector('[data-copy="secret"]');
+  const copyStatus = document.querySelector("#copy-status");
+  function checkPassword() {
+    const ready = secret.value.length >= 12 && !!secret.value.trim();
+    secretCopy.disabled = !ready;
+    secret.setAttribute("aria-invalid", String(!!secret.value && !ready));
+    passwordStatus.className = ready ? "valid" : secret.value ? "invalid" : "";
+    passwordStatus.textContent = ready
+      ? "Ready to copy to Cloudflare."
+      : "Enter at least 12 characters, including a non-space character.";
+    return ready;
+  }
+  secret.addEventListener("input", checkPassword);
+  document.querySelector("#generate").addEventListener("click", () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    secret.value = "gv-setup-" + Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    checkPassword();
+    passwordStatus.textContent = "Code ready. Keep this file open until you set your app password.";
+  });
+  for (const button of document.querySelectorAll("[data-copy]")) {
+    button.addEventListener("click", async () => {
+      const input = document.getElementById(button.dataset.copy);
+      if (input === secret && !checkPassword()) return;
+      const status = input === secret ? passwordStatus : copyStatus;
+      try {
+        await navigator.clipboard.writeText(input.value);
+        status.textContent = "Copied.";
+      } catch {
+        input.select();
+        status.textContent = "Selected. Use your browser’s Copy command.";
+      }
+    });
+  }
+</script>
+</html>

@@ -146,7 +146,9 @@ import {
 import { ScoreDialog, Dialog, type Modal, type ScenarioEdit } from "./Dialogs";
 import { FinalCalculator } from "./FinalCalculator";
 import { Connection, PasswordChange, Unlock } from "./SettingsAuth";
+import { SetupGuide } from "./SetupGuide";
 
+const setupPreference = "gradeviewer:setup-seen";
 type InstallEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<unknown>;
@@ -207,6 +209,12 @@ export default function App() {
     [tab, setActiveTab] = useState("grades"),
     [busy, setBusy] = useState(true),
     [fresh, setFresh] = useState(false),
+    [setup, setSetup] = useState<"pending" | "open" | "seen">(() => {
+      try {
+        if (localStorage.getItem(setupPreference) === "1") return "seen";
+      } catch {}
+      return "pending";
+    }),
     [cachedUntil, setCachedUntil] = useState<number>(),
     [error, setError] = useState<AppFeedback>(),
     [online, setOnline] = useState(() => navigator.onLine),
@@ -2097,7 +2105,7 @@ export default function App() {
     !flight.current &&
     !pendingSaves.current &&
     !saveFailed.current &&
-    !document.querySelector("form[data-dirty='true']");
+    !document.querySelector(".setup-guide, form[data-dirty='true']");
   async function activateUpdate() {
     if (!update || applyingUpdate || modal || finalOpen || changingPassword)
       return;
@@ -2344,6 +2352,18 @@ export default function App() {
     return () => animation.cancel();
   }, [period, selected, view]);
   const locked = !status?.authenticated && !cachedUnlocked;
+  const setupOpen = setup === "open" && !!status?.authenticated;
+  useEffect(() => {
+    if (setup === "pending" && status?.authenticated)
+      setSetup(status.connected || status.account ? "seen" : "open");
+  }, [setup, status]);
+  useEffect(() => {
+    if (setup === "seen") {
+      try {
+        localStorage.setItem(setupPreference, "1");
+      } catch {}
+    }
+  }, [setup]);
   const updateProgress =
     !update &&
     updatingCopy &&
@@ -2374,7 +2394,7 @@ export default function App() {
         : viewport.bottom;
     if (rect.top < viewport.top || rect.bottom > bottom)
       target.scrollIntoView({ block: "nearest", behavior: "instant" });
-  }, [tab, selected, view, locked, visibilitySaving]);
+  }, [tab, selected, view, locked, visibilitySaving, setupOpen]);
   useLayoutEffect(() => {
     if (busy || retryingStatus) return;
     const retryLostFocus = retryHadFocus.current && !retryButton.current;
@@ -2426,12 +2446,25 @@ export default function App() {
       busy={busy}
       connect={async (credentials) => {
         await refresh(credentials);
-        setTab("grades");
+        if (!setupOpen) setTab("grades");
       }}
       disconnect={disconnect}
       retainsCarmen={!!status?.portals?.carmen?.connected}
     />
   );
+  function finishSetup(next?: "carmen" | "install") {
+    setSetup("seen");
+    if (next === "carmen") {
+      disclose("carmen", true);
+      nextFocus.current = ".settings-provider:has(.carmen-label) > summary";
+    } else if (schoologyConnected) {
+      setTab("grades");
+      if (next === "install") setInstall(true);
+      else nextFocus.current = "h1";
+    } else {
+      nextFocus.current = "#connections-heading";
+    }
+  }
   const canRefresh =
     !busy &&
     !locked &&
@@ -2779,8 +2812,13 @@ export default function App() {
                                 </div>
                               </div>
                               <Unlock
-                                onUnlock={async (password, keyboard) => {
+                                onUnlock={async (password, keyboard, newPassword) => {
                                   await api("login", { password });
+                                  if (newPassword !== undefined)
+                                    await api("password", {
+                                      currentPassword: password,
+                                      newPassword,
+                                    });
                                   await repository.unlock();
                                   invalidateRefresh();
                                   if (keyboard)
@@ -2876,7 +2914,7 @@ export default function App() {
                                           </span>
                                         </span>
                                       </div>
-                                      {schoologyForm}
+                                      {!setupOpen && schoologyForm}
                                     </>
                                   )}
                                   <PortalConnection
@@ -3498,6 +3536,17 @@ export default function App() {
           </footer>
         </div>
       </div>
+      {setupOpen && (
+        <SetupGuide
+          connected={schoologyConnected}
+          busy={busy}
+          connection={schoologyForm}
+          appearance={appearance}
+          close={() => finishSetup()}
+          openCarmen={() => finishSetup("carmen")}
+          install={() => finishSetup("install")}
+        />
+      )}
       {gradesReady && finalOpen && courseGrades && (
         <Dialog title="Final grade" close={() => setFinalOpen(false)}>
           <FinalCalculator

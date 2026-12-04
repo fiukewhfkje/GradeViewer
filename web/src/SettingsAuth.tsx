@@ -22,6 +22,51 @@ function AuthNotice({ feedback }: { feedback: RequestFeedback }) {
   );
 }
 
+function passwordDraft(form: FormData): { error: string } | { password: string } {
+  const password = form.get("newPassword");
+  if (
+    typeof password !== "string" ||
+    password.length < 12 ||
+    password.length > 256 ||
+    !password.trim()
+  )
+    return { error: "Choose a password with 12 to 256 characters." };
+  if (password !== form.get("confirmPassword"))
+    return { error: "The new passwords don’t match." };
+  return { password };
+}
+
+function NewPasswordFields({ busy }: { busy: boolean }) {
+  return (
+    <>
+      <label>
+        New password
+        <input
+          name="newPassword"
+          autoComplete="new-password"
+          type="password"
+          minLength={12}
+          maxLength={256}
+          required
+          disabled={busy}
+        />
+      </label>
+      <label>
+        Confirm new password
+        <input
+          name="confirmPassword"
+          autoComplete="new-password"
+          type="password"
+          minLength={12}
+          maxLength={256}
+          required
+          disabled={busy}
+        />
+      </label>
+    </>
+  );
+}
+
 export function PasswordChange({
   close,
   changed,
@@ -57,12 +102,9 @@ export function PasswordChange({
           event.preventDefault();
           const form = new FormData(event.currentTarget);
           const currentPassword = form.get("currentPassword");
-          const newPassword = form.get("newPassword");
-          if (newPassword !== form.get("confirmPassword")) {
-            setError({
-              tone: "error",
-              message: "The new passwords don’t match.",
-            });
+          const draft = passwordDraft(form);
+          if ("error" in draft) {
+            setError({ tone: "error", message: draft.error });
             return;
           }
           setBusy(true);
@@ -70,7 +112,7 @@ export function PasswordChange({
           try {
             const { sessionExpires } = await api<{ sessionExpires: number }>(
               "password",
-              { currentPassword, newPassword },
+              { currentPassword, newPassword: draft.password },
             );
             savedExpiry.current = sessionExpires;
             closeDialog.current?.();
@@ -94,30 +136,7 @@ export function PasswordChange({
             disabled={busy}
           />
         </label>
-        <label>
-          New password
-          <input
-            name="newPassword"
-            autoComplete="new-password"
-            type="password"
-            minLength={12}
-            maxLength={256}
-            required
-            disabled={busy}
-          />
-        </label>
-        <label>
-          Confirm new password
-          <input
-            name="confirmPassword"
-            autoComplete="new-password"
-            type="password"
-            minLength={12}
-            maxLength={256}
-            required
-            disabled={busy}
-          />
-        </label>
+        <NewPasswordFields busy={busy} />
         {error && <AuthNotice feedback={error} />}
         <button className="primary full" disabled={busy}>
           {busy ? "Saving…" : "Save password"}
@@ -130,22 +149,40 @@ export function PasswordChange({
 export function Unlock({
   onUnlock,
 }: {
-  onUnlock: (password: string, keyboard: boolean) => Promise<void>;
+  onUnlock: (
+    password: string,
+    keyboard: boolean,
+    newPassword?: string,
+  ) => Promise<void>;
 }) {
   const [password, setPassword] = useState(""),
+    [usingCode, setUsingCode] = useState(false),
     [error, setError] = useState<RequestFeedback>(),
     [busy, setBusy] = useState(false);
   const keyboard = useRef(false);
+  const passwordInput = useRef<HTMLInputElement>(null);
   const help = useDisclosureMotion();
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
         const form = e.currentTarget;
+        const draft = usingCode ? passwordDraft(new FormData(form)) : undefined;
+        if (draft && "error" in draft) {
+          setError({ tone: "error", message: draft.error });
+          return;
+        }
+        if (draft?.password === password) {
+          setError({
+            tone: "error",
+            message: "Choose a password different from your setup code.",
+          });
+          return;
+        }
         setBusy(true);
         setError(undefined);
         try {
-          await onUnlock(password, keyboard.current);
+          await onUnlock(password, keyboard.current, draft?.password);
           delete form.dataset.dirty;
           setPassword("");
         } catch (e) {
@@ -155,18 +192,25 @@ export function Unlock({
         }
       }}
     >
-      <p>Enter your GradeViewer password to see your grades.</p>
+      <p>
+        {usingCode
+          ? "Enter the setup code you added in Cloudflare, then choose a password of at least 12 characters."
+          : "Enter your app password to unlock GradeViewer."}
+      </p>
       <label>
-        App password
+        {usingCode ? "Setup code" : "App password"}
         <input
+          ref={passwordInput}
           name="password"
-          autoComplete="current-password"
+          autoComplete={usingCode ? "off" : "current-password"}
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           required
+          disabled={busy}
         />
       </label>
+      {usingCode && <NewPasswordFields busy={busy} />}
       {error && <AuthNotice feedback={error} />}
       <button
         className="primary full"
@@ -175,9 +219,24 @@ export function Unlock({
           keyboard.current = event.detail === 0;
         }}
       >
-        {busy ? "Unlocking…" : "Unlock app"}
+        {usingCode
+          ? busy ? "Setting password…" : "Set app password"
+          : busy ? "Unlocking…" : "Unlock app"}
       </button>
-      <details className="password-help" ref={help.ref}>
+      <button
+        type="button"
+        className="text-button setup-code-action"
+        disabled={busy}
+        onClick={() => {
+          setUsingCode(!usingCode);
+          setPassword("");
+          setError(undefined);
+          passwordInput.current?.focus({ preventScroll: true });
+        }}
+      >
+        {usingCode ? "Use my app password" : "I have a setup code"}
+      </button>
+      <details className="password-help" ref={help.ref} hidden={usingCode}>
         <summary onClick={help.toggle}>
           <ChevronRight size={18} aria-hidden="true" />
           Forgot your app password?

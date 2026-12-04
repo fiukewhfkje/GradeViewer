@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "tsc --noEmit && vite build && node scripts/service-worker.mjs",
+    "build": "node scripts/deploy.mjs --check-config && tsc --noEmit && vite build && node scripts/service-worker.mjs",
     "test": "vitest run",
     "test:e2e": "node tests/e2e.mjs",
     "test:e2e:ci": "node scripts/verify-browser.mjs",

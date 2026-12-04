@@ -4,7 +4,7 @@ Your personal Schoology grade viewer, in a browser or on your phone. Your own Cl
 
 ## Set up your copy
 
-Follow these steps in order. Everything happens in your browser.
+Follow these steps in order. To choose your app password when GradeViewer first opens, download the [offline setup helper](docs/setup.html) using GitHub’s **Download raw file** button and open the saved HTML file. It generates a setup code, checks password length before you deploy, and has copy buttons for the Cloudflare settings.
 
 1. **Create your free accounts.** If you do not have GitHub, [sign up for GitHub](https://github.com/signup) and finish its email verification. Then [sign up for Cloudflare](https://dash.cloudflare.com/sign-up): enter your email and a password, click **Create Account**, and open Cloudflare's verification email. Stay signed in to both accounts. Use the **Free** plan if asked. You do not need to buy or add a domain.
 
@@ -34,14 +34,14 @@ Follow these steps in order. Everything happens in your browser.
    | Path | Replace `/` with `web`. |
    | API token | Keep Cloudflare's default selection. |
    | Variable name | `APP_PASSWORD` |
-   | Variable value | Choose a new GradeViewer password of at least 12 characters. Save it in your password manager. |
+   | Variable value | Paste the setup code from the helper or choose a new app password of at least 12 characters and save it in your password manager. |
    | Encrypt | Leave checked. |
 
-   The password in **Variable value** is what you will enter to unlock GradeViewer in step 6.
+   Keep your setup code handy until you create your password in step 6.
 
 5. **Deploy and save your website.** Click **Deploy** and wait for a successful deployment. If Cloudflare asks you to choose a `workers.dev` subdomain, choose an available name. Open the website address Cloudflare gives you and bookmark it. It will look like `https://gradeviewer.your-name.workers.dev`.
 
-6. **Connect Schoology.** On your new website, open **Settings** and unlock with the `APP_PASSWORD` you saved in step 4. Tap **Get my Schoology keys**, sign in to Schoology, and follow the instructions to connect your personal API key and secret. Your school must allow personal API access.
+6. **Set up GradeViewer.** On your new website, choose **I have a setup code** and set your app password, or unlock with the password you already chose. Follow the guide to connect Schoology and pick how your grades look. Your school must allow personal API access.
 
 You can now use GradeViewer at your bookmarked address. To install it on your phone, open **Settings → Add to Home Screen** and follow the instructions there. Future updates are automatic; you do not repeat setup.
 

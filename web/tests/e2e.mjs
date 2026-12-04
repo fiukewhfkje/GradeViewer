@@ -481,36 +481,57 @@ try {
     assert.equal(r.headers.get("Cache-Control"), "no-store");
   });
   await check("owner unlock and complete Schoology connection", async () => {
+    const skipped = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      reducedMotion: "reduce",
+    });
+    try {
+      const view = await skipped.newPage();
+      await view.goto(base);
+      await view
+        .getByLabel("App password", { exact: true })
+        .fill("synthetic-owner-password-for-tests-only");
+      await view.getByRole("button", { name: "Unlock app", exact: true }).click();
+      await view.getByRole("button", { name: "Skip setup", exact: true }).click();
+      await view.getByLabel("Schoology API key", { exact: true }).waitFor();
+      assert.equal(await view.getByText("Set up", { exact: true }).count(), 3);
+      await openConnection(view, "Infinite Campus");
+      assert.equal(
+        await view
+          .getByRole("button", { name: "Connect Infinite Campus", exact: true })
+          .isDisabled(),
+        true,
+      );
+      await view
+        .getByText("Connect Schoology first to add Infinite Campus classes.")
+        .waitFor();
+      assert.equal(
+        await view
+          .getByRole("button", { name: "Reconnect Infinite Campus", exact: true })
+          .count(),
+        0,
+      );
+    } finally {
+      await skipped.close();
+    }
     await page.goto(base);
     await page
       .getByLabel("App password", { exact: true })
       .fill("synthetic-owner-password-for-tests-only");
     await page.getByRole("button", { name: "Unlock app", exact: true }).click();
-    await page.getByLabel("Schoology API key", { exact: true }).waitFor();
-    assert.equal(await page.getByText("Set up", { exact: true }).count(), 3);
-    await openConnection(page, "Infinite Campus");
-    assert.equal(
-      await page
-        .getByRole("button", { name: "Connect Infinite Campus", exact: true })
-        .isDisabled(),
-      true,
-    );
-    await page
-      .getByText("Connect Schoology first to add Infinite Campus classes.")
-      .waitFor();
-    assert.equal(
-      await page
-        .getByRole("button", { name: "Reconnect Infinite Campus", exact: true })
-        .count(),
-      0,
-    );
-    await page.getByLabel("Schoology API key", { exact: true }).fill("fixture");
-    await page
+    const setup = page.getByRole("dialog", { name: "Set up GradeViewer" });
+    await setup.getByRole("heading", { name: "Connect your grades" }).waitFor();
+    await page.screenshot({ path: directory + "/setup-connect.png" });
+    await setup.getByLabel("Schoology API key", { exact: true }).fill("fixture");
+    await setup
       .getByLabel("Schoology API secret", { exact: true })
       .fill("fixture-secret");
-    await page
+    await setup
       .getByRole("button", { name: "Connect Schoology", exact: true })
       .click();
+    await setup.getByRole("heading", { name: "Make it yours" }).waitFor();
+    await page.screenshot({ path: directory + "/setup-appearance.png" });
+    await setup.getByRole("button", { name: "View my grades", exact: true }).click();
     await page
       .locator(".courses")
       .getByRole("button", { name: /AP Biology/ })
