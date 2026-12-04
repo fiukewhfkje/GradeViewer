@@ -481,6 +481,8 @@ try {
     assert.equal(r.headers.get("Cache-Control"), "no-store");
   });
   await check("owner unlock and complete Schoology connection", async () => {
+    const initialSecret = "synthetic-owner-password-for-tests-only";
+    const chosenPassword = "synthetic-onboarding-password-for-tests";
     const skipped = await browser.newContext({
       ignoreHTTPSErrors: true,
       reducedMotion: "reduce",
@@ -490,7 +492,7 @@ try {
       await view.goto(base);
       await view
         .getByLabel("App password", { exact: true })
-        .fill("synthetic-owner-password-for-tests-only");
+        .fill(initialSecret);
       await view.getByRole("button", { name: "Unlock app", exact: true }).click();
       await view.getByRole("button", { name: "Skip setup", exact: true }).click();
       await view.getByLabel("Schoology API key", { exact: true }).waitFor();
@@ -515,10 +517,17 @@ try {
       await skipped.close();
     }
     await page.goto(base);
+    await page.getByLabel("App password", { exact: true }).waitFor();
+    await page.screenshot({ path: directory + "/setup-unlock.png" });
+    await page.getByRole("button", { name: "I have a setup code" }).click();
+    await page.getByLabel("Setup code", { exact: true }).waitFor();
+    await page.screenshot({ path: directory + "/setup-password.png" });
+    await page.getByLabel("Setup code", { exact: true }).fill(initialSecret);
+    await page.getByLabel("New password", { exact: true }).fill(chosenPassword);
     await page
-      .getByLabel("App password", { exact: true })
-      .fill("synthetic-owner-password-for-tests-only");
-    await page.getByRole("button", { name: "Unlock app", exact: true }).click();
+      .getByLabel("Confirm new password", { exact: true })
+      .fill(chosenPassword);
+    await page.getByRole("button", { name: "Set app password", exact: true }).click();
     const setup = page.getByRole("dialog", { name: "Set up GradeViewer" });
     await setup.getByRole("heading", { name: "Connect your grades" }).waitFor();
     await page.screenshot({ path: directory + "/setup-connect.png" });
@@ -530,14 +539,39 @@ try {
       .getByRole("button", { name: "Connect Schoology", exact: true })
       .click();
     await setup.getByRole("heading", { name: "Make it yours" }).waitFor();
+    await setup.getByRole("radio", { name: "Letter first" }).check();
+    assert.equal(
+      await setup.locator(".grade-display-preview .grade > :first-child").textContent(),
+      "A",
+    );
+    await setup.getByRole("radio", { name: "Percentage first" }).check();
     await page.screenshot({ path: directory + "/setup-appearance.png" });
-    await setup.getByRole("button", { name: "View my grades", exact: true }).click();
+    await setup.getByRole("button", { name: "Add to Home Screen", exact: true }).click();
+    const install = page.getByRole("dialog", { name: "Add to Home Screen" });
+    await install.waitFor();
+    await page.screenshot({ path: directory + "/setup-install.png" });
+    await install.getByRole("button", { name: "Close dialog" }).click();
     await page
       .locator(".courses")
       .getByRole("button", { name: /AP Biology/ })
       .waitFor();
     assert.equal(await page.locator(".course").count(), 5);
     await page.screenshot({ path: directory + "/home-light.png" });
+    const origin = { Origin: base };
+    assert.equal(
+      (await context.request.post(base + "/api/login", {
+        headers: origin,
+        data: { password: initialSecret },
+      })).status(),
+      401,
+    );
+    assert.equal(
+      (await context.request.post(base + "/api/password", {
+        headers: origin,
+        data: { currentPassword: chosenPassword, newPassword: initialSecret },
+      })).status(),
+      200,
+    );
   });
   await check(
     "Settings stays contained across phone, split view, laptop and monitor sizes",
@@ -5132,6 +5166,7 @@ try {
         await blank
           .getByRole("button", { name: "Connect Schoology", exact: true })
           .click();
+        await blank.getByRole("button", { name: "View my grades", exact: true }).click();
         await blank.locator(".courses").waitFor();
         assert.equal(await blank.locator(".courses .course").count(), 5);
         assert.doesNotMatch(
@@ -5370,11 +5405,11 @@ try {
           data: { password: "synthetic-owner-password-for-tests-only" },
         });
         assert.equal(unlocked.ok(), true);
-        const connected = (
-          await (await isolated.request.get(base + "/api/status")).json()
-        ).connected;
+        const status = await (
+          await isolated.request.get(base + "/api/status")
+        ).json();
         await quiet.goto(base);
-        if (!connected) {
+        if (!status.connected) {
           await quiet
             .getByLabel("Schoology API key", { exact: true })
             .fill("fixture");
@@ -5384,6 +5419,8 @@ try {
           await quiet
             .getByRole("button", { name: "Connect Schoology", exact: true })
             .click();
+          if (!status.account)
+            await quiet.getByRole("button", { name: "View my grades", exact: true }).click();
         }
         await quiet.locator(".courses").waitFor();
         const ready = () =>

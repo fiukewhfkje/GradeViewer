@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-830EkmUIXb47ZpYO7zjhMShgM00IBepTBu1uEpy18KU='; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-6cMN9R6lAIrqmB3WGayDA5Tg5c8V+Xhb9fYqY94ufcI='; form-action 'none'; base-uri 'none'">
 <title>GradeViewer setup</title>
 <style>
   :root {
@@ -37,8 +37,9 @@
   ul { padding-inline-start: 20px; margin-block: 12px 0; }
   label { display: block; font-weight: 600; margin-top: 10px; }
   .copy-row { display: flex; gap: 8px; margin-top: 4px; }
-  input, button { font: inherit; min-height: 44px; border: 1px solid var(--line); border-radius: 9px; padding: 8px 12px; background: var(--canvas); color: var(--text); }
-  input { width: 100%; min-width: 0; font-family: ui-monospace, monospace; }
+  input, textarea, button { font: inherit; min-height: 44px; border: 1px solid var(--line); border-radius: 9px; padding: 8px 12px; background: var(--canvas); color: var(--text); }
+  input, textarea { width: 100%; min-width: 0; font: 14px/1.5 ui-monospace, monospace; }
+  textarea { resize: none; }
   button { flex: none; cursor: pointer; font-weight: 600; }
   button:hover:not(:disabled) { border-color: var(--accent); }
   button:disabled { opacity: .6; cursor: default; }
@@ -48,49 +49,56 @@
 </style>
 <main>
   <h1>GradeViewer setup</h1>
-  <p>Keep this file open while you connect your private GitHub copy to your Cloudflare account. This file checks your secret locally without saving or sending it.</p>
+  <p>Keep this guide open while you set up your own copy.</p>
   <section>
-    <h2>1. Prepare your secret</h2>
-    <p>Generate a setup code to choose your password when GradeViewer first opens. You can also check a password you already chose.</p>
+    <h2>1. Make your copy</h2>
+    <p>Sign in to GitHub and Cloudflare first. If you need an account, sign up for <a href="https://github.com/signup" target="_blank" rel="noopener noreferrer">GitHub</a> and <a href="https://dash.cloudflare.com/sign-up" target="_blank" rel="noopener noreferrer">Cloudflare</a> and verify your emails. Use the Free plan.</p>
+    <p><a href="https://github.com/new?template_owner=fiukewhfkje&amp;template_name=GradeViewer&amp;name=gradeviewer&amp;visibility=private" target="_blank" rel="noopener noreferrer">Create your private GradeViewer copy</a>. Keep the name <strong>gradeviewer</strong> and select <strong>Create repository</strong>.</p>
+  </section>
+  <section>
+    <h2>2. Get a setup code</h2>
+    <p>Generate a code so you can choose your password inside GradeViewer. You can also enter a password you already chose. This file checks it locally without saving or sending it.</p>
     <button type="button" id="generate">Generate setup code</button>
     <label for="secret">Setup code or app password</label>
     <div class="copy-row">
       <input type="password" id="secret" autocomplete="off" spellcheck="false" aria-describedby="password-status">
+      <button type="button" id="show-secret" aria-label="Show setup code or app password">Show</button>
       <button type="button" aria-label="Copy setup code or app password" data-copy="secret" disabled>Copy</button>
     </div>
     <p id="password-status" role="status">Enter at least 12 characters.</p>
     <noscript><p>Enable JavaScript to generate a code or check a password.</p></noscript>
   </section>
   <section>
-    <h2>2. Fill in Cloudflare</h2>
-    <p>Select your private <code>gradeviewer</code> repository in the <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages/create" target="_blank" rel="noopener noreferrer">Workers setup form</a>.</p>
+    <h2>3. Connect and deploy</h2>
+    <p><a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages/create" target="_blank" rel="noopener noreferrer">Open Cloudflare setup</a>. Choose <strong>Continue with GitHub</strong>, allow access to your new repository if asked, and select <strong>gradeviewer → Next</strong>.</p>
+    <p>If your copy is missing, choose <strong>Add GitHub account</strong> and give Cloudflare access to the <strong>gradeviewer</strong> repository. Then select it in Cloudflare.</p>
     <label for="project">Project name</label>
     <div class="copy-row"><input id="project" readonly value="gradeviewer"><button data-copy="project" aria-label="Copy project name">Copy</button></div>
-    <label for="build">Build command</label>
-    <div class="copy-row"><input id="build" readonly value="npm run build"><button data-copy="build" aria-label="Copy build command">Copy</button></div>
     <label for="deploy">Deploy command</label>
-    <div class="copy-row"><input id="deploy" readonly value="npm run deploy"><button data-copy="deploy" aria-label="Copy deploy command">Copy</button></div>
-    <label for="path">Advanced settings → Path</label>
-    <div class="copy-row"><input id="path" readonly value="web"><button data-copy="path" aria-label="Copy path">Copy</button></div>
+    <div class="copy-row"><textarea id="deploy" readonly rows="2">npm run build &amp;&amp; npm run deploy</textarea><button data-copy="deploy" aria-label="Copy deploy command">Copy</button></div>
     <label for="path">Advanced settings → Path</label>
     <div class="copy-row"><input id="path" readonly value="web"><button data-copy="path" aria-label="Copy path">Copy</button></div>
     <label for="variable">Advanced settings → Variable name</label>
     <div class="copy-row"><input id="variable" readonly value="APP_PASSWORD"><button data-copy="variable" aria-label="Copy variable name">Copy</button></div>
     <ul>
+      <li>Leave <strong>Build command</strong> blank. The deploy command builds the app too.</li>
       <li>Set <strong>Variable value</strong> to the code or password above. Keep <strong>Encrypt</strong> checked.</li>
       <li>Turn <strong>Enable Preview builds</strong> off and leave <strong>Protect with Cloudflare Access</strong> off.</li>
       <li>Keep the default preview command and API token selection.</li>
     </ul>
     <p id="copy-status" role="status" aria-live="polite"></p>
+    <p>Choose <strong>Deploy</strong>. If asked for a workers.dev subdomain, choose an available name.</p>
   </section>
   <section>
-    <h2>3. Open your Worker</h2>
+    <h2>4. Open GradeViewer</h2>
     <p>Once Cloudflare finishes deploying, open and bookmark your <code>workers.dev</code> address. If you generated a code, select <strong>I have a setup code</strong> and set your app password. Keep the original <code>APP_PASSWORD</code> secret in Cloudflare so GradeViewer can encrypt saved connections.</p>
+    <p>Follow GradeViewer’s guide to connect Schoology and choose how your grades look. You can install it on your phone from the final step.</p>
   </section>
 </main>
 <script>
   const secret = document.querySelector("#secret");
   const passwordStatus = document.querySelector("#password-status");
+  const showSecret = document.querySelector("#show-secret");
   const secretCopy = document.querySelector('[data-copy="secret"]');
   const copyStatus = document.querySelector("#copy-status");
   function checkPassword() {
@@ -104,6 +112,12 @@
     return ready;
   }
   secret.addEventListener("input", checkPassword);
+  showSecret.addEventListener("click", () => {
+    const show = secret.type === "password";
+    secret.type = show ? "text" : "password";
+    showSecret.textContent = show ? "Hide" : "Show";
+    showSecret.setAttribute("aria-label", (show ? "Hide" : "Show") + " setup code or app password");
+  });
   document.querySelector("#generate").addEventListener("click", () => {
     const bytes = crypto.getRandomValues(new Uint8Array(24));
     secret.value = "gv-setup-" + Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -118,9 +132,13 @@
       try {
         await navigator.clipboard.writeText(input.value);
         status.textContent = "Copied.";
+        button.textContent = "Copied";
+        setTimeout(() => { button.textContent = "Copy"; }, 1600);
       } catch {
         input.select();
-        status.textContent = "Selected. Use your browser’s Copy command.";
+        status.textContent = input === secret && secret.type === "password"
+          ? "Select Show if your browser needs it for manual copying."
+          : "Selected. Use your browser’s Copy command.";
       }
     });
   }

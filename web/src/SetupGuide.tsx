@@ -1,8 +1,14 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Paintbrush } from "lucide-react";
-import { AppearanceSettings, type useAppearance } from "./Appearance";
+import { GradeDisplaySettings, type useAppearance } from "./Appearance";
 import { Dialog } from "./Dialogs";
 import "./setup.css";
+
+const themes = [
+  { label: "Device", value: "system" },
+  { label: "Light", value: "light" },
+  { label: "Dark", value: "dark" },
+] as const;
 
 export function SetupGuide({
   connected,
@@ -22,6 +28,7 @@ export function SetupGuide({
   install: () => void;
 }) {
   const stage = useRef<HTMLElement>(null);
+  const themeGroup = useId();
   useLayoutEffect(() => {
     const intro = stage.current;
     intro?.closest("dialog")?.scrollTo({ top: 0 });
@@ -53,7 +60,21 @@ export function SetupGuide({
         </section>
         {connected ? (
           <>
-            <AppearanceSettings appearance={appearance} />
+            <fieldset className="grade-order setup-theme">
+              <legend>Theme</legend>
+              {themes.map(({ label, value }) => (
+                <label key={value}>
+                  <input
+                    type="radio"
+                    name={themeGroup}
+                    checked={appearance.theme === value}
+                    onChange={() => appearance.setTheme(value)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </fieldset>
+            <GradeDisplaySettings appearance={appearance} />
             <button className="primary full setup-finish" onClick={close}>
               View my grades <ArrowRight size={17} aria-hidden="true" />
             </button>

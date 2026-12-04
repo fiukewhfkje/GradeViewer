@@ -2,11 +2,14 @@
 
 Your personal Schoology grade viewer, in a browser or on your phone. Your own Cloudflare account runs the app; grades and local changes stay in your browser. You need free GitHub and Cloudflare accounts.
 
-## Set up your copy
+## Set up GradeViewer
 
-Follow these steps in order. To choose your app password when GradeViewer first opens, download the [offline setup helper](docs/setup.html) using GitHub’s **Download raw file** button and open the saved HTML file. It generates a setup code, checks password length before you deploy, and has copy buttons for the Cloudflare settings.
+**[Open the setup guide](docs/setup.html)**, click **Download raw file** in GitHub, then open the downloaded file. It walks you through creating your copy, filling in Cloudflare, and opening GradeViewer. It also makes a setup code so you can pick your password in the app.
 
-1. **Create your free accounts.** If you do not have GitHub, [sign up for GitHub](https://github.com/signup) and finish its email verification. Then [sign up for Cloudflare](https://dash.cloudflare.com/sign-up): enter your email and a password, click **Create Account**, and open Cloudflare's verification email. Stay signed in to both accounts. Use the **Free** plan if asked. You do not need to buy or add a domain.
+<details>
+<summary>Set up without the guide</summary>
+
+1. **Create your free accounts.** [Sign up for GitHub](https://github.com/signup) and [sign up for Cloudflare](https://dash.cloudflare.com/sign-up) if needed. Verify your email with both. Use the Free plan.
 
 2. **Create your GradeViewer copy.** Open **[Create your GradeViewer copy](https://github.com/new?template_owner=fiukewhfkje&template_name=GradeViewer&name=gradeviewer&visibility=private)**. Keep the name `gradeviewer`, choose **Private**, leave **Include all branches** off, and create the repository. Your copy includes the automatic updater. After its first automatic run, your copy’s README will link back to this current guide.
 
@@ -19,13 +22,11 @@ Follow these steps in order. To choose your app password when GradeViewer first 
    | Field | What to enter |
    | --- | --- |
    | Project name | `gradeviewer` |
-   | Build command | `npm run build` |
-   | Deploy command | `npm run deploy` |
+   | Build command | Leave blank. |
+   | Deploy command | `npm run build && npm run deploy` |
    | Preview command | Leave `npx wrangler preview` unchanged. |
    | Enable Preview builds | Turn **Off**. The Preview command will not run. |
    | Protect with Cloudflare Access | Leave **Off**. GradeViewer has its own app password. |
-
-   Copy the commands exactly. Replace Cloudflare's default Deploy command with `npm run deploy`.
 
    Open **Advanced settings**, then fill in these fields:
 
@@ -44,6 +45,8 @@ Follow these steps in order. To choose your app password when GradeViewer first 
 6. **Set up GradeViewer.** On your new website, choose **I have a setup code** and set your app password, or unlock with the password you already chose. Follow the guide to connect Schoology and pick how your grades look. Your school must allow personal API access.
 
 You can now use GradeViewer at your bookmarked address. To install it on your phone, open **Settings → Add to Home Screen** and follow the instructions there. Future updates are automatic; you do not repeat setup.
+
+</details>
 
 **Why create the GitHub copy first?** It includes automatic updates. The old **Deploy to Cloudflare** import can omit the updater. [Setup details and verification](docs/AUTOMATIC_UPDATES.md).
 
@@ -74,7 +77,7 @@ In **Settings → Connections → Infinite Campus**, choose **Connect Infinite C
 
 ## Appearance and motion
 
-In **Settings → Preferences**, use the sun/moon switch to choose Light or Dark, or choose **Use device theme** to follow your device. **Reduce motion** limits animations; its device-setting action restores automatic behavior. These preferences stay in your browser.
+In **Settings → Preferences**, choose **Percentage first** or **Letter first** for course cards and summaries. Choose comfortable or compact cards, or switch the desktop grid to a list. Theme and motion can follow your device or use your own settings. These choices stay in your browser.
 
 ## Estimated semester GPA
 

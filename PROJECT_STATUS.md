@@ -1,5 +1,13 @@
 # Project status
 
+## First-run setup and appearance — December 4, 2026
+
+The README opens with an offline guide that links to the private GitHub template and Cloudflare setup, supplies one deploy command and copyable settings, and checks password length locally. Users can generate a random setup code, add it as the encrypted `APP_PASSWORD` value on their own Worker, then choose their password inside GradeViewer. The existing password-change endpoint retires the code for sign-in while the Worker keeps the original binding for vault encryption. Unset build passwords are supported and a short supplied password fails before compilation. The guide uses no service or shared quota.
+
+First-run onboarding opens after the owner unlocks an unconnected GradeViewer. It guides Schoology connection, previews theme and grade order, and offers installation. **Settings → Preferences** adds both grade orders, card density, and a desktop grid or list. The default prioritizes percentages with smaller reported letters when available. Course and period summaries use the same preference, and letter-only grades remain visible.
+
+Strict TypeScript, a production build without `APP_PASSWORD`, 466 unit tests, 48 Chromium CI checks, 47 full WebKit checks, and Wrangler dry-run passed locally. Synthetic browser checks exercised setup-code rotation and rejection, guided Schoology connection, grade order, and optional install. Both browsers verified the offline helper’s 11/12-character boundary, local code generation, and copy controls at 320px. The live Cloudflare setup form, school sign-in, and physical devices still need independent acceptance. Feature work remains outside production.
+
 ## Course detail grades — v0.2.11 (December 3, 2026)
 
 My grades and the sidebar show percentages, with a dash when a course reports only a letter. Course and period summaries show the percentage above the letter. Schoology and Infinite Campus summaries use a reported letter when available and otherwise use the same rounded Dublin scale as semester GPA. A letter-only grade remains visible in course details. Carmen uses its reported letter.

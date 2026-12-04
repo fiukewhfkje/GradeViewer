@@ -83,6 +83,10 @@ dialog:has(.setup-guide) {
   padding-block: 4px;
 }
 
+.setup-guide .setup-theme {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .setup-finish {
   display: flex;
   align-items: center;
