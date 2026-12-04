@@ -56,7 +56,7 @@ Open and bookmark the address that starts with `https://gradeviewer.` and ends w
 
 ### 3. Verify ownership and choose a password
 
-In GradeViewer, select **Verify with GitHub**. Submit the prefilled issue in your private copy, then return to the same GradeViewer tab. Choose your app password (12 to 256 characters) and select **Save password and continue**.
+In GradeViewer, select **Verify with GitHub**. Click **Create** on the prefilled GitHub issue, then return to the same GradeViewer tab. Choose your app password (12 to 256 characters) and select **Save password and continue**.
 
 ### 4. Connect Schoology
 
