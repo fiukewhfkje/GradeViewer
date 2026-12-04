@@ -20,7 +20,9 @@ Open **Workers & Pages → Create application → From Git repository → Connec
 
 If GitHub shows an **Authorize** screen, confirm you’re signed into the account that owns your copy. If GitHub then asks you to install the Cloudflare app, select **Only select repositories** and grant access to `gradeviewer`. Back in Cloudflare, select that repository to open its build settings. If your account or repo is missing, use **Add GitHub account**.
 
-Use GitHub’s copy icon on each block to fill in the matching Cloudflare field.
+#### Fill in the build form
+
+Start at the top of the form. Use the copy icon on each code block to copy the value for that field.
 
 **Project name**
 
@@ -28,26 +30,27 @@ Use GitHub’s copy icon on each block to fill in the matching Cloudflare field.
 gradeviewer
 ```
 
-**Deploy command**
+Leave **Build command** blank. Enter this in **Deploy command**.
 
 ```bash
 npm run build && npm run deploy
 ```
 
-**Advanced settings → Path**
+Leave **Preview command** at its default (`npx wrangler preview`). Turn **Enable Preview builds** off and leave **Protect with Cloudflare Access** off.
+
+Open **Advanced settings → Path**. Select and delete the default `/`, then enter exactly this value.
 
 ```text
 web
 ```
 
-| Cloudflare field | Setting |
-| --- | --- |
-| Build command | Leave blank |
-| Build variables and secrets | Leave empty for a new install |
-| Enable Preview builds | Off |
-| Protect with Cloudflare Access | Off |
+Leave **Build variables and secrets** empty, then click **Deploy**. If Cloudflare asks you to choose a `workers.dev` subdomain, choose an available name and continue.
 
-Click **Deploy** and open the `workers.dev` address Cloudflare gives you. Choose a subdomain if prompted.
+#### Find your GradeViewer URL
+
+Wait for the deployment to succeed. In Cloudflare, open **Workers & Pages → gradeviewer → Domains** and look for the `workers.dev` address. If your dashboard groups domains under Settings, open **Settings → Domains & Routes**.
+
+Open and bookmark the address that starts with `https://gradeviewer.` and ends with `.workers.dev`. That’s where you’ll verify ownership and choose your password.
 
 ### 3. Verify ownership and choose a password
 
