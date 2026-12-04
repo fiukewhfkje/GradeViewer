@@ -2,7 +2,7 @@
 
 ## GitHub owner verification — December 4, 2026
 
-New personal copies deploy without a password or setup code. Both READMEs and the optional setup helper call out the empty Cloudflare build settings and the in-app password step. On first launch, **Verify with GitHub** opens a prefilled issue in the owner’s private repository. Its workflow sends a signed proof scoped to the Worker and the initiating browser. GradeViewer then accepts the permanent password in the app and opens the guided Schoology connection and appearance setup. It rejects passwords under 12 characters before submitting. Each installation uses its owner’s Cloudflare account. Existing installs keep their passwords, sessions, and encrypted connections.
+New personal copies deploy without a password or setup code. Both READMEs provide copyable Cloudflare settings and explain the in-app password step. On first launch, **Verify with GitHub** opens a prefilled issue in the owner’s private repository. Its workflow sends a signed proof scoped to the Worker and the initiating browser. GradeViewer then accepts the permanent password in the app and opens the guided Schoology connection and appearance setup. It rejects passwords under 12 characters before submitting. Each installation uses its owner’s Cloudflare account. Existing installs keep their passwords, sessions, and encrypted connections.
 
 Live acceptance used an actual private GitHub template copy and a separate Cloudflare Worker deployed without `APP_PASSWORD`. The first run verified ownership but failed when Cloudflare rejected the native PBKDF2 call. A portable PBKDF2 implementation keeps the same 600,000 iterations and produces the same verifier for existing passwords. The corrected live run accepted the GitHub proof, rejected password setup from a different browser, validated the minimum length before sending a request, opened Schoology connection setup, unlocked a second browser, and verified a password change. The test used no school credentials. [Cloudflare runtime issue](https://github.com/cloudflare/workerd/issues/1346).
 
@@ -10,7 +10,7 @@ The production build, 468 unit tests, Chromium and WebKit browser suites, Wrangl
 
 ## First-run setup and appearance — December 4, 2026
 
-The README and optional offline helper document the private GitHub copy and a single Cloudflare deploy command for each owner’s Worker. The password step moved into the app with GitHub owner verification. Legacy deployments still reject a short supplied `APP_PASSWORD` before compilation.
+The README documents the private GitHub copy and a single Cloudflare deploy command for each owner’s Worker. The password step moved into the app with GitHub owner verification. Legacy deployments still reject a short supplied `APP_PASSWORD` before compilation.
 
 First-run onboarding uses the standard dialog, Schoology form, and the same theme and grade-display controls as **Settings → Preferences**. Preferences uses the app's rows, icons, and selects for grade order, card density, and desktop grid or list. The selects stack below their labels in narrow cards and retain 44px tap targets in WebKit. Backdrop taps preserve drafted Schoology credentials. Failed verification restores focus to the connection action, and closing installation help from onboarding returns focus to the Grades heading. The default prioritizes percentages with smaller reported letters when available. Course and period summaries use the same preference, and letter-only grades remain visible.
 
