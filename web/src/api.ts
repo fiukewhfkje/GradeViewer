@@ -43,7 +43,7 @@ export interface PortalStatus {
   cooldown?: number;
 }
 export interface Status {
-  ownerSetup?: { url: string; verified: boolean };
+  needsPassword?: true;
   updateDispatch?: UpdateDispatchInfo;
   schoologyVisibility?: SchoologyVisibility;
   portals?: { campus?: PortalStatus; carmen?: PortalStatus };
@@ -165,7 +165,8 @@ const messages: Record<string, string> = {
   networkUnavailable: offlineMessage,
   unlockRequired: "Unlock your app in Settings.",
   incorrectAppPassword: "That app password was not accepted.",
-  ownerProofRequired: "Verify your GitHub account again to continue setup.",
+  passwordSetupRequired: "Choose an app password to continue.",
+  passwordAlreadySet: "An app password is already set. Unlock GradeViewer to continue.",
   githubAuthorizationUnavailable: "Couldn’t connect to GitHub. Try again.",
   loginLimited: "Too many attempts. Please wait before trying again.",
   deploymentPasswordRequired:

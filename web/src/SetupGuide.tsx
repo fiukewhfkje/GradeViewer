@@ -10,7 +10,6 @@ export function SetupGuide({
   updateStep,
   openUpdates,
   connectUpdates,
-  updatesConnected,
   close,
   openCarmen,
   install,
@@ -22,7 +21,6 @@ export function SetupGuide({
   updateStep: boolean;
   openUpdates?: () => void;
   connectUpdates?: () => void;
-  updatesConnected?: boolean;
   close: () => void;
   openCarmen: () => void;
   install: () => void;
@@ -45,24 +43,6 @@ export function SetupGuide({
       guide.querySelector<HTMLButtonElement>("form > button.primary")?.focus();
   }, [busy, connected]);
 
-  const finish = (
-    <>
-      <button
-        className={
-          updateStep && connectUpdates ? "secondary full" : "primary full"
-        }
-        onClick={close}
-      >
-        {connected ? "View my grades" : "Finish setup"}
-      </button>
-      {connected && (
-        <button className="secondary full" onClick={install}>
-          Add to Home Screen
-        </button>
-      )}
-    </>
-  );
-
   return (
     <Dialog title={title} close={close} dismissible={!busy}>
       <section
@@ -77,31 +57,28 @@ export function SetupGuide({
       >
         {updateStep ? (
           <>
-            {updatesConnected ? (
-              <p role="status">
-                GitHub connected. You can start updates from Settings.
-              </p>
-            ) : (
-              <p>
-                GradeViewer checks for updates every night. Connect GitHub
-                if you’d like to start updates from Settings.
-              </p>
-            )}
+            <p>
+              GradeViewer checks for updates every night. Connect GitHub if
+              you’d like to start updates from Settings.
+            </p>
             {connectUpdates && (
               <button className="primary full" onClick={connectUpdates}>
                 Connect GitHub
               </button>
             )}
-            {finish}
+            <button
+              className={connectUpdates ? "secondary full" : "primary full"}
+              onClick={install}
+            >
+              {connectUpdates ? "Connect later" : "Continue"}
+            </button>
           </>
         ) : connected ? (
           <>
             <AppearanceSettings appearance={appearance} duringSetup />
-            {openUpdates ? (
-              <button className="primary full" onClick={openUpdates}>
-                Continue
-              </button>
-            ) : finish}
+            <button className="primary full" onClick={openUpdates ?? install}>
+              Continue
+            </button>
           </>
         ) : (
           <>

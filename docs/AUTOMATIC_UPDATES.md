@@ -2,9 +2,9 @@
 
 ## Initial setup
 
-Use the [README steps](../README.md) to create a private GitHub template copy and connect it to Cloudflare with **Advanced settings → Path** set to `web`. Keep the default branch and turn preview builds off. Open your `gradeviewer` Worker after it deploys, verify ownership through the GitHub request and choose the app password in GradeViewer. Leave GitHub Actions and Issues enabled on your copy. Existing Workers that used `APP_PASSWORD` should keep that runtime secret for vault encryption.
+Use the [README steps](../README.md) to create a private GitHub template copy and connect it to Cloudflare with **Advanced settings → Path** set to `web`. Keep the default branch and turn preview builds off. Open your `gradeviewer` Worker after it deploys, choose the app password in GradeViewer and leave GitHub Actions enabled on your copy. Existing Workers that used `APP_PASSWORD` should keep that runtime secret for vault encryption.
 
-GitHub template generation copies the root `gradeviewer-update.yml` and `gradeviewer-owner.yml` workflows. The updater starts on the initial push and owner verification runs when the owner submits the request. Copies already set up with a password can keep using it. The full PWA verification workflow is restricted to the official source repository, so copied installations do not spend runner time on maintainer CI.
+GitHub template generation copies the root `gradeviewer-update.yml` workflow. It starts on the initial push. Copies already set up with a password can keep using it. The full PWA verification workflow is restricted to the official source repository, so copied installations do not spend runner time on maintainer CI.
 
 ### README in personal copies
 

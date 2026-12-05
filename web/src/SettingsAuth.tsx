@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -12,7 +11,6 @@ import {
   RequestError,
   requestFeedback,
   type RequestFeedback,
-  type Status,
 } from "./api";
 import { Dialog } from "./Dialogs";
 import { useDisclosureMotion } from "./useDisclosureMotion";
@@ -29,93 +27,16 @@ function AuthNotice({ feedback }: { feedback: RequestFeedback }) {
   );
 }
 
-export function OwnerSetup({
-  setup,
-  onCheck,
+export function ChoosePassword({
   onComplete,
+  onAlreadySet,
 }: {
-  setup: NonNullable<Status["ownerSetup"]>;
-  onCheck: () => Promise<void>;
   onComplete: (keyboard: boolean) => Promise<void>;
+  onAlreadySet: () => Promise<void>;
 }) {
-  const [started, setStarted] = useState(0);
-  const [waiting, setWaiting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RequestFeedback>();
   const keyboard = useRef(false);
-  const check = useEffectEvent(onCheck);
-  useEffect(() => {
-    if (!started || setup.verified) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      if (document.visibilityState === "visible") await check().catch(() => {});
-      if (stopped) return;
-      if (Date.now() - started < 120_000) timer = setTimeout(poll, 3000);
-      else setWaiting(false);
-    }
-    timer = setTimeout(poll, 3000);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [started, setup.verified]);
-
-  if (!setup.verified)
-    return (
-      <div className="owner-setup">
-        <p>
-          Confirm you own this GradeViewer copy so you can set its app password.
-        </p>
-        <p>
-          GitHub opens a form titled{" "}
-          <strong>Verify GradeViewer ownership</strong>. Click{" "}
-          <strong>Create</strong> (or <strong>Submit new issue</strong>), then
-          return to this tab.
-        </p>
-        <a
-          className="primary full"
-          href={setup.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => {
-            setError(undefined);
-            setStarted(Date.now());
-            setWaiting(true);
-          }}
-        >
-          Verify with GitHub <ExternalLink size={16} aria-hidden="true" />
-        </a>
-        {started > 0 && (
-          <>
-            <p className="muted" role="status">
-              {waiting
-                ? "Once you submit the issue on GitHub, GradeViewer will open the password screen here."
-                : "If you already submitted the issue, select Check verification. If the link failed, check that Issues and Actions are enabled in your private repository."}
-            </p>
-            <button
-              className="secondary full"
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                setError(undefined);
-                try {
-                  await onCheck();
-                } catch (failure) {
-                  setError(requestFeedback(failure));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              {busy ? "Checking…" : "Check verification"}
-            </button>
-          </>
-        )}
-        {error && <AuthNotice feedback={error} />}
-      </div>
-    );
 
   return (
     <form
@@ -146,20 +67,15 @@ export function OwnerSetup({
           setError(requestFeedback(failure));
           if (
             failure instanceof RequestError &&
-            (failure.code === "ownerProofRequired" ||
-              failure.code === "unlockRequired")
+            failure.code === "passwordAlreadySet"
           ) {
-            setStarted(0);
-            await onCheck().catch(() => {});
+            await onAlreadySet().catch(() => {});
           }
         } finally {
           setBusy(false);
         }
       }}
     >
-      <p role="status">
-        GitHub verified. Choose the password you’ll use to unlock GradeViewer.
-      </p>
       <label>
         App password
         <input

@@ -11,7 +11,7 @@ function buildPassword(environment) {
   const password = environment.APP_PASSWORD;
   if (password && password.length < 12)
     throw new Error(
-      "APP_PASSWORD must be at least 12 characters. For a new GitHub-verified install, remove APP_PASSWORD from Cloudflare’s build variables and set your password in GradeViewer after deployment.",
+      "APP_PASSWORD must be at least 12 characters. For a new install, remove APP_PASSWORD from Cloudflare’s build variables and set your password in GradeViewer after deployment.",
     );
   return password;
 }

@@ -52,19 +52,17 @@ If the build fails, open the failed build’s logs in Cloudflare and start with 
 
 Wait for the deployment to succeed. In Cloudflare, open **Workers & Pages → gradeviewer → Domains** and look for the `workers.dev` address. If your dashboard groups domains under Settings, open **Settings → Domains & Routes**.
 
-Open and bookmark the address that starts with `https://gradeviewer.` and ends with `.workers.dev`. That’s where you’ll verify ownership and choose your password.
+Open the address that starts with `https://gradeviewer.` and ends with `.workers.dev`. Set your password right after deployment, then bookmark your address.
 
-### 3. Verify ownership and choose a password
+### 3. Choose your password
 
-1. In GradeViewer, select **Verify with GitHub**. GitHub opens an issue titled **Verify GradeViewer ownership** in your private `gradeviewer` repository. Sign in as the account that created the copy.
-2. Leave the title and link as filled in. Click **Create** (or **Submit new issue**), then return to the same GradeViewer tab. GitHub Actions checks ownership and opens the password form. If the page is still waiting, select **Check verification**.
-3. Choose your app password (12 to 256 characters) and select **Save password and continue**. [See the first-run screens](docs/SETUP_WALKTHROUGH.md#new-installation).
+Enter an app password of 12 to 256 characters and select **Save password and continue**. Your Worker accepts the first password only once. Finish this step before sharing your website address. [See the first-run screens](docs/SETUP_WALKTHROUGH.md#new-installation).
 
 ### 4. Finish setup in GradeViewer
 
 1. In **Connect your grades**, select **Get my Schoology keys**, sign in, and generate a key if needed. Paste the API key and secret into GradeViewer and select **Connect Schoology**.
-2. Under **Appearance**, choose your theme and grade order. Select **Continue** to see the optional **App updates** step. Choose **Connect GitHub** to start updates from Settings, or finish setup and open your grades. Nightly updates are already on.
-3. To install GradeViewer on your phone, use **Settings → Add to Home Screen**.
+2. Under **Appearance**, choose your theme and grade order. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start updates from Settings or **Connect later**. Nightly updates are already on.
+3. On **Add to Home Screen**, follow the steps for your phone or select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
 
 ## Use GradeViewer
 

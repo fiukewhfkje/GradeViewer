@@ -147,7 +147,7 @@ import {
 } from "./GradePrimitives";
 import { ScoreDialog, Dialog, type Modal, type ScenarioEdit } from "./Dialogs";
 import { FinalCalculator } from "./FinalCalculator";
-import { Connection, OwnerSetup, PasswordChange, Unlock } from "./SettingsAuth";
+import { ChoosePassword, Connection, PasswordChange, Unlock } from "./SettingsAuth";
 import { SetupGuide } from "./SetupGuide";
 
 const setupPreference = "gradeviewer:setup-seen";
@@ -244,6 +244,7 @@ export default function App() {
       carmen: { opened: false },
     }),
     [install, setInstall] = useState<"settings" | "setup">(),
+    closeInstall = useRef<(immediate?: boolean) => void>(undefined),
     [prompt, setPrompt] = useState<InstallEvent>(),
     [copied, setCopied] = useState(false),
     [siteCopyMessage, setSiteCopyMessage] = useState(""),
@@ -452,7 +453,7 @@ export default function App() {
     setChangingPassword(false);
     dismissScoreDialog();
     setStatus(
-      remote?.ownerSetup ? remote : { authenticated: false, connected: false },
+      remote?.needsPassword ? remote : { authenticated: false, connected: false },
     );
     setTab("profile");
   }
@@ -2520,12 +2521,11 @@ export default function App() {
     if (next === "carmen") {
       disclose("carmen", true);
       nextFocus.current = ".settings-provider:has(.carmen-label) > summary";
-    } else if (schoologyConnected) {
-      setTab("grades");
-      if (next === "install") setInstall("setup");
-      else nextFocus.current = "h1";
     } else {
-      nextFocus.current = "#connections-heading";
+      if (schoologyConnected) setTab("grades");
+      if (next === "install") setInstall("setup");
+      else
+        nextFocus.current = schoologyConnected ? "h1" : "#connections-heading";
     }
   }
   const canRefresh =
@@ -2639,6 +2639,36 @@ export default function App() {
       )}
     </aside>
   );
+  if (locked && status?.needsPassword) {
+    return (
+      <div className="app-scroll" ref={app}>
+        <div className="app settings-screen">
+          <main className="profile" ref={content}>
+            <header>
+              <h1 ref={heading} tabIndex={-1}>
+                Choose a password
+              </h1>
+            </header>
+            <div className="settings-layout">
+              <div className="settings-card">
+                <ChoosePassword
+                  onComplete={openAfterUnlock}
+                  onAlreadySet={async () => {
+                    const remote = await api<Status>("status");
+                    if (remote.authenticated) await openAfterUnlock(false);
+                    else if (!remote.needsPassword) {
+                      setError(requestFeedback(new RequestError("passwordAlreadySet")));
+                      setStatus((current) => (current?.needsPassword ? remote : current));
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    );
+  }
   return (
     <>
       <div
@@ -2864,11 +2894,7 @@ export default function App() {
                       <div className="settings-column settings-connections">
                         {locked ? (
                           <section className="settings-group">
-                            <h2>
-                              {status?.ownerSetup
-                                ? "Set up GradeViewer"
-                                : "Unlock GradeViewer"}
-                            </h2>
+                            <h2>Unlock GradeViewer</h2>
                             <div className="settings-card">
                               <div
                                 className="connection-card-surface"
@@ -2878,28 +2904,12 @@ export default function App() {
                                   <div className="connection-card-surface-fill" />
                                 </div>
                               </div>
-                              {status?.ownerSetup ? (
-                                <OwnerSetup
-                                  setup={status.ownerSetup}
-                                  onComplete={openAfterUnlock}
-                                  onCheck={async () => {
-                                    const remote = await api<Status>("status");
-                                    if (remote.authenticated)
-                                      await openAfterUnlock(false);
-                                    else
-                                      setStatus((current) =>
-                                        current?.ownerSetup ? remote : current,
-                                      );
-                                  }}
-                                />
-                              ) : (
-                                <Unlock
-                                  onUnlock={async (password, keyboard) => {
-                                    await api("login", { password });
-                                    await openAfterUnlock(keyboard);
-                                  }}
-                                />
-                              )}
+                              <Unlock
+                                onUnlock={async (password, keyboard) => {
+                                  await api("login", { password });
+                                  await openAfterUnlock(keyboard);
+                                }}
+                              />
                             </div>
                           </section>
                         ) : (
@@ -3630,7 +3640,6 @@ export default function App() {
           updateStep={setup === "updates"}
           openUpdates={canConnectSetupUpdates ? () => setSetup("updates") : undefined}
           connectUpdates={canConnectSetupUpdates ? connectGitHubUpdates : undefined}
-          updatesConnected={githubUpdates?.connected}
           close={() => finishSetup()}
           openCarmen={() => finishSetup("carmen")}
           install={() => finishSetup("install")}
@@ -3692,7 +3701,8 @@ export default function App() {
               workflowUrl: githubUpdate.workflowUrl,
               github: { ...githubUpdate.github, connected: true },
             };
-            if (setup !== "updates") nextFocus.current = ".update-action";
+            if (setup === "updates") finishSetup("install");
+            else nextFocus.current = ".update-action";
             setUpdateDispatch(dispatch);
             setGitHubUpdate(undefined);
             setUpdateMessage("GitHub connected.");
@@ -3703,10 +3713,15 @@ export default function App() {
       {install && (
         <Dialog
           title="Add to Home Screen"
+          closeRef={closeInstall}
           close={() => {
             setInstall(undefined);
-            if (install === "setup")
-              heading.current?.focus({ preventScroll: true });
+            if (install === "setup") {
+              const connections = content.current?.querySelector<HTMLElement>(
+                "#connections-heading",
+              );
+              (connections ?? heading.current)?.focus({ preventScroll: true });
+            }
           }}
         >
           <div className="install-shell">
@@ -3746,6 +3761,14 @@ export default function App() {
                 history and local edits.
               </p>
             </div>
+            {install === "setup" && (
+              <button
+                className="primary full"
+                onClick={() => closeInstall.current?.()}
+              >
+                {schoologyConnected ? "View my grades" : "Finish setup"}
+              </button>
+            )}
           </div>
         </Dialog>
       )}

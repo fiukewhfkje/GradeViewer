@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
 import { createHmac, pbkdf2Sync } from "node:crypto";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import {
   seal,
   unseal,
@@ -345,19 +344,12 @@ function harness() {
   };
 }
 
-it("requires the deploying GitHub owner and the initiating browser to set a first password", async () => {
+it("sets one first password for a new personal Worker and preserves it across restarts", async () => {
   vi.stubGlobal("__GRADEVIEWER_REPO__", "synthetic-owner/gradeviewer");
-  vi.stubGlobal("__GRADEVIEWER_BRANCH__", "main");
   try {
     const h = harness();
     delete h.env.APP_PASSWORD;
     const origin = "https://gradeviewer-setup-test.synthetic-owner.workers.dev";
-    const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
-    const jwk = { ...(await exportJWK(publicKey)), kid: "fixture-key" };
-    h.respond((request) => {
-      expect(request.url).toBe("https://token.actions.githubusercontent.com/.well-known/jwks");
-      return Response.json({ keys: [jwk] });
-    });
     let key = "";
     h.env.VAULT = {
       idFromName: (name: string) => name,
@@ -370,61 +362,43 @@ it("requires the deploying GitHub owner and the initiating browser to set a firs
     } as unknown as DurableObjectNamespace;
     const send = (path: string, options?: RequestInit) =>
       h.fetch(new Request(origin + "/api/" + path, options));
-    const open = await send("status");
-    const privateCookie = open.headers.getSetCookie()[0];
-    const browser = privateCookie.split(";")[0];
-    expect(privateCookie).toContain("Secure; HttpOnly; SameSite=Strict");
-    const { ownerSetup } = await open.json<Status>();
-    expect(ownerSetup?.verified).toBe(false);
-    const target = new URL(new URL(ownerSetup!.url).searchParams.get("body")!);
-    expect(target.origin).toBe(origin);
-    expect(target.href).not.toContain(browser.split("=")[1]);
-
-    const finish = (cookie: string, chosen: string) => send("setup/finish", {
-      method: "POST",
-      headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ password: chosen }),
-    });
-    const claims = {
-      repository: "synthetic-owner/gradeviewer",
-      repository_visibility: "private",
-      actor: "synthetic-owner",
-      actor_id: "123",
-      repository_owner_id: "123",
-      event_name: "issues",
-      ref: "refs/heads/main",
-      workflow_ref: "synthetic-owner/gradeviewer/.github/workflows/gradeviewer-owner.yml@refs/heads/main",
-    };
-    const proof = async (payload = claims, audience = target.href) => {
-      const token = await new SignJWT(payload)
-        .setProtectedHeader({ alg: "RS256", kid: jwk.kid })
-        .setIssuer("https://token.actions.githubusercontent.com")
-        .setAudience(audience)
-        .setIssuedAt()
-        .setExpirationTime("5m")
-        .sign(privateKey);
-      return h.fetch(new Request(target, {
+    const post = (path: string, data: unknown, requestOrigin = origin) =>
+      send(path, {
         method: "POST",
-        headers: { Authorization: "Bearer " + token },
-      }));
-    };
-    expect((await finish(browser, password)).status).toBe(403);
-    expect((await proof({ ...claims, actor_id: "456" })).status).toBe(403);
-    expect((await proof({ ...claims, repository: "another-owner/gradeviewer" })).status).toBe(403);
-    expect((await proof({ ...claims, workflow_ref: claims.workflow_ref.replace("owner.yml", "another.yml") })).status).toBe(403);
-    expect((await proof(claims, target.href + "wrong")).status).toBe(403);
-    expect((await proof()).status).toBe(200);
-    expect((await finish("", password)).status).toBe(403);
-    expect((await finish(browser, "a".repeat(11))).status).toBe(400);
-    const saved = await finish(browser, password);
-    expect(saved.status).toBe(200);
-    expect(saved.headers.getSetCookie()).toHaveLength(2);
-    const session = saved.headers.getSetCookie()[0].split(";")[0];
+        headers: { Origin: requestOrigin, "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+
+    const open = await send("status");
+    expect(await open.json<Status>()).toEqual({
+      authenticated: false,
+      connected: false,
+      needsPassword: true,
+    });
+    expect(open.headers.has("Set-Cookie")).toBe(false);
+    expect((await post("login", { password })).status).toBe(403);
+    expect((await post("setup/finish", { password }, "https://other.test")).status).toBe(403);
+    expect((await post("setup/finish", { password: "a".repeat(11) })).status).toBe(400);
+    expect(h.values.has("vault")).toBe(false);
+
+    const choices = [password, "different-synthetic-password"];
+    const attempts = await Promise.all(
+      choices.map((chosen) => post("setup/finish", { password: chosen })),
+    );
+    const winner = attempts.findIndex((attempt) => attempt.status === 200);
+    expect(attempts.map((attempt) => attempt.status).sort()).toEqual([200, 409]);
+    const sessionCookie = attempts[winner].headers.get("Set-Cookie")!;
+    expect(sessionCookie).toContain("Secure; HttpOnly; SameSite=Strict");
+    const session = sessionCookie.split(";")[0];
+
     h.restart();
     expect(await (await send("status", { headers: { Cookie: session } })).json())
       .toMatchObject({ authenticated: true, connected: false });
-    expect((await proof()).status).toBe(403);
-    expect((await finish(browser, "different-password")).status).toBe(401);
+    expect(await (await send("status")).json<Status>())
+      .not.toHaveProperty("needsPassword");
+    expect((await post("setup/finish", { password: "third-synthetic-password" })).status).toBe(409);
+    expect((await post("login", { password: choices[1 - winner] })).status).toBe(401);
+    expect((await post("login", { password: choices[winner] })).status).toBe(200);
   } finally {
     vi.unstubAllGlobals();
   }

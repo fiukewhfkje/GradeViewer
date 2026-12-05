@@ -22,7 +22,6 @@
     "@noble/hashes": "^2.4.0",
     "http-link-header": "^1.1.4",
     "idb": "^8.0.3",
-    "jose": "^6.2.19",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

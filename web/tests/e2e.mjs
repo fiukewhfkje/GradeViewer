@@ -515,11 +515,19 @@ try {
       await view.getByRole("button", { name: "Unlock app", exact: true }).click();
       await view.getByRole("button", { name: "Skip grades", exact: true }).click();
       const updates = view.getByRole("dialog", { name: "App updates", exact: true });
+      assert.equal(await updates.getByRole("button", { name: "Add to Home Screen" }).count(), 0);
       await updates.screenshot({ path: directory + "/setup-app-updates.png" });
       await updates.getByRole("button", { name: "Connect GitHub", exact: true }).click();
       await view.getByRole("dialog", { name: "Connect GitHub", exact: true }).waitFor();
       await view.keyboard.press("Escape");
-      await updates.getByRole("button", { name: "Finish setup", exact: true }).click();
+      await updates.getByRole("button", { name: "Connect later", exact: true }).click();
+      const installLater = view.getByRole("dialog", { name: "Add to Home Screen" });
+      await installLater.getByRole("button", { name: "Finish setup", exact: true }).click();
+      await installLater.waitFor({ state: "hidden" });
+      assert.equal(
+        await view.evaluate(() => document.activeElement?.id),
+        "connections-heading",
+      );
       await view.getByLabel("Schoology API key", { exact: true }).waitFor();
       await view.locator(".app-update-row").getByRole("button", { name: "Connect GitHub", exact: true }).waitFor();
       assert.equal(await view.getByText("Set up", { exact: true }).count(), 3);
@@ -595,11 +603,11 @@ try {
     );
     await gradeDisplay.selectOption("percent");
     await page.screenshot({ path: directory + "/setup-appearance.png" });
-    await setup.getByRole("button", { name: "Add to Home Screen", exact: true }).click();
+    await setup.getByRole("button", { name: "Continue", exact: true }).click();
     const install = page.getByRole("dialog", { name: "Add to Home Screen" });
     await install.waitFor();
     await page.screenshot({ path: directory + "/setup-install.png" });
-    await page.keyboard.press("Escape");
+    await install.getByRole("button", { name: "View my grades", exact: true }).click();
     await install.waitFor({ state: "hidden" });
     assert.ok(
       await page.evaluate(
@@ -5346,6 +5354,7 @@ try {
         await blank
           .getByRole("button", { name: "Connect Schoology", exact: true })
           .click();
+        await blank.getByRole("button", { name: "Continue", exact: true }).click();
         await blank.getByRole("button", { name: "View my grades", exact: true }).click();
         await blank.locator(".courses").waitFor();
         assert.equal(await blank.locator(".courses .course").count(), 5);
@@ -5599,8 +5608,10 @@ try {
           await quiet
             .getByRole("button", { name: "Connect Schoology", exact: true })
             .click();
-          if (!status.account)
+          if (!status.account) {
+            await quiet.getByRole("button", { name: "Continue", exact: true }).click();
             await quiet.getByRole("button", { name: "View my grades", exact: true }).click();
+          }
         }
         await quiet.locator(".courses").waitFor();
         const ready = () =>

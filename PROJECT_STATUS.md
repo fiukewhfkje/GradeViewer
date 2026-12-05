@@ -1,5 +1,13 @@
 # Project status
 
+## Password-first onboarding
+
+New personal Workers open directly to **Choose a password** after deployment. The first successful save claims the Worker, so the setup guide asks owners to set the password before sharing the address. The Durable Object serializes the initial write, and later submissions cannot change it. The first password is validated in the browser and on the Worker. The signed GitHub source updater and the separate optional connection for on-demand updates continue to work.
+
+The **App updates** step offers **Connect GitHub** and **Connect later**. Both paths lead to **Add to Home Screen**. The last screen lets the user finish in the browser and returns keyboard focus to Grades or Connections. Both READMEs and the walkthrough show the new sequence.
+
+Local checks exercised a fresh Worker in Chromium and WebKit, including first-password validation, synthetic Schoology grades, optional GitHub approval or deferral, and unlock in a second browser. The Worker regression covers two concurrent first submissions, rejection of the losing password, and preservation across a restart. The password-free production build, 469 unit tests, 48 Chromium and 47 WebKit checks, Wrangler dry-run, and 111-file release packaging passed. A fresh Cloudflare deployment and physical-phone setup still need acceptance.
+
 ## One-reload updates and GitHub connection — December 4, 2026
 
 An update accepted at an app URL with a query string could reload older HTML from the network and offer the same update again. The service worker now serves the active cached shell for app navigations with query strings. The regression checks Settings activation, the unchanged URL, the Grades banner, and an up-to-date check after one reload.
@@ -28,7 +36,7 @@ The production build, 468 unit tests, 48 Chromium browser checks, 47 WebKit brow
 
 When **Check for updates** confirms a newer release for the installed version, a transient service-worker check failure leaves the GitHub update option available. The browser regression injects that failure and checks the workflow link.
 
-## GitHub owner verification — December 4, 2026
+## Prior GitHub owner verification — December 4, 2026
 
 A dashboard walkthrough reached the Cloudflare build settings from a private template copy. The setup guide now names GitHub authorization and repository access as separate prompts. Both READMEs now spell out the default Preview command, replacing the default root path, the automatic build token, how to read build failures, and where to find the Worker URL. The test account deployed through the Cloudflare dashboard. Headless Chromium submitted the prefilled GitHub issue, verified that only the initiating browser could set the first password, rejected a short password before submission, unlocked a fresh browser, and confirmed that a password change invalidated the old password.
 
