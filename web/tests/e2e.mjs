@@ -3419,6 +3419,9 @@ try {
         await page
           .getByRole("button", { name: "Settings", exact: true })
           .click();
+        await page
+          .getByRole("button", { name: "Lock app", exact: true })
+          .waitFor();
       };
       try {
         const login = await updatesContext.request.post(base + "/api/login", {
