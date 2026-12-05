@@ -5947,7 +5947,10 @@ try {
         await resetDialog.getByRole("alert").waitFor();
         assert.equal((await (await other.request.get(base + "/api/status")).json()).schoologyConnected, true);
         await resetPassword.fill(next);
-        await confirmReset.click();
+        await Promise.all([
+          returning.waitForNavigation({ waitUntil: "domcontentloaded" }),
+          confirmReset.click(),
+        ]);
         await returning.getByRole("heading", { name: "Choose a password", exact: true }).waitFor();
         assert.equal((await login(current.request, next)).status(), 403);
         assert.equal((await current.request.post(base + "/api/setup/finish", {
@@ -5956,8 +5959,18 @@ try {
         })).status(), 403);
         await returning.evaluate(() => localStorage.setItem("gradeviewer:setup-seen", "1"));
         await returning.reload();
-        await returning.getByLabel("App password", { exact: true }).fill("synthetic-fresh-password-after-reset");
-        await returning.getByRole("button", { name: "Save password and continue", exact: true }).click();
+        await returning
+          .getByRole("heading", { name: "Choose a password", exact: true })
+          .waitFor();
+        const appPassword = returning.getByLabel("App password", { exact: true });
+        await appPassword.fill("synthetic-fresh-password-after-reset");
+        const [firstPassword] = await Promise.all([
+          returning.waitForResponse(
+            (response) => new URL(response.url()).pathname === "/api/setup/finish",
+          ),
+          returning.getByRole("button", { name: "Save password and continue", exact: true }).click(),
+        ]);
+        assert.equal(firstPassword.status(), 200, "the resetting browser can set its new password");
         const newSetup = returning.getByRole("dialog", { name: "Connect your grades" });
         await newSetup.getByRole("button", { name: "Skip grades", exact: true }).click();
         const installGuide = returning.getByRole("dialog", { name: "Add to Home Screen" });

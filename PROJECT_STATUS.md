@@ -10,6 +10,8 @@ Saving the first password explicitly starts onboarding, including when the brows
 
 Stable release archives carry a prebuilt app and Worker inside the existing signed package. Each private copy uses its current Cloudflare build connection and per-copy bindings. The build reuses the artifact when the source matches, and the Worker falls back to bundling when build settings differ. The isolated package replay restored the frontend in 0.203 seconds compared with 3.967 seconds from source. The Worker also passed a prebuilt Wrangler dry-run. Settings checks for a live deployment every three seconds after GitHub finishes.
 
+Headless desktop Chromium on a disposable Worker verified that the first password opens onboarding even with a saved setup-complete flag. The first save opened onboarding in 2.227 seconds, data reset returned to the password screen in 1.770 seconds, and the replacement password opened onboarding in 1.836 seconds. Reset revoked the second browser’s session and rejected its attempt to choose the replacement password. The local browser tests used synthetic Schoology data to verify stored grades were cleared. The disposable Worker was deleted.
+
 ## Release-time auto-updates
 
 A completed GitHub connection from Settings or first-run setup now checks for a released update and starts deployment if the copy is behind. Owners can still choose **Connect later** and receive the nightly update. Browser verification covers both **Check → Connect GitHub** and direct connection from Settings.
