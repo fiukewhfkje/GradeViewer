@@ -4,7 +4,7 @@ Settings omits the global connectivity banner on open. Individual provider statu
 
 ## Build preflight and first-run presentation
 
-Cloudflare builds stop before upload when the GradeViewer deploy command is bypassed, the GitHub checkout is missing, the app build is stale or missing, or the build password is too short. The README maps common Cloudflare errors to fields and explains how to retry a build or roll back a deployed version.
+Cloudflare builds stop before upload when the GradeViewer deploy command is bypassed, the GitHub checkout or current build artifacts are missing, the Worker configuration is incompatible, or a password or Schoology credential is put in build variables. A fresh installation chooses its app password inside GradeViewer. The README maps common errors to fields and explains how to retry a build or roll back a deployed version. Cloudflare and npm still report errors that occur before a project script starts.
 
 The HTML includes a responsive loading shell before JavaScript starts. First-password setup uses a vertically and horizontally centered card. Each first-run step stays in a dedicated setup view until completion, including the install step, and a browser reload resumes an unfinished setup.
 

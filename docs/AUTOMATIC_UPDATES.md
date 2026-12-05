@@ -2,7 +2,7 @@
 
 ## Initial setup
 
-Use the [README steps](../README.md) to create a private GitHub template copy and connect it to Cloudflare with **Advanced settings → Path** set to `web`. Keep the default branch and turn preview builds off. Open your `gradeviewer` Worker after it deploys, choose the app password in GradeViewer and leave GitHub Actions enabled on your copy. Existing Workers that used `APP_PASSWORD` should keep that runtime secret for vault encryption.
+Use the [README steps](../README.md) to create a private GitHub template copy and connect it to Cloudflare with **Advanced settings → Path** set to `web`. Keep the default branch and turn preview builds off. Open your `gradeviewer` Worker after it deploys, choose your password in GradeViewer and leave GitHub Actions enabled on your copy.
 
 GitHub template generation copies the root `gradeviewer-update.yml` workflow. It starts on the initial push. Copies already set up with a password can keep using it. The full PWA verification workflow is restricted to the official source repository, so copied installations do not spend runner time on maintainer CI.
 
@@ -96,3 +96,9 @@ npm run repair:copy -- OWNER/REPOSITORY
 ```
 
 The helper clones the existing copy, verifies the latest stable release (or an explicit version), preserves personal settings and storage bindings, installs the exact reviewed launcher at the repository root, pushes normally and enables the workflow.
+
+### Recover a forgotten password
+
+1. In your Worker’s runtime **Settings → Variables and Secrets**, add `APP_PASSWORD_RESET` as a secret with your new password, then deploy.
+2. Unlock GradeViewer once with the new password.
+3. Remove `APP_PASSWORD_RESET` and deploy again. Your new password stays active.

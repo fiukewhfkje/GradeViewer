@@ -440,6 +440,22 @@ it.each([
   }
 });
 describe("no-terminal password setup", () => {
+  it.each(["APP_PASSWORD", "APP_PASSWROD", "APP_PASSWORD_RESET", "SCHOOLOGY_API_KEY"])(
+    "stops a Cloudflare build before upload when %s is placed in Build variables",
+    async (variable) => {
+      const run = vi.fn();
+      const syntheticValue = "synthetic-value-that-must-not-be-logged";
+      const result = await deploy(
+        { WORKERS_CI: "1", [variable]: syntheticValue },
+        run,
+      ).catch((error: Error) => error);
+      expect(result).toBeInstanceOf(Error);
+      expect(result.message).toMatch(/GradeViewer setup stopped before upload\./);
+      expect(result.message).toContain("Build variables and secrets");
+      expect(result.message).not.toContain(syntheticValue);
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
   it("defines the detected repository and branch only for the Worker bundle", async () => {
     const environment = {
       WORKERS_CI_BRANCH: "release/stable",

@@ -246,7 +246,7 @@ export function ResetAppData({ reset, close }: {
           setBusy(false);
         }
       }}>
-        <p>This deletes your saved connections, grades, history, what-if changes and preferences. You’ll choose a new password at the same website address.</p>
+        <p>This removes your app password, saved connections, grades, history, what-if changes and preferences. Choose a new password in this browser after the reset.</p>
         <label>
           Current app password
           <input name="password" type="password" autoComplete="current-password" required disabled={busy} />
@@ -348,12 +348,6 @@ export function Unlock({
                 still works.
               </li>
             </ol>
-            <p>
-              To reset again, reuse the same <code>APP_PASSWORD_RESET</code>{" "}
-              name with a fresh password. If your Cloudflare settings already
-              contain <code>APP_PASSWORD</code>, leave it in place so your
-              connections stay saved.
-            </p>
           </div>
         </div>
       </details>

@@ -10,7 +10,7 @@ Your Schoology grades, what-if scores, and semester GPA in a personal web app. I
 
 To keep this guide open, Command-click a link on Mac or Ctrl-click it on Windows or Linux.
 
-You’ll need free GitHub and Cloudflare accounts and a school that allows personal Schoology API keys. **You’ll choose your app password in GradeViewer after deployment.**
+You’ll need free GitHub and Cloudflare accounts and a school that allows personal Schoology API keys. **You’ll choose your password in GradeViewer after deployment.**
 
 ### 1. Create your private copy
 
@@ -18,49 +18,34 @@ Use your personal GitHub account as the **Owner**, name the repository `gradevie
 
 ### 2. Deploy your copy
 
-Open **Workers & Pages → Create application → From Git repository → Connect GitHub**. The setup link may take you directly to the GitHub connection screen. [Open Cloudflare Workers setup](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create).
-
-If GitHub shows an **Authorize** screen, confirm you’re signed into the account that owns your copy. If GitHub then asks you to install the Cloudflare app, select **Only select repositories** and grant access to `gradeviewer`. Back in Cloudflare, select that repository to open its build settings. If your account or repo is missing, use **Add GitHub account**.
+1. In Cloudflare, go to **Workers & Pages → Create application → From Git repository → Connect GitHub**. The setup link may take you straight to GitHub. [Open Cloudflare Workers setup](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create).
+2. If GitHub asks you to **Authorize**, use the account that owns your copy. If asked to install the Cloudflare app, choose **Only select repositories** and select `gradeviewer`.
+3. Back in Cloudflare, select your private `gradeviewer` repository. If the account or repository is missing, choose **Add GitHub account**.
 
 #### Fill in the build form
 
-Start at the top of the form. Use the copy icon on each code block to copy the value for that field.
+1. **Project name** — enter the value below. Use the copy button on each code block.
 
-**Project name**
+   ```text
+   gradeviewer
+   ```
 
-```text
-gradeviewer
-```
+2. **Build command** — **leave blank**. The gray `npm run build` is placeholder text. Paste the full command into **Deploy command**.
 
-Leave **Build command** blank. The gray `npm run build` is placeholder text. Enter this in **Deploy command**. It builds GradeViewer first and deploys only if the build succeeds.
+   ```bash
+   npm run build && npm run deploy
+   ```
 
-```bash
-npm run build && npm run deploy
-```
+3. **Preview command** — leave the default `npx wrangler preview`. Turn **Enable Preview builds** and **Protect with Cloudflare Access** off.
+4. **Advanced settings → Path** — delete the default `/` and enter the value below.
 
-Leave **Preview command** at its default (`npx wrangler preview`). Turn **Enable Preview builds** off and leave **Protect with Cloudflare Access** off.
+   ```text
+   web
+   ```
 
-Open **Advanced settings → Path**. Select and delete the default `/`, then enter exactly this value.
+5. **API token** — keep **Create new token**. Leave **API token name**, **Variable name**, and **Variable value** blank. Click **Deploy**. If Cloudflare asks for a `workers.dev` subdomain, choose an available name.
 
-```text
-web
-```
-
-Leave **API token** set to **Create new token** and leave **API token name** blank. Cloudflare creates the build token automatically. Leave **Variable name** and **Variable value** blank. Then click **Deploy**. If Cloudflare asks you to choose a `workers.dev` subdomain, choose an available name and continue.
-
-#### Fix a failed build
-
-Open your Worker’s **Deployments → View Build History** and select the failed build. Start with the first **GradeViewer setup** or Wrangler error in the log.
-
-| What the log says | Field to fix under **Settings → Build** |
-| --- | --- |
-| Missing entry point, Wrangler config, or `package.json` | Replace **Path** with `web`. |
-| Wrangler ran directly, or the app build is missing or stale | Clear **Build command** and set **Deploy command** to `npm run build && npm run deploy`. |
-| GitHub repository could not be detected | Connect your private GradeViewer GitHub copy and confirm **Path** is `web`. |
-| `APP_PASSWORD` is too short | Remove it from **Build variables and secrets** for a fresh install. On an existing copy, restore its original value. |
-| Token permission or authorization error | Check the selected Cloudflare account and reconnect the build token to this Worker. |
-
-Save the settings and choose **Retry build** from the build details. If a bad build reached a Worker that had been working, open **Deployments**, find the last working version, and choose **⋯ → Rollback** while you correct the settings. This switches app versions at the same address and keeps stored data. For a first deploy, correct the fields and retry. [Cloudflare build troubleshooting](https://developers.cloudflare.com/workers/ci-cd/builds/troubleshoot/) · [Cloudflare rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
+[Fix a failed build](#fix-a-failed-build).
 
 #### Find your GradeViewer URL
 
@@ -68,17 +53,32 @@ Wait for the deployment to succeed. In Cloudflare, open **Workers & Pages → gr
 
 Open the address that starts with `https://gradeviewer.` and ends with `.workers.dev`. Set your password right after deployment, then bookmark your address.
 
-If a fresh copy asks for an `APP_PASSWORD` in Cloudflare, check that you opened the Worker’s `workers.dev` address and that its build ran `npm run build && npm run deploy` from `web` in your private GitHub copy. An already-set-up Worker shows **Unlock** in a private browser window and uses the same password.
-
 ### 3. Choose your password
 
-Enter an app password of 12 to 256 characters and select **Save password and continue**. Your Worker accepts the first password only once. Finish this step before sharing your website address. [See the first-run screens](docs/SETUP_WALKTHROUGH.md#new-installation).
+In GradeViewer, enter a password of 12 to 256 characters and select **Save password and continue**. Your Worker accepts the first password only once. Finish this step before sharing your website address. [See the first-run screens](docs/SETUP_WALKTHROUGH.md#new-installation).
 
 ### 4. Finish setup in GradeViewer
 
 1. In **Connect your grades**, select **Get my Schoology keys**, sign in, and generate a key if needed. Paste the API key and secret into GradeViewer and select **Connect Schoology**.
 2. Under **Appearance**, choose your theme and grade order. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start deployments when new releases are published. **Connect later** keeps the nightly update at midnight Eastern.
 3. On **Add to Home Screen**, follow the steps for your device or select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
+
+### Fix a failed build
+
+Open your Worker’s **Deployments → View Build History** and select the failed build. Start with **GradeViewer setup stopped before upload** or the first npm, Wrangler, or Cloudflare error in the log.
+
+| What the log says | Field to fix under **Settings → Build** |
+| --- | --- |
+| Missing entry point, Wrangler config, `package.json`, or an invalid working directory | Set **Path** to `web`. |
+| Wrangler ran directly, or the app compiled without deploying | Clear **Build command** and paste the full command into **Deploy command**. |
+| `Missing script`, `command not found`, or a shell syntax error | Clear **Build command** and paste the full command above into **Deploy command**. If the error mentions a preview build, turn **Enable Preview builds** off and retry production. |
+| GitHub repository could not be detected | Connect your private GradeViewer GitHub copy and confirm **Path** is `web`. |
+| The Worker name doesn’t match | Use `gradeviewer` for **Project name**. Remove any Worker-name override you added to **Build variables and secrets**. |
+| A password or Schoology variable is in the build | Remove it from **Build variables and secrets**. Choose your password and connect Schoology in GradeViewer. |
+| The app assets or VAULT binding are invalid | Restore the corresponding `assets` or `durable_objects` section in `web/wrangler.jsonc` from your GradeViewer copy. |
+| Token permission or authorization error | Check the selected Cloudflare account and reconnect the build token to this Worker. |
+
+After saving your changes, open the build details and choose **Retry build**. If a bad deployment replaced a working one, go to **Deployments** and choose **⋯ → Rollback** beside the last working version. Your address and stored data stay in place. [Cloudflare build troubleshooting](https://developers.cloudflare.com/workers/ci-cd/builds/troubleshoot/) · [Cloudflare rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
 
 ## Use GradeViewer
 
@@ -117,28 +117,17 @@ GitHub uses the short approval code to match your approval to the GradeViewer se
 
 If **Connect GitHub** is missing on an older copy, let the nightly update run or open **Actions → Update GradeViewer → Run workflow** in your private repository. Once it deploys, reload GradeViewer and open Settings. [How automatic updates work](docs/AUTOMATIC_UPDATES.md).
 
-If your Worker already has a manually configured update token, you can still connect GitHub in Settings. GradeViewer uses the new connection first.
-
-Already installed through the old Cloudflare button? The one-time updater repair keeps your Worker, address, and password. [Automatic updates and existing installations](docs/AUTOMATIC_UPDATES.md#existing-installations).
+For older installations, see the [update repair guide](docs/AUTOMATIC_UPDATES.md#existing-installations).
 
 ## Your data
 
-Use **Settings → App data → Reset app data** to start over at the same address. Confirm with your current password. GradeViewer clears saved connections, grades, history, what-if edits and preferences, then opens password setup in the same browser. Other devices running this update clear their saved GradeViewer data when they next reach your Worker.
+Use **Settings → App data → Reset app data** to start over at the same address. Confirm with your current password. GradeViewer then clears it, revokes existing sessions, and clears saved connections, grades, history, what-if edits and preferences. In the same browser, choose a new password and finish onboarding. Other devices running this update clear their saved GradeViewer data when they next reach your Worker.
 
 - **In your browser.** Grades, history, settings, and what-if changes. Clearing browser storage can erase local history and edits.
 - **In your Cloudflare account.** Encrypted Schoology keys and optional provider connections. Routine updates preserve your Worker, password, and saved connections.
 
 Change your password under **Settings → Security**. Other browsers will need to unlock again. Disconnect before switching students.
 
-<details>
-<summary>Forgot your app password?</summary>
-
-1. In your Worker’s **Settings → Variables and Secrets**, add `APP_PASSWORD_RESET` as a secret with your new password, then deploy.
-2. Unlock GradeViewer once with the new password.
-3. Remove `APP_PASSWORD_RESET` and deploy again. Your new password stays active.
-
-If your installation already has an `APP_PASSWORD` secret from an earlier setup, keep it so your Worker can decrypt its saved connections.
-
-</details>
+[Recover a forgotten password](docs/AUTOMATIC_UPDATES.md#recover-a-forgotten-password).
 
 [Maintainer guide](docs/AUTOMATIC_UPDATES.md#immediate-development-updates) · [Project status](PROJECT_STATUS.md)

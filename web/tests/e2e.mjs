@@ -6066,7 +6066,8 @@ try {
           });
           window.onboardingObserver.observe(document.querySelector("#root"), { subtree: true, childList: true });
         });
-        await appPassword.fill("synthetic-fresh-password-after-reset");
+        const replacement = "synthetic-fresh-password-after-reset";
+        await appPassword.fill(replacement);
         const [firstPassword] = await Promise.all([
           returning.waitForResponse(
             (response) => new URL(response.url()).pathname === "/api/setup/finish",
@@ -6099,6 +6100,8 @@ try {
             request.onsuccess = () => { db.close(); resolve(request.result?.courses.length ?? 0); };
           });
         }), 0);
+        assert.equal((await login(current.request, next)).status(), 401);
+        assert.equal((await login(current.request, replacement)).status(), 200);
       } finally {
         await current.close();
         await other.close();
