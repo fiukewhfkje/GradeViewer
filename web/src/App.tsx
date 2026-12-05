@@ -3899,17 +3899,6 @@ export default function App() {
                   <p>In Chrome or Edge, use your browser’s install option if available. On macOS Safari, choose <strong>File → Add to Dock</strong>.</p>
                 </>
               )}
-              <h3>iPhone / iPad</h3>
-              <p>
-                Open your GradeViewer address in Safari. Tap{" "}
-                <strong>Share → Add to Home Screen</strong>. Turn on{" "}
-                <strong>Open as Web App</strong> if shown, then tap <strong>Add</strong>.
-              </p>
-              <h3>Android</h3>
-              <p>
-                Open your GradeViewer address in Chrome. Tap the <strong>⋮ menu</strong>,
-                then <strong>Add to Home screen</strong> or <strong>Install app</strong>.
-              </p>
               {prompt && (
                 <button
                   className="primary full"
@@ -3922,6 +3911,17 @@ export default function App() {
                   Install GradeViewer
                 </button>
               )}
+              <h3>iPhone / iPad</h3>
+              <p>
+                Open your GradeViewer address in Safari. Tap{" "}
+                <strong>Share → Add to Home Screen</strong>. Turn on{" "}
+                <strong>Open as Web App</strong> if shown, then tap <strong>Add</strong>.
+              </p>
+              <h3>Android</h3>
+              <p>
+                Open your GradeViewer address in Chrome. Tap the <strong>⋮ menu</strong>,
+                then <strong>Add to Home screen</strong> or <strong>Install app</strong>.
+              </p>
               <p className="muted">
                 Use the same website address on each device. You may need to
                 unlock again after installation. Each browser keeps its own grade

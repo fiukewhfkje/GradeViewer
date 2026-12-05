@@ -287,6 +287,28 @@ async function check(name, run) {
     clearTimeout(timer);
   }
 }
+
+async function checkInstallButton(page, dialog, screenshot) {
+  const button = dialog.getByRole("button", { name: "Install GradeViewer", exact: true });
+  if (engine === "webkit") assert.equal(await button.count(), 0);
+  await page.evaluate(() => {
+    const event = Object.assign(
+      new Event("beforeinstallprompt", { cancelable: true }),
+      {
+        prompt: async () => {
+          document.documentElement.dataset.installPromptTest = "opened";
+        },
+        userChoice: Promise.resolve({ outcome: "accepted" }),
+      },
+    );
+    window.dispatchEvent(event);
+  });
+  await button.waitFor();
+  await dialog.screenshot({ path: directory + "/" + screenshot });
+  await button.click();
+  await button.waitFor({ state: "detached" });
+  assert.equal(await page.locator("html").getAttribute("data-install-prompt-test"), "opened");
+}
 function startsProvider(request, provider = "schoology") {
   return (
     request
@@ -668,6 +690,7 @@ try {
       await install.getByRole("heading", { name, exact: true }).waitFor();
     }
     await page.screenshot({ path: directory + "/setup-install.png" });
+    await checkInstallButton(page, install, "setup-install-phone-prompt.png");
     await install.getByRole("button", { name: "View my grades", exact: true }).click();
     await install.waitFor({ state: "hidden" });
     assert.ok(
@@ -6138,6 +6161,7 @@ try {
           await installGuide.getByRole("heading", { name, exact: true }).waitFor();
         }
         await installGuide.screenshot({ path: directory + "/setup-install-desktop.png" });
+        await checkInstallButton(returning, installGuide, "setup-install-desktop-prompt.png");
         assert.equal(await returning.evaluate(() => {
           window.onboardingObserver.disconnect();
           return window.onboardingMountedApp;

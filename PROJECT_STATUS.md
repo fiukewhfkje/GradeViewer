@@ -4,7 +4,7 @@ Settings omits the global connectivity banner on open. Individual provider statu
 
 ## Schoology onboarding and installation help
 
-The Schoology connection form explains school single sign-on and how to return to the API key page after a homepage redirect. The GitHub dialog keeps repository selection instructions visible while the installation tab is open. It requests approval only after the user selects **Get approval code**. Desktop install help includes Safari and Chrome instructions for phones and tablets.
+The Schoology connection form explains school single sign-on and how to return to the API key page after a homepage redirect. The GitHub dialog keeps repository selection instructions visible while the installation tab is open. It requests approval only after the user selects **Get approval code**. Desktop install help includes Safari and Chrome instructions for phones and tablets. **Install GradeViewer** appears when the browser provides an install prompt, above the phone instructions.
 
 After Schoology connects, **Classes and GPA** lets users hide classes through the existing visibility sync and opt in to the Dublin GPA scale. GPA exclusions, suggested levels and credit weighting use the existing semester settings. Chromium and WebKit verified tab switching during GitHub installation and confirmed that course visibility, GPA exclusions and edited levels survive reload. The production build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and prebuilt packaging passed. Browser validation used a synthetic Schoology roster and GitHub approval.
 
