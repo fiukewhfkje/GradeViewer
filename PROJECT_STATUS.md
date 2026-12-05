@@ -2,7 +2,7 @@
 
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
-## Manual update check reliability
+## v0.2.15 manual update check reliability
 
 **App updates → Check** runs one check at a time. The button stays disabled with progress feedback while the check is active. The browser allows twelve seconds for metadata, giving the Worker's ten-second GitHub lookup time to finish. If GitHub is unavailable, Settings reports that directly and can still offer an update already deployed to the user's Worker. With incomplete release information, Settings never reports that the installed version is current.
 
