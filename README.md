@@ -74,7 +74,7 @@ Open your Worker’s **Deployments → View Build History** and select the faile
 | `Missing script`, `command not found`, or a shell syntax error | Clear **Build command** and paste the full command above into **Deploy command**. If the error mentions a preview build, turn **Enable Preview builds** off and retry production. |
 | GitHub repository could not be detected | Connect your private GradeViewer GitHub copy and confirm **Path** is `web`. |
 | The Worker name doesn’t match | Use `gradeviewer` for **Project name**. Remove any Worker-name override you added to **Build variables and secrets**. |
-| A password or Schoology variable is in the build | Remove it from **Build variables and secrets**. Choose your password and connect Schoology in GradeViewer. |
+| A misplaced credential is in the build | Remove it from **Build variables and secrets**. Choose your password and connect Schoology in GradeViewer. |
 | The app assets or VAULT binding are invalid | Restore the corresponding `assets` or `durable_objects` section in `web/wrangler.jsonc` from your GradeViewer copy. |
 | Token permission or authorization error | Check the selected Cloudflare account and reconnect the build token to this Worker. |
 

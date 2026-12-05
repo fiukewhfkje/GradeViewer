@@ -440,7 +440,7 @@ it.each([
   }
 });
 describe("no-terminal password setup", () => {
-  it.each(["APP_PASSWORD", "APP_PASSWROD", "APP_PASSWORD_RESET", "SCHOOLOGY_API_KEY"])(
+  it.each(["APP_PASSWROD", "APP_PASSWORD_RESET", "SCHOOLOGY_API_KEY"])(
     "stops a Cloudflare build before upload when %s is placed in Build variables",
     async (variable) => {
       const run = vi.fn();
@@ -456,6 +456,29 @@ describe("no-terminal password setup", () => {
       expect(run).not.toHaveBeenCalled();
     },
   );
+  it("allows an existing Cloudflare build without forwarding its password variable", async () => {
+    const oldDir = process.cwd();
+    const cwd = await mkdtemp(join(tmpdir(), "gradeviewer-hosted-deploy-"));
+    try {
+      for (const name of [".wrangler", "dist"]) await mkdir(join(cwd, name));
+      const buildID = "synthetic-build-id";
+      await writeFile(join(cwd, ".wrangler/gradeviewer-build-id"), buildID);
+      await writeFile(join(cwd, "package.json"), '{"version":"0.2.15"}');
+      await writeFile(join(cwd, "dist/installation.json"), '{"version":"0.2.15"}');
+      await writeFile(join(cwd, "wrangler.jsonc"), await readFile("wrangler.jsonc", "utf8"));
+      process.chdir(cwd);
+      installationInfo.mockResolvedValueOnce({ repository: "synthetic/gradeviewer" });
+      const run = vi.fn();
+      await deploy({ WORKERS_CI: "1", WORKERS_CI_BUILD_UUID: buildID, APP_PASSWORD: password }, run, ["--dry-run"]);
+      expect(run).toHaveBeenCalledOnce();
+      const [args, environment] = run.mock.calls[0];
+      expect(args).not.toContain("--secrets-file");
+      expect(environment).not.toHaveProperty("APP_PASSWORD");
+    } finally {
+      process.chdir(oldDir);
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
   it("defines the detected repository and branch only for the Worker bundle", async () => {
     const environment = {
       WORKERS_CI_BRANCH: "release/stable",

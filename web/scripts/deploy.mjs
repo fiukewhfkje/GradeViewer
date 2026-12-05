@@ -31,7 +31,7 @@ function setupError(message) {
 async function buildConfiguration(environment) {
   const cloudflareBuild = environment.WORKERS_CI === "1";
   if (cloudflareBuild) {
-    const variables = Object.keys(environment);
+    const variables = Object.keys(environment).filter((name) => name !== "APP_PASSWORD");
     const corrections = wrongBuildVariables
       .filter(([matches]) => variables.some((name) => matches.test(name)))
       .map(([, correction]) => correction);
@@ -90,7 +90,8 @@ export async function deploy(
   args = [],
 ) {
   const { repository, branch } = await buildConfiguration(environment);
-  const password = environment.APP_PASSWORD;
+  // Hosted builds inherit any existing Worker secret. They never set it from build variables.
+  const password = environment.WORKERS_CI === "1" ? undefined : environment.APP_PASSWORD;
   if (password && password.length < 12)
     throw setupError("A legacy local APP_PASSWORD must have at least 12 characters. Fresh Cloudflare installations choose their password in GradeViewer.");
   const childEnv = { ...environment };
