@@ -450,18 +450,24 @@ export async function cancel(scan?: string) {
     await tx.store.delete("pending");
   await tx.done;
 }
-export async function clear() {
+export async function clear(resetId?: string) {
   const tx = (await db()).transaction("state", "readwrite");
+  if (resetId && (await tx.store.get("reset-id")) === resetId) {
+    await tx.done;
+    return false;
+  }
   const next = currentGeneration(await tx.store.get("generation")) + 1;
   const keys = await tx.store.getAllKeys();
   await Promise.all([
     ...keys
-      .filter((key) => key !== "generation")
+      .filter((key) => key !== "generation" && key !== "reset-id")
       .map((key) => tx.store.delete(key)),
     tx.store.put({ value: next }, "generation"),
+    resetId ? tx.store.put(resetId, "reset-id") : undefined,
   ]);
   await tx.done;
   memoryGeneration = Math.max(memoryGeneration, next);
+  return true;
 }
 
 export async function refreshRetry(): Promise<RefreshRetry | undefined> {

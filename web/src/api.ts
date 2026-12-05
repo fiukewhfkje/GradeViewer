@@ -44,6 +44,7 @@ export interface PortalStatus {
 }
 export interface Status {
   needsPassword?: true;
+  resetId?: string;
   updateDispatch?: UpdateDispatchInfo;
   schoologyVisibility?: SchoologyVisibility;
   portals?: { campus?: PortalStatus; carmen?: PortalStatus };
@@ -167,6 +168,8 @@ const messages: Record<string, string> = {
   incorrectAppPassword: "That app password was not accepted.",
   passwordSetupRequired: "Choose an app password to continue.",
   passwordAlreadySet: "An app password is already set. Unlock GradeViewer to continue.",
+  resetSetupBrowserRequired: "Finish choosing a password in the browser that reset GradeViewer.",
+  resetBusy: "An update or sign-in is finishing. Try resetting again in a moment.",
   githubAuthorizationUnavailable: "Couldn’t connect to GitHub. Try again.",
   loginLimited: "Too many attempts. Please wait before trying again.",
   deploymentPasswordRequired:

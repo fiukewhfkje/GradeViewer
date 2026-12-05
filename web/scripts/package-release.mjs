@@ -1,6 +1,7 @@
 import { readFile, readdir, mkdir, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { sha256, verifyArchive } from "./release-lib.mjs";
+import { createPrebuilt, prebuiltPath } from "./prebuilt.mjs";
 const pkg = JSON.parse(await readFile("package.json", "utf8")),
   version = pkg.version;
 if (
@@ -32,12 +33,14 @@ files.push(
   ".gitignore",
   ".dev.vars.example",
 );
+const prebuilt = process.argv.includes("--prebuilt") ? await createPrebuilt() : undefined;
+if (prebuilt) files.push(prebuiltPath);
 const archive = Buffer.from(
   JSON.stringify({
     version,
     files: await Promise.all(
       files.sort().map(async (path) => {
-        const content = await readFile(path);
+        const content = path === prebuiltPath && prebuilt ? prebuilt : await readFile(path);
         return {
           path,
           content: content.toString("base64"),

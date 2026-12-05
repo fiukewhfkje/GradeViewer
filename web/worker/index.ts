@@ -82,6 +82,8 @@ interface Vault {
   blockedUntil: number;
   passwordHash: string;
   ownerManaged?: true;
+  resetId?: string;
+  setupClaim?: string;
   loginVerifier?: PasswordVerifier;
   lastPasswordReset?: PasswordVerifier;
   metadata: Record<
@@ -274,11 +276,11 @@ export class CredentialVault {
     if (!key) throw new ApiError(503, "deploymentPasswordRequired");
     return key;
   }
-  private async loadManagedKey(create = false) {
-    if (this.managedVaultKey) return this.managedVaultKey;
+  private async loadManagedKey(method: "GET" | "POST" | "PUT" = "GET") {
+    if (this.managedVaultKey && method !== "PUT") return this.managedVaultKey;
     const response = await this.env.VAULT.get(
       this.env.VAULT.idFromName(keyObjectName),
-    ).fetch(keyAddress, { method: create ? "POST" : "GET" });
+    ).fetch(keyAddress, { method });
     if (!response.ok) throw new ApiError(503, "requestFailed");
     const key = await response.text();
     if (!/^[\w-]{43}$/.test(key)) throw new ApiError(503, "requestFailed");
@@ -288,11 +290,15 @@ export class CredentialVault {
   private async serveVaultKey(request: Request) {
     if (
       this.ctx.id.toString() !== this.env.VAULT.idFromName(keyObjectName).toString() ||
-      !["GET", "POST"].includes(request.method)
+      !["GET", "POST", "PUT", "DELETE"].includes(request.method)
     )
       return json({ error: "notFound" }, 404);
+    if (request.method === "DELETE") {
+      await this.ctx.storage.delete("key");
+      return new Response(null, { status: 204 });
+    }
     let key = await this.ctx.storage.get<string>("key");
-    if (!key && request.method === "POST") {
+    if (request.method === "PUT" || (!key && request.method === "POST")) {
       key = random();
       await this.ctx.storage.put("key", key);
     }
@@ -301,18 +307,34 @@ export class CredentialVault {
       headers: { "Cache-Control": "no-store" },
     });
   }
-  private async setFirstPassword(password: unknown) {
+  private async setFirstPassword(password: unknown, resetId?: string) {
     if (!validNewPassword(password))
       throw new ApiError(400, "invalidNewPassword");
-    const key = await this.loadManagedKey(true);
+    const key = await this.loadManagedKey(resetId ? "PUT" : "POST");
     const session = random();
     const vault = initial();
     vault.ownerManaged = true;
+    vault.resetId = resetId;
     vault.passwordHash = await hash(key);
     vault.loginVerifier = passwordVerifier(password);
     vault.sessions[await hash(session)] = Date.now() + 90 * 86400000;
     await this.ctx.storage.put("vault", vault);
     return json({ ok: true }, 200, { "Set-Cookie": setCookie(session) });
+  }
+  private async resetVault(session: string) {
+    const resetId = random();
+    await this.ctx.storage.transaction(async (tx) => {
+      const keys = [...(await tx.list()).keys()];
+      if (keys.length) await tx.delete(keys);
+      await tx.deleteAlarm();
+      await tx.put("vault", { ...initial(), ownerManaged: true, resetId, setupClaim: session });
+    });
+    this.managedVaultKey = undefined;
+    // A retry of password setup rotates the key even if this cleanup failed.
+    await this.env.VAULT.get(this.env.VAULT.idFromName(keyObjectName))
+      .fetch(keyAddress, { method: "DELETE" })
+      .catch(() => {});
+    return json({ authenticated: false, connected: false, needsPassword: true, resetId });
   }
   private enqueue<T>(task: () => Promise<T>) {
     const result = this.queue.then(task);
@@ -1043,6 +1065,7 @@ export class CredentialVault {
         ? { portals: { campus, carmen }, updateDispatch: await this.updateInfo() }
         : {}),
       authenticated,
+      resetId: vault.resetId,
       connected: authenticated && (!!vault.credentials || !!carmen?.connected),
       schoologyConnected: authenticated && !!vault.credentials,
       account: authenticated ? (vault.workspace ?? vault.account) : undefined,
@@ -1349,13 +1372,13 @@ export class CredentialVault {
         });
       }
       const saved = await this.ctx.storage.get<Vault>("vault");
-      const needsPassword =
+      const needsPassword = !!saved?.setupClaim || (
         !saved &&
         !this.env.APP_PASSWORD &&
         /^https:\/\/gradeviewer(?:-[a-z\d]+)*\.[a-z\d][a-z\d-]{0,62}\.workers\.dev$/.test(
           url.origin,
         ) &&
-        !!updateDispatchConfig({}).repository;
+        !!updateDispatchConfig({}).repository);
       if (
         !needsPassword &&
         !saved?.ownerManaged &&
@@ -1373,13 +1396,22 @@ export class CredentialVault {
       )
         throw new ApiError(403, "originRejected");
 
-      // The Durable Object queue serializes the vault check and the first write.
-      if (route === "setup/finish" && post) {
-        if (!needsPassword) throw new ApiError(409, "passwordAlreadySet");
-        return await this.setFirstPassword(body().password);
-      }
+      const token = cookie(request, cookieName);
+      const session = token ? await hash(token) : "";
+      if (route === "setup/finish" && post && !needsPassword)
+        throw new ApiError(409, "passwordAlreadySet");
       if (needsPassword) {
-        const status = { authenticated: false, connected: false, needsPassword: true };
+        const status = { authenticated: false, connected: false, needsPassword: true, resetId: saved?.resetId };
+        if (route === "setup/finish" && post) {
+          const { password } = body();
+          const recovery = this.env.APP_PASSWORD_RESET;
+          if (saved?.setupClaim && session !== saved.setupClaim &&
+            !(validNewPassword(password) && recovery && await equal(password, recovery)))
+            throw new ApiError(403, "resetSetupBrowserRequired");
+          return await this.setFirstPassword(password, saved?.resetId);
+        }
+        if (route === "reset" && post && saved?.setupClaim === session)
+          return json(status);
         if (route === "status" && !post) return json(status);
         if (route === "refresh/start" && post) return json({ status });
         throw new ApiError(403, "passwordSetupRequired");
@@ -1405,9 +1437,7 @@ export class CredentialVault {
       vault.scans = Object.fromEntries(
         Object.entries(vault.scans).filter(([, scan]) => scan.expires > now),
       );
-      const token = cookie(request, cookieName);
-      const session = token ? await hash(token) : "",
-        authenticated = !!vault.sessions[session];
+      const authenticated = !!vault.sessions[session];
       let result: Response | (() => Promise<Response>);
       if (route === "login" && post) {
         const b = body();
@@ -1434,7 +1464,14 @@ export class CredentialVault {
         );
       } else {
         if (!authenticated) throw new ApiError(401, "unlockRequired");
-        if (route === "updates/dispatch" && post) {
+        if (route === "reset" && post) {
+          await this.requirePassword(vault, body().password, now);
+          if (this.updateDispatchRunning || this.portalAcquisitions.size ||
+            await this.revokePortalSignIns())
+            throw new ApiError(409, "resetBusy");
+          vault = undefined;
+          return await this.resetVault(session);
+        } else if (route === "updates/dispatch" && post) {
           result = await this.prepareUpdateDispatch(body());
         } else if (
           post &&
@@ -1547,6 +1584,7 @@ export class CredentialVault {
           vault = {
             ...initial(),
             ownerManaged: vault.ownerManaged,
+            resetId: vault.resetId,
             loginVerifier: vault.loginVerifier,
             lastPasswordReset: vault.lastPasswordReset,
           };

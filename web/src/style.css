@@ -1669,6 +1669,18 @@ dialog form > p + button {
   max-width: 1040px;
   margin-inline: auto;
 }
+.owner-setup-layout {
+  width: min(100%, 460px);
+  margin-inline: auto;
+}
+.profile:has(.owner-setup-layout) header {
+  width: min(100%, 460px);
+}
+button.destructive-action {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--surface);
+}
 .settings-layout {
   display: grid;
   gap: 24px;

@@ -224,6 +224,43 @@ export function PasswordChange({
   );
 }
 
+export function ResetAppData({ reset, close }: {
+  reset: (password: string) => Promise<void>;
+  close: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<RequestFeedback>();
+  return (
+    <Dialog title="Reset GradeViewer data?" close={close} dismissible={!busy}>
+      <form className="dialog-form" onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        const password = new FormData(event.currentTarget).get("password");
+        if (typeof password !== "string" || !password) return;
+        setBusy(true);
+        setError(undefined);
+        try {
+          await reset(password);
+        } catch (failure) {
+          setError(requestFeedback(failure));
+          setBusy(false);
+        }
+      }}>
+        <p>This deletes your saved connections, grades, history, what-if changes and preferences. You’ll choose a new password at the same website address.</p>
+        <label>
+          Current app password
+          <input name="password" type="password" autoComplete="current-password" required disabled={busy} />
+        </label>
+        {error && <AuthNotice feedback={error} />}
+        <button className="primary full destructive-action" disabled={busy}>
+          {busy ? "Resetting…" : "Reset all app data"}
+        </button>
+        <button type="button" className="secondary full" onClick={close} disabled={busy}>Cancel</button>
+      </form>
+    </Dialog>
+  );
+}
+
 export function Unlock({
   onUnlock,
 }: {

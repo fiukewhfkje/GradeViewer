@@ -5933,6 +5933,48 @@ try {
           200,
         );
         assert.equal((await login(current.request, reset)).status(), 401);
+
+        const returning = await other.newPage();
+        await returning.goto(base);
+        await returning.locator(".courses").waitFor();
+        await returning.getByRole("button", { name: "Settings", exact: true }).click();
+        await returning.getByRole("button", { name: "Reset app data", exact: true }).click();
+        const resetDialog = returning.getByRole("dialog", { name: "Reset GradeViewer data?" });
+        const resetPassword = resetDialog.getByLabel("Current app password");
+        const confirmReset = resetDialog.getByRole("button", { name: "Reset all app data" });
+        await resetPassword.fill("incorrect-synthetic-password");
+        await confirmReset.click();
+        await resetDialog.getByRole("alert").waitFor();
+        assert.equal((await (await other.request.get(base + "/api/status")).json()).schoologyConnected, true);
+        await resetPassword.fill(next);
+        await confirmReset.click();
+        await returning.getByRole("heading", { name: "Choose a password", exact: true }).waitFor();
+        assert.equal((await login(current.request, next)).status(), 403);
+        assert.equal((await current.request.post(base + "/api/setup/finish", {
+          headers: { Origin: base },
+          data: { password: original },
+        })).status(), 403);
+        await returning.evaluate(() => localStorage.setItem("gradeviewer:setup-seen", "1"));
+        await returning.reload();
+        await returning.getByLabel("App password", { exact: true }).fill("synthetic-fresh-password-after-reset");
+        await returning.getByRole("button", { name: "Save password and continue", exact: true }).click();
+        const newSetup = returning.getByRole("dialog", { name: "Connect your grades" });
+        await newSetup.getByRole("button", { name: "Skip grades", exact: true }).click();
+        const installGuide = returning.getByRole("dialog", { name: "Add to Home Screen" });
+        await installGuide.getByRole("heading", { name: "On your computer" }).waitFor();
+        await installGuide.getByRole("button", { name: "Finish setup", exact: true }).click();
+        assert.equal((await (await other.request.get(base + "/api/status")).json()).schoologyConnected, false);
+        assert.equal(await returning.evaluate(async () => {
+          const db = await new Promise((resolve, reject) => {
+            const request = indexedDB.open("gradeviewer");
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = reject;
+          });
+          return await new Promise((resolve) => {
+            const request = db.transaction("state").objectStore("state").get("active");
+            request.onsuccess = () => { db.close(); resolve(request.result?.courses.length ?? 0); };
+          });
+        }), 0);
       } finally {
         await current.close();
         await other.close();

@@ -8,6 +8,8 @@ Your Schoology grades, what-if scores, and semester GPA in a personal web app. I
 
 ## Set up GradeViewer
 
+To keep this guide open, Command-click a link on Mac or Ctrl-click it on Windows or Linux.
+
 You’ll need free GitHub and Cloudflare accounts and a school that allows personal Schoology API keys. **You’ll choose your app password in GradeViewer after deployment.**
 
 ### 1. Create your private copy
@@ -62,7 +64,7 @@ Enter an app password of 12 to 256 characters and select **Save password and con
 
 1. In **Connect your grades**, select **Get my Schoology keys**, sign in, and generate a key if needed. Paste the API key and secret into GradeViewer and select **Connect Schoology**.
 2. Under **Appearance**, choose your theme and grade order. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start deployments when new releases are published. **Connect later** keeps the nightly update at midnight Eastern.
-3. On **Add to Home Screen**, follow the steps for your phone or select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
+3. On **Add to Home Screen**, follow the steps for your device or select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
 
 ## Use GradeViewer
 
@@ -106,6 +108,8 @@ If your Worker already has a manually configured update token, you can still con
 Already installed through the old Cloudflare button? The one-time updater repair keeps your Worker, address, and password. [Automatic updates and existing installations](docs/AUTOMATIC_UPDATES.md#existing-installations).
 
 ## Your data
+
+Use **Settings → App data → Reset app data** to start over at the same address. Confirm with your current password. GradeViewer clears saved connections, grades, history, what-if edits and preferences, then opens password setup in the same browser. Other devices running this update clear their saved GradeViewer data when they next reach your Worker.
 
 - **In your browser.** Grades, history, settings, and what-if changes. Clearing browser storage can erase local history and edits.
 - **In your Cloudflare account.** Encrypted Schoology keys and optional provider connections. Routine updates preserve your Worker, password, and saved connections.

@@ -94,9 +94,9 @@ export function SetupGuide({
               <button
                 className="secondary"
                 disabled={busy}
-                onClick={openUpdates ?? close}
+                onClick={openUpdates ?? install}
               >
-                {openUpdates ? "Skip grades" : "Skip setup"}
+                Skip grades
               </button>
             </div>
           </>

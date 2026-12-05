@@ -2,6 +2,14 @@
 
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
+## v0.2.14 onboarding, reset, and faster updates
+
+Saving the first password explicitly starts onboarding, including when the browser has a stale setup-complete preference. Skipping grades still reaches the final setup screen on copies without GitHub updates. Desktop browsers show bookmarking and desktop installation instructions.
+
+**Settings → App data → Reset app data** verifies the current password, clears Worker data and sessions, and returns the owner to password setup at the same address. Only the initiating browser can finish without a Cloudflare recovery secret. The browser clears saved grades, history, edits and preferences. Other updated browsers clear their saved data when they next contact the Worker.
+
+Stable release archives carry a prebuilt app and Worker inside the existing signed package. Each private copy uses its current Cloudflare build connection and per-copy bindings. The build reuses the artifact when the source matches, and the Worker falls back to bundling when build settings differ. The isolated package replay restored the frontend in 0.203 seconds compared with 3.967 seconds from source. The Worker also passed a prebuilt Wrangler dry-run. Settings checks for a live deployment every three seconds after GitHub finishes.
+
 ## Release-time auto-updates
 
 A completed GitHub connection from Settings or first-run setup now checks for a released update and starts deployment if the copy is behind. Owners can still choose **Connect later** and receive the nightly update. Browser verification covers both **Check → Connect GitHub** and direct connection from Settings.

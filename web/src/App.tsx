@@ -146,7 +146,7 @@ import {
 } from "./GradePrimitives";
 import { ScoreDialog, Dialog, type Modal, type ScenarioEdit } from "./Dialogs";
 import { FinalCalculator } from "./FinalCalculator";
-import { ChoosePassword, Connection, PasswordChange, Unlock } from "./SettingsAuth";
+import { ChoosePassword, Connection, PasswordChange, ResetAppData, Unlock } from "./SettingsAuth";
 import { SetupGuide } from "./SetupGuide";
 
 const setupPreference = "gradeviewer:setup-seen";
@@ -230,6 +230,7 @@ export default function App() {
     [period, setPeriod] = useState<string>(),
     [modal, setModal] = useState<Modal>(),
     [changingPassword, setChangingPassword] = useState(false),
+    [resetOpen, setResetOpen] = useState(false),
     [passwordChanged, setPasswordChanged] = useState(false),
     [openConnections, setOpenConnections] = useState({
       schoology: false,
@@ -280,6 +281,7 @@ export default function App() {
     setActiveTab(next);
   }, []);
   const appearance = useAppearance();
+  const desktopInstall = install && matchMedia("(pointer: fine)").matches;
   const flight = useRef<Promise<void> | undefined>(undefined),
     pendingSaves = useRef(0),
     saveFailed = useRef(false),
@@ -379,6 +381,19 @@ export default function App() {
     try {
       channel.current?.postMessage(message);
     } catch {}
+  }
+  async function observeReset(remote: Status) {
+    if (!remote.resetId || !(await repository.clear(remote.resetId))) return false;
+    closePortalSignIns();
+    hideCache(remote);
+    apply(emptyState());
+    try {
+      for (const key of [setupPreference, "theme", "motion", "gradeOrder", "courseDensity", "courseLayout"])
+        localStorage.removeItem(key);
+    } catch {}
+    broadcast("reset");
+    location.reload();
+    return true;
   }
   function closePortalSignIns(provider?: "campus" | "carmen") {
     if (!provider || provider === "campus") {
@@ -657,6 +672,7 @@ export default function App() {
               ));
         const s = startup.status;
         statusChecked = true;
+        if (!current() || await observeReset(s)) return;
         const checked = await repository.workspace();
         if (
           !current() ||
@@ -1012,6 +1028,11 @@ export default function App() {
     void refresh().catch(() => {});
     const onMessage = (event: MessageEvent) => {
       if (!active) return;
+      if (event.data === "reset") {
+        closePortalSignIns();
+        location.reload();
+        return;
+      }
       const operation = cacheGeneration.current;
       const eligible = () => active && operation === cacheGeneration.current;
       void (async () => {
@@ -1030,6 +1051,7 @@ export default function App() {
         }
         const remote = await api<Status>("status");
         if (!eligible()) return;
+        if (await observeReset(remote)) return;
         if (!remote.authenticated) {
           if (await repository.revokeAccess(receipt, generation, eligible))
             hideCache();
@@ -1208,7 +1230,7 @@ export default function App() {
     }
 
     const { phase, version: target, startedAt, dispatchedAfter } = updatingCopy;
-    const interval = 15_000;
+    const interval = phase === "deploying" ? 3000 : 15_000;
     const cap = startedAt + 240_000;
     const deadline = Math.min(cap, updateSessionExpires ?? cap);
     const operation = cacheGeneration.current;
@@ -1291,19 +1313,20 @@ export default function App() {
             return;
           }
         }
-        const [deployed, shell] = await Promise.allSettled([
-          readInstallation(signal),
-          registration && checkForAppUpdate(registration, undefined, signal),
-        ]);
+        const deployed = await readInstallation(signal).catch(() => undefined);
         if (!current()) return;
-        if (deployed.status === "fulfilled") setInstallation(deployed.value);
-        if (shell.status === "fulfilled" && shell.value) {
-          setUpdate(shell.value);
+        if (deployed) setInstallation(deployed);
+        if (phase === "deploying" && deployed?.version === version) return;
+        const shell = await (registration && checkForAppUpdate(
+          registration, undefined, signal,
+        ).catch(() => undefined));
+        if (!current()) return;
+        if (shell) {
+          setUpdate(shell);
           finish();
         } else if (
           phase === "running" &&
-          deployed.status === "fulfilled" &&
-          deployed.value.version !== version
+          deployed && deployed.version !== version
         ) {
           setUpdatingCopy({ ...updatingCopy, phase: "deploying" });
         }
@@ -2429,7 +2452,7 @@ export default function App() {
     (setup === "open" || setup === "updates") && !!status?.authenticated;
   useEffect(() => {
     if (setup === "pending" && status?.authenticated)
-      setSetup(status.connected || status.account ? "seen" : "open");
+      setSetup(status.connected ? "seen" : "open");
   }, [setup, status]);
   useEffect(() => {
     if (setup === "seen") {
@@ -2573,6 +2596,7 @@ export default function App() {
     const { saved, generation, receipt } = await repository.workspace();
     const remote = await api<Status>("status");
     if (!eligible()) return;
+    if (await observeReset(remote)) return;
     if (!remote.authenticated) {
       if (await repository.revokeAccess(receipt, generation, eligible))
         hideCache();
@@ -2671,10 +2695,13 @@ export default function App() {
                 Choose a password
               </h1>
             </header>
-            <div className="settings-layout">
+            <div className="owner-setup-layout">
               <div className="settings-card">
                 <ChoosePassword
-                  onComplete={openAfterUnlock}
+                  onComplete={async (keyboard) => {
+                    setSetup("open");
+                    await openAfterUnlock(keyboard);
+                  }}
                   onAlreadySet={async () => {
                     const remote = await api<Status>("status");
                     if (remote.authenticated) await openAfterUnlock(false);
@@ -3181,6 +3208,16 @@ export default function App() {
                                 App password changed.
                               </p>
                             )}
+                          </section>
+                        )}
+                        {status?.authenticated && (
+                          <section className="settings-group app-actions">
+                            <h2>App data</h2>
+                            <div className="settings-card">
+                              <button className="secondary danger" disabled={busy} onClick={() => setResetOpen(true)}>
+                                <Trash2 size={18} aria-hidden="true" /> Reset app data
+                              </button>
+                            </div>
                           </section>
                         )}
                         <section className="settings-group personal-site">
@@ -3733,6 +3770,13 @@ export default function App() {
           }}
         />
       )}
+      {resetOpen && status?.authenticated && (
+        <ResetAppData close={() => setResetOpen(false)} reset={async (password) => {
+          const remote = await api<Status>("reset", { password });
+          if (!remote.resetId || !remote.needsPassword) throw new RequestError("invalidResponse");
+          if (!(await observeReset(remote))) location.reload();
+        }} />
+      )}
       {install && (
         <Dialog
           title="Add to Home Screen"
@@ -3753,19 +3797,28 @@ export default function App() {
                 GradeViewer works in your web browser, or as an app on your
                 phone. Your personal address is always in Settings.
               </p>
-              <h3>iPhone / iPad</h3>
-              <p>
-                Open your personal website in Safari. Tap <strong>Share</strong>,
-                then <strong>Add to Home Screen</strong> (under More if needed).
-                Turn on <strong>Open as Web App</strong> if shown, then tap{" "}
-                <strong>Add</strong>.
-              </p>
-              <h3>Android</h3>
-              <p>
-                Open your personal website in Chrome. Tap the{" "}
-                <strong>⋮ menu</strong>, then <strong>Add to Home screen</strong> or{" "}
-                <strong>Install app</strong>.
-              </p>
+              {desktopInstall ? (
+                <>
+                  <h3>On your computer</h3>
+                  <p>Bookmark this site to come back to it. In Chrome or Edge, use your browser’s install option if available. On macOS Safari, choose <strong>File → Add to Dock</strong>.</p>
+                </>
+              ) : (
+                <>
+                  <h3>iPhone / iPad</h3>
+                  <p>
+                    Open your personal website in Safari. Tap <strong>Share</strong>,
+                    then <strong>Add to Home Screen</strong> (under More if needed).
+                    Turn on <strong>Open as Web App</strong> if shown, then tap{" "}
+                    <strong>Add</strong>.
+                  </p>
+                  <h3>Android</h3>
+                  <p>
+                    Open your personal website in Chrome. Tap the{" "}
+                    <strong>⋮ menu</strong>, then <strong>Add to Home screen</strong> or{" "}
+                    <strong>Install app</strong>.
+                  </p>
+                </>
+              )}
               {prompt && (
                 <button
                   className="primary full"
