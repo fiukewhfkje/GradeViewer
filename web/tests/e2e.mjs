@@ -3255,6 +3255,35 @@ try {
       });
       await page.evaluate(() => {
         const fetch = window.fetch;
+        window.fetch = async (url, options) => {
+          if (url === "/api/releases/latest") {
+            window.fetch = fetch;
+            await new Promise((resolve) => setTimeout(resolve, 3500));
+          }
+          return fetch(url, options);
+        };
+      });
+      const checkButton = page.getByRole("button", { name: "Check for updates", exact: true });
+      let releaseRequests = 0;
+      const countReleaseRequest = (request) => {
+        if (new URL(request.url()).pathname === "/api/releases/latest") releaseRequests++;
+      };
+      page.on("request", countReleaseRequest);
+      try {
+        const slowStarted = performance.now();
+        await checkButton.click();
+        await page.getByText("Checking for updates…", { exact: true }).waitFor();
+        assert.equal(await checkButton.getAttribute("aria-disabled"), "true");
+        await checkButton.dispatchEvent("click");
+        await checkButton.dispatchEvent("click");
+        await page.getByText("You’re up to date.", { exact: true }).waitFor({ timeout: 7000 });
+        assert.equal(releaseRequests, 1);
+        console.log(`Synthetic 3.5-second release check after repeated clicks: ${Math.round(performance.now() - slowStarted)} ms, one request.`);
+      } finally {
+        page.off("request", countReleaseRequest);
+      }
+      await page.evaluate(() => {
+        const fetch = window.fetch;
         window.fetch = (url, options) => {
           if (url !== "/api/releases/latest") return fetch(url, options);
           window.fetch = fetch;
@@ -3266,7 +3295,7 @@ try {
       });
       const timeoutStarted = performance.now();
       await page.getByRole("button", { name: "Check for updates", exact: true }).click();
-      await page.getByText("The update check timed out. Try again.", { exact: true }).waitFor({ timeout: 4300 });
+      await page.getByText("The update check timed out. Try again.", { exact: true }).waitFor({ timeout: 14_000 });
       console.log(`Synthetic timeout with release metadata held: ${Math.round(performance.now() - timeoutStarted)} ms.`);
       await context.setOffline(true);
       await page

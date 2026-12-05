@@ -583,7 +583,7 @@ it("distinguishes official releases, pending deployments, ready shells, missing 
     updateMessage(
       "0.1.3",
       { ...installed, version: "0.1.4" },
-      { version: "0.1.4" },
+      undefined,
       false,
     ),
   ).toContain("could not finish caching");

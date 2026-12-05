@@ -451,7 +451,7 @@ export default {
       return Response.json({ ok: true });
     }
     if (path === "/api/releases/latest")
-      return Response.json(releaseFixture, {
+      return Response.json(releaseFixture.failure ? { error: "releaseCheckUnavailable" } : releaseFixture, {
         status: releaseFixture.failure ? 503 : 200,
         headers: { "Cache-Control": "no-store" },
       });

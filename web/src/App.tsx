@@ -287,6 +287,7 @@ export default function App() {
     saveFailed = useRef(false),
     channel = useRef<BroadcastChannel | undefined>(undefined),
     cacheGeneration = useRef(0),
+    updateCheckInFlight = useRef<number>(undefined),
     app = useRef<HTMLDivElement>(null),
     refreshContent = useRef<HTMLDivElement>(null),
     content = useRef<HTMLElement>(null),
@@ -2208,14 +2209,16 @@ export default function App() {
     setStatus((current) => current?.authenticated ? { ...current, updateDispatch: dispatch } : current);
   }
   async function checkUpdates(connected?: UpdateDispatchInfo) {
-    if (checkingUpdate || updatingCopy) return;
+    const operation = cacheGeneration.current;
+    if (updateCheckInFlight.current === operation || updatingCopy) return;
+    updateCheckInFlight.current = operation;
     setCheckingUpdate(true);
     setUpdateMessage("");
     setUpdateWorkflowUrl(undefined);
     setUpdateProblem("");
-    const operation = cacheGeneration.current;
     const current = () => operation === cacheGeneration.current;
-    const deadline = AbortSignal.timeout(3000);
+    // Allow the Worker's ten-second GitHub check to finish before giving up.
+    const deadline = AbortSignal.timeout(12_000);
     try {
       if (!navigator.onLine) throw new RequestError("networkUnavailable");
       const shell = navigator.serviceWorker
@@ -2240,9 +2243,13 @@ export default function App() {
       const [deployed, official] = checked;
       if (deployed.status === "fulfilled") setInstallation(deployed.value);
       if (!update || update.state === "redundant") {
-        if (official.status === "rejected") throw official.reason;
         if (deployed.status === "rejected") throw deployed.reason;
         const installed = deployed.value;
+        if (official.status === "rejected") {
+          if (installed.version === version) throw official.reason;
+          setUpdateMessage(describeUpdate(version, installed, undefined, false));
+          return;
+        }
         const release = official.value;
         const newerRelease =
           installed.version === version &&
@@ -2320,10 +2327,13 @@ export default function App() {
           ? "The update check timed out. Try again."
           : isOffline(error)
             ? "Couldn’t check for updates. Try again later."
-            : "Couldn’t check official releases or your deployment. Try again; your saved data is retained.",
+            : error instanceof RequestError && error.code === "releaseCheckUnavailable"
+              ? "Couldn’t check official releases right now. Try again later."
+              : "Couldn’t verify update information. Try again later.",
       );
     } finally {
       if (current()) {
+        updateCheckInFlight.current = undefined;
         setCheckingUpdate(false);
         setUpdatingCopy((copy) =>
           copy?.phase === "starting" ? undefined : copy,

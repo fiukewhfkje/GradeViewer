@@ -102,15 +102,11 @@ export async function readOfficialRelease(
 export function updateMessage(
   current: string,
   deployed: Installation,
-  official: OfficialRelease,
+  official: OfficialRelease | undefined,
   ready: boolean,
   now = Date.now(),
 ) {
-  if (
-    ![current, deployed.version, official.version].every((v) =>
-      releaseVersion.test(v),
-    )
-  )
+  if (![current, deployed.version].every((v) => releaseVersion.test(v)))
     throw new Error("Invalid update information.");
   if (ready)
     return "Update ready. Save any open changes, then choose Update now.";
@@ -123,6 +119,8 @@ export function updateMessage(
       "Your website has changed, but the app update could not finish caching. Retry when online." +
       setup
     );
+  if (!official || !releaseVersion.test(official.version))
+    throw new Error("Invalid official release information.");
   if (compareVersions(official.version, current) > 0) {
     const age = official.publishedAt
       ? now - Date.parse(official.publishedAt)

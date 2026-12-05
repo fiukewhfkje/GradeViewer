@@ -2,6 +2,12 @@
 
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
+## Manual update check reliability
+
+**App updates → Check** runs one check at a time. The button stays disabled with progress feedback while the check is active. The browser allows twelve seconds for metadata, giving the Worker's ten-second GitHub lookup time to finish. If GitHub is unavailable, Settings reports that directly and can still offer an update already deployed to the user's Worker. With incomplete release information, Settings never reports that the installed version is current.
+
+Headless Chromium reproduced the old timeout with a delayed but successful response. With the fix, Chromium and WebKit both accepted a release response delayed by 3.5 seconds, and repeated clicks sent one release request. Both browsers also verified the timeout, offline feedback, and GitHub error states.
+
 ## v0.2.14 onboarding, reset, and faster updates
 
 Saving the first password explicitly starts onboarding, including when the browser has a stale setup-complete preference. Skipping grades still reaches the final setup screen on copies without GitHub updates. Desktop browsers show bookmarking and desktop installation instructions.
@@ -11,6 +17,8 @@ Saving the first password explicitly starts onboarding, including when the brows
 Stable release archives carry a prebuilt app and Worker inside the existing signed package. Each private copy uses its current Cloudflare build connection and per-copy bindings. The build reuses the artifact when the source matches, and the Worker falls back to bundling when build settings differ. The isolated package replay restored the frontend in 0.203 seconds compared with 3.967 seconds from source. The Worker also passed a prebuilt Wrangler dry-run. Settings checks for a live deployment every three seconds after GitHub finishes.
 
 Headless desktop Chromium on a disposable Worker verified that the first password opens onboarding even with a saved setup-complete flag. The first save opened onboarding in 2.227 seconds, data reset returned to the password screen in 1.770 seconds, and the replacement password opened onboarding in 1.836 seconds. Reset revoked the second browser’s session and rejected its attempt to choose the replacement password. The local browser tests used synthetic Schoology data to verify stored grades were cleared. The disposable Worker was deleted.
+
+The hosted v0.2.14 release passed Chromium and WebKit, and the public attestation and archive checksum verified. The release workflow dispatched one update through the alternate copy's GitHub App. The Worker served v0.2.14 about 81.5 seconds after publication and 59.5 seconds after GitHub recorded the dispatch. Reopening at the same Home Screen URL showed **Update now** in 0.824 seconds. Activating it reloaded once in 1.075 seconds and retained the password and GitHub connection. The observation measures GitHub and Cloudflare queue and deployment time together.
 
 ## Release-time auto-updates
 
@@ -34,7 +42,7 @@ The build, 472 unit tests, 48 Chromium and 39 WebKit checks, Wrangler dry-run, a
 
 ## App update check latency
 
-**Check** now evaluates release and deployment metadata with a three-second deadline. A waiting app can appear immediately, while a slow service-worker check or GitHub dispatch stays in the background. Settings shows **Preparing** once a new release is found. The stable release check uses GitHub’s release API as a fallback when the manifest download is denied or throttled. The update workflow still verifies the signed source before deploying it.
+An earlier build evaluated release and deployment metadata with a three-second deadline. A waiting app can appear immediately, while a slow service-worker check or GitHub dispatch stays in the background. Settings shows **Preparing** once a new release is found. The stable release check uses GitHub’s release API as a fallback when the manifest download is denied or throttled. The update workflow still verifies the signed source before deploying it.
 
 Headless Chromium and WebKit reported the version in 58–62 ms with the shell check held and showed the new release in 58–61 ms with GitHub dispatch held. With release metadata held, the timeout appeared after 3.315–3.323 seconds from the test click. A local Worker check against the real public GitHub API found v0.2.12 in 233 ms after a synthetic 429. These measurements cover the check and its fallback. Actual deployment still runs through the owner’s GitHub Actions and Cloudflare Builds.
 
