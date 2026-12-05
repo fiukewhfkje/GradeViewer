@@ -345,11 +345,20 @@ function harness() {
 }
 
 it("sets one first password for a new personal Worker and preserves it across restarts", async () => {
-  vi.stubGlobal("__GRADEVIEWER_REPO__", "synthetic-owner/gradeviewer");
   try {
     const h = harness();
     delete h.env.APP_PASSWORD;
     const origin = "https://gradeviewer-setup-test.synthetic-owner.workers.dev";
+    const startup = (host: string) =>
+      h.fetch(new Request(host + "/api/status"));
+    vi.stubGlobal("__GRADEVIEWER_REPO__", undefined);
+    expect(await (await startup(origin)).json()).toEqual({
+      error: "setupGitDeploymentRequired",
+    });
+    vi.stubGlobal("__GRADEVIEWER_REPO__", "synthetic-owner/gradeviewer");
+    expect(await (await startup("https://setup.synthetic.test")).json()).toEqual({
+      error: "setupWorkerAddressRequired",
+    });
     let key = "";
     h.env.VAULT = {
       idFromName: (name: string) => name,

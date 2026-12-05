@@ -150,6 +150,7 @@ import { ChoosePassword, Connection, PasswordChange, ResetAppData, Unlock } from
 import { SetupGuide } from "./SetupGuide";
 
 const setupPreference = "gradeviewer:setup-seen";
+type SetupStage = "open" | "carmen" | "updates" | "install";
 type InstallEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<unknown>;
@@ -157,7 +158,7 @@ type InstallEvent = Event & {
 type SchoologyCheck = "verified" | "offline" | "failed" | "reconnect";
 type AppFeedback =
   | RequestFeedback
-  | { tone: "portal-offline"; message: string };
+  | { tone: "portal-offline" | "site-unavailable"; message: string };
 
 function schoologyFailure(error: unknown): SchoologyCheck {
   if (isOffline(error)) return "offline";
@@ -210,9 +211,15 @@ export default function App() {
     [tab, setActiveTab] = useState("grades"),
     [busy, setBusy] = useState(true),
     [fresh, setFresh] = useState(false),
-    [setup, setSetup] = useState<"pending" | "open" | "updates" | "seen">(() => {
+    [setup, setSetup] = useState<"pending" | "seen" | SetupStage>(() => {
       try {
-        if (localStorage.getItem(setupPreference) === "1") return "seen";
+        const saved = localStorage.getItem(setupPreference);
+        if (saved === "1") return "seen";
+        if (
+          saved === "open" || saved === "carmen" ||
+          saved === "updates" || saved === "install"
+        )
+          return saved;
       } catch {}
       return "pending";
     }),
@@ -243,7 +250,7 @@ export default function App() {
       campus: { opened: false },
       carmen: { opened: false },
     }),
-    [install, setInstall] = useState<"settings" | "setup">(),
+    [install, setInstall] = useState(false),
     closeInstall = useRef<(immediate?: boolean) => void>(undefined),
     [prompt, setPrompt] = useState<InstallEvent>(),
     [copied, setCopied] = useState(false),
@@ -281,7 +288,7 @@ export default function App() {
     setActiveTab(next);
   }, []);
   const appearance = useAppearance();
-  const desktopInstall = install && matchMedia("(pointer: fine)").matches;
+  const desktopInstall = matchMedia("(pointer: fine)").matches;
   const flight = useRef<Promise<void> | undefined>(undefined),
     pendingSaves = useRef(0),
     saveFailed = useRef(false),
@@ -395,6 +402,34 @@ export default function App() {
     broadcast("reset");
     location.reload();
     return true;
+  }
+  async function resetAppData(password: string) {
+    let remote: Status;
+    try {
+      remote = await api<Status>("reset", { password });
+      if (!remote.resetId || !remote.needsPassword)
+        throw new RequestError("invalidResponse");
+    } catch (error) {
+      if (error instanceof RequestError) {
+        if (error.status === 404 || error.status === 405)
+          throw new RequestError("resetRequiresUpdate");
+        if (error.status && error.status >= 400 && error.status < 500)
+          throw error;
+      }
+      const confirmed = await api<Status>(
+        "status",
+        undefined,
+        AbortSignal.timeout(5000),
+      ).catch(() => undefined);
+      if (
+        !confirmed?.needsPassword ||
+        !confirmed.resetId ||
+        confirmed.resetId === status?.resetId
+      )
+        throw new RequestError("resetUnconfirmed");
+      remote = confirmed;
+    }
+    if (!(await observeReset(remote))) location.reload();
   }
   function closePortalSignIns(provider?: "campus" | "carmen") {
     if (!provider || provider === "campus") {
@@ -997,7 +1032,13 @@ export default function App() {
         if (current() && ready) broadcast("saved");
       } catch (e) {
         if (!current()) return;
-        setError(requestFeedback(e));
+        const siteUnavailable =
+          !statusChecked && e instanceof RequestError &&
+          (e.code === "invalidResponse" ||
+            (e.code === "requestFailed" && (e.status ?? 0) >= 500));
+        setError(siteUnavailable
+          ? { tone: "site-unavailable", message: "Can’t reach GradeViewer right now." }
+          : requestFeedback(e));
         if (storageGeneration !== undefined)
           await recordRefreshFailure(
             e,
@@ -1025,6 +1066,31 @@ export default function App() {
   }
   useEffect(() => {
     let active = true;
+    let registration: ServiceWorkerRegistration | undefined;
+    let checkingShell = false;
+    const offer = (worker: ServiceWorker) => {
+      void isNewAppShell(worker)
+        .then((changed) => {
+          if (active && changed) setUpdate(worker);
+        })
+        .catch(() => {});
+    };
+    const checkInstalledShell = () => {
+      if (
+        !active || !registration || checkingShell || !navigator.onLine ||
+        document.visibilityState !== "visible"
+      ) return;
+      checkingShell = true;
+      void checkForAppUpdate(registration)
+        .then((worker) => {
+          if (worker) offer(worker);
+        })
+        .catch(() => {})
+        .finally(() => {
+          checkingShell = false;
+        });
+    };
+    const shellTimer = window.setInterval(checkInstalledShell, 60_000);
     void restoreCache().catch(() => {});
     void refresh().catch(() => {});
     const onMessage = (event: MessageEvent) => {
@@ -1103,15 +1169,7 @@ export default function App() {
       wasHidden = document.visibilityState === "hidden";
       if (returning) {
         void refresh().catch(() => {});
-      }
-      if (returning && "serviceWorker" in navigator) {
-        void navigator.serviceWorker
-          .getRegistration()
-          .then((reg) => reg && checkForAppUpdate(reg))
-          .then((worker) => {
-            if (active && worker) setUpdate(worker);
-          })
-          .catch(() => {});
+        checkInstalledShell();
       }
     };
     const installer = (e: Event) => {
@@ -1126,11 +1184,15 @@ export default function App() {
       if (!e.persisted) return;
       openChannel();
       void refresh().catch(() => {});
+      checkInstalledShell();
     };
     window.addEventListener("beforeinstallprompt", installer);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
-    const connectivity = () => setOnline(navigator.onLine);
+    const connectivity = () => {
+      setOnline(navigator.onLine);
+      checkInstalledShell();
+    };
     window.addEventListener("online", connectivity);
     window.addEventListener("offline", connectivity);
     document.addEventListener("visibilitychange", visibility);
@@ -1139,7 +1201,6 @@ export default function App() {
         if (active) setInstallation(value);
       })
       .catch(() => {});
-    let registration: ServiceWorkerRegistration | undefined;
     let onUpdateFound: (() => void) | undefined;
     let onControllerChange: (() => void) | undefined;
     if ("serviceWorker" in navigator) {
@@ -1149,25 +1210,13 @@ export default function App() {
         void cleanupAppCaches(serviceWorker).catch(() => {});
       };
       cleanCaches();
-      const offer = (worker: ServiceWorker) => {
-        void isNewAppShell(worker)
-          .then((changed) => {
-            if (active && changed) setUpdate(worker);
-          })
-          .catch(() => {});
-      };
       void navigator.serviceWorker
         .register("/sw.js", { updateViaCache: "none" })
         .then((reg) => {
           if (!active) return;
           registration = reg;
           if (reg.waiting) offer(reg.waiting);
-          else if (reg.active)
-            void checkForAppUpdate(reg)
-              .then((worker) => {
-                if (worker) offer(worker);
-              })
-              .catch(() => {});
+          else if (reg.active) checkInstalledShell();
           const observe = () => {
             const worker = reg.installing;
             worker?.addEventListener("statechange", () => {
@@ -1196,6 +1245,7 @@ export default function App() {
     }
     return () => {
       active = false;
+      window.clearInterval(shellTimer);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("beforeinstallprompt", installer);
       window.removeEventListener("pagehide", onPageHide);
@@ -1231,7 +1281,7 @@ export default function App() {
     }
 
     const { phase, version: target, startedAt, dispatchedAfter } = updatingCopy;
-    const interval = phase === "deploying" ? 3000 : 15_000;
+    const interval = 3000;
     const cap = startedAt + 240_000;
     const deadline = Math.min(cap, updateSessionExpires ?? cap);
     const operation = cacheGeneration.current;
@@ -1239,6 +1289,7 @@ export default function App() {
     let request: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let nextCheck = phase === "running" ? startedAt + interval : Date.now();
+    let nextWorkflowCheck = startedAt + 15_000;
     const sameOperation = () => cacheGeneration.current === operation;
     const visibleOnline = () =>
       document.visibilityState === "visible" && navigator.onLine;
@@ -1294,13 +1345,21 @@ export default function App() {
           finish();
           return;
         }
-        if (phase === "running") {
+        const deployed = await readInstallation(signal).catch(() => undefined);
+        if (!current()) return;
+        if (deployed) setInstallation(deployed);
+        if (
+          phase === "running" &&
+          (!deployed || deployed.version === version) &&
+          Date.now() >= nextWorkflowCheck
+        ) {
+          nextWorkflowCheck = Date.now() + 15_000;
           const workflow = await api<UpdateWorkflowStatus>(
             "updates/status",
             undefined,
-            signal,
+            AbortSignal.any([signal, AbortSignal.timeout(3000)]),
           );
-          if (!current() || workflow.state === "running") return;
+          if (!current()) return;
           const previousRun =
             dispatchedAfter !== undefined &&
             workflow.updatedAt &&
@@ -1314,10 +1373,7 @@ export default function App() {
             return;
           }
         }
-        const deployed = await readInstallation(signal).catch(() => undefined);
-        if (!current()) return;
-        if (deployed) setInstallation(deployed);
-        if (phase === "deploying" && deployed?.version === version) return;
+        if (deployed?.version === version) return;
         const shell = await (registration && checkForAppUpdate(
           registration, undefined, signal,
         ).catch(() => undefined));
@@ -2458,8 +2514,12 @@ export default function App() {
     return () => animation.cancel();
   }, [period, selected, view]);
   const locked = !status?.authenticated && !cachedUnlocked;
-  const setupOpen =
-    (setup === "open" || setup === "updates") && !!status?.authenticated;
+  const setupStage = !status?.authenticated || setup === "seen"
+    ? undefined
+    : setup === "pending" && !status.connected
+      ? "open"
+      : setup === "pending" ? undefined : setup;
+  const setupOpen = !!setupStage;
   useEffect(() => {
     if (setup === "pending" && status?.authenticated)
       setSetup(status.connected ? "seen" : "open");
@@ -2471,6 +2531,12 @@ export default function App() {
       } catch {}
     }
   }, [setup]);
+  function advanceSetup(stage: SetupStage) {
+    try {
+      localStorage.setItem(setupPreference, stage);
+    } catch {}
+    setSetup(stage);
+  }
   const updateProgress =
     !update &&
     updatingCopy &&
@@ -2549,9 +2615,11 @@ export default function App() {
     status?.schoologyConnected ?? status?.connected ?? cachedSchoology;
   const schoologyHealth = offline
     ? "offline"
-    : schoologyCheck?.account === status?.account
-      ? schoologyCheck?.result
-      : undefined;
+    : error?.tone === "site-unavailable"
+      ? "unavailable"
+      : schoologyCheck?.account === status?.account
+        ? schoologyCheck?.result
+        : undefined;
   const campusNeedsSignIn =
     !locked && !usingCarmen && status?.portals?.campus?.needsReconnect;
   const disclose = (kind: keyof typeof openConnections, open: boolean) =>
@@ -2571,17 +2639,10 @@ export default function App() {
       retainsCarmen={!!status?.portals?.carmen?.connected}
     />
   );
-  function finishSetup(next?: "carmen" | "install") {
+  function finishSetup() {
     setSetup("seen");
-    if (next === "carmen") {
-      disclose("carmen", true);
-      nextFocus.current = ".settings-provider:has(.carmen-label) > summary";
-    } else {
-      if (schoologyConnected) setTab("grades");
-      if (next === "install") setInstall("setup");
-      else
-        nextFocus.current = schoologyConnected ? "h1" : "#connections-heading";
-    }
+    setTab(status?.connected ? "grades" : "profile");
+    nextFocus.current = status?.connected ? "h1" : "#connections-heading";
   }
   const canRefresh =
     !busy &&
@@ -2676,6 +2737,56 @@ export default function App() {
       setSwitchingLms(false);
     }
   }
+  const carmenConnection = (
+    <PortalConnection
+      provider="carmen"
+      status={status?.portals?.carmen}
+      refreshStatus={refreshStatus}
+      disabled={!status?.authenticated || busy}
+      open={setupStage === "carmen" || openConnections.carmen}
+      onToggle={(open) => {
+        if (!setupStage) disclose("carmen", open);
+      }}
+      signIn={portalSignIns.carmen}
+      onSignInChange={(next) =>
+        setPortalSignIns((previous) => ({
+          ...previous,
+          carmen:
+            typeof next === "function"
+              ? next(previous.carmen)
+              : next,
+        }))
+      }
+      signInWindow={carmenWindow}
+      refresh={async () => {
+        await flight.current?.catch(() => {});
+        await refresh(undefined, true, "carmen");
+      }}
+    >
+      <div className="portal-body">
+        <label className="gpa-check">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={usingCarmen}
+            disabled={busy || switchingLms}
+            onChange={(event) =>
+              void switchLms(
+                event.target.checked,
+              ).catch((e) =>
+                setError(requestFeedback(e)),
+              )
+            }
+          />
+          <span
+            className="gpa-toggle-track"
+            aria-hidden="true"
+          />
+          <span>Use Carmen as main LMS</span>
+        </label>
+      </div>
+    </PortalConnection>
+  );
   const updateNotice = update && tab !== "profile" && (
     <aside className="update" aria-label="App update">
       <strong>{applyingUpdate ? "Installing…" : "Update ready"}</strong>
@@ -2697,40 +2808,38 @@ export default function App() {
   );
   if (locked && status?.needsPassword) {
     return (
-      <div className="app-scroll" ref={app}>
-        <div className="app settings-screen">
-          <main className="profile" ref={content}>
-            <header>
-              <h1 ref={heading} tabIndex={-1}>
-                Choose a password
-              </h1>
-            </header>
-            <div className="owner-setup-layout">
-              <div className="settings-card">
-                <ChoosePassword
-                  onComplete={async (keyboard) => {
-                    setSetup("open");
-                    await openAfterUnlock(keyboard);
-                  }}
-                  onAlreadySet={async () => {
-                    const remote = await api<Status>("status");
-                    if (remote.authenticated) await openAfterUnlock(false);
-                    else if (!remote.needsPassword) {
-                      setError(requestFeedback(new RequestError("passwordAlreadySet")));
-                      setStatus((current) => (current?.needsPassword ? remote : current));
-                    }
-                  }}
-                />
-              </div>
-            </div>
-          </main>
-        </div>
+      <div className="onboarding-screen app-scroll" ref={app}>
+        <main className="owner-setup-layout" ref={content}>
+          <div className="owner-setup-heading">
+            <img src="/icon-192.png" alt="" width="60" height="60" />
+            <h1 ref={heading} tabIndex={-1}>Choose a password</h1>
+            <p>You’ll use it to unlock your personal GradeViewer.</p>
+          </div>
+          <div className="settings-card">
+            <ChoosePassword
+              onComplete={async (keyboard) => {
+                advanceSetup("open");
+                await openAfterUnlock(keyboard);
+              }}
+              onAlreadySet={async () => {
+                const remote = await api<Status>("status");
+                if (remote.authenticated) await openAfterUnlock(false);
+                else if (!remote.needsPassword) {
+                  setError(requestFeedback(new RequestError("passwordAlreadySet")));
+                  setStatus((current) => (current?.needsPassword ? remote : current));
+                }
+              }}
+            />
+          </div>
+        </main>
       </div>
     );
   }
+  if (!status && !cachedUnlocked && !error && busy) return null;
   return (
     <>
-      <div
+      {setupOpen && <div className="onboarding-screen" aria-hidden="true" />}
+      {!setupOpen && <div
         className="app-scroll"
         ref={app}
         onInputCapture={(e) => {
@@ -2846,10 +2955,7 @@ export default function App() {
                 )}
               </header>
               {!gradesHome && updateNotice}
-              {(error?.tone === "error" ||
-                (error?.tone === "portal-offline" &&
-                  (tab !== "grades" || !gradesReady))) &&
-                !offlineGrades && (
+              {error?.tone === "error" && !offlineGrades && (
                   <p role="alert" className="notice error">
                     {error.message}
                   </p>
@@ -2889,11 +2995,9 @@ export default function App() {
                   >
                     {offline && <WifiOff size={16} aria-hidden="true" />}
                     <span>
-                      {offline
-                        ? "Offline or restricted Wi-Fi · Showing saved grades"
-                        : error?.tone === "portal-offline"
-                          ? error.message
-                          : "Showing saved grades."}
+                      {error?.tone === "portal-offline" && !offline
+                        ? error.message
+                        : "Showing saved grades."}
                     </span>
                     {!retryingStatus &&
                     !offline &&
@@ -2988,13 +3092,15 @@ export default function App() {
                                       label={
                                         schoologyHealth === "offline"
                                           ? "Offline"
-                                          : schoologyHealth === "reconnect"
-                                            ? "Reconnect"
-                                            : schoologyHealth === "failed"
-                                              ? "Check failed"
-                                              : schoologyHealth === "verified"
-                                                ? "Connected"
-                                                : busy
+                                          : schoologyHealth === "unavailable"
+                                            ? "Unavailable"
+                                            : schoologyHealth === "reconnect"
+                                              ? "Reconnect"
+                                              : schoologyHealth === "failed"
+                                                ? "Check failed"
+                                                : schoologyHealth === "verified"
+                                                  ? "Connected"
+                                                  : busy
                                                   ? "Checking…"
                                                   : "Keys saved"
                                       }
@@ -3011,7 +3117,7 @@ export default function App() {
                                         disclose("schoology", open)
                                       }
                                     >
-                                      {schoologyHealth === "offline" && (
+                                      {(schoologyHealth === "offline" || schoologyHealth === "unavailable") && (
                                         <p className="schoology-offline-note">
                                           Your Schoology connection is saved.
                                           Check again when you have a
@@ -3065,52 +3171,7 @@ export default function App() {
                                   />
                                 </>
                               )}
-                              <PortalConnection
-                                provider="carmen"
-                                status={status?.portals?.carmen}
-                                refreshStatus={refreshStatus}
-                                disabled={!status?.authenticated || busy}
-                                open={openConnections.carmen}
-                                onToggle={(open) => disclose("carmen", open)}
-                                signIn={portalSignIns.carmen}
-                                onSignInChange={(next) =>
-                                  setPortalSignIns((previous) => ({
-                                    ...previous,
-                                    carmen:
-                                      typeof next === "function"
-                                        ? next(previous.carmen)
-                                        : next,
-                                  }))
-                                }
-                                signInWindow={carmenWindow}
-                                refresh={async () => {
-                                  await flight.current?.catch(() => {});
-                                  await refresh(undefined, true, "carmen");
-                                }}
-                              >
-                                <div className="portal-body">
-                                  <label className="gpa-check">
-                                    <input
-                                      type="checkbox"
-                                      role="switch"
-                                      checked={usingCarmen}
-                                      disabled={busy || switchingLms}
-                                      onChange={(event) =>
-                                        void switchLms(
-                                          event.target.checked,
-                                        ).catch((e) =>
-                                          setError(requestFeedback(e)),
-                                        )
-                                      }
-                                    />
-                                    <span
-                                      className="gpa-toggle-track"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Use Carmen as main LMS</span>
-                                  </label>
-                                </div>
-                              </PortalConnection>
+                              {carmenConnection}
                             </div>
                           </section>
                         )}
@@ -3297,7 +3358,7 @@ export default function App() {
                                 event.currentTarget.focus({
                                   preventScroll: true,
                                 });
-                                setInstall("settings");
+                                setInstall(true);
                               }}
                             >
                               <Download size={18} aria-hidden="true" /> Add to
@@ -3435,14 +3496,13 @@ export default function App() {
                       <LoadingIndicator size={28} />
                       <span>Loading grades…</span>
                     </div>
-                  ) : offline ? (
+                  ) : offline || error?.tone === "site-unavailable" || error?.tone === "portal-offline" ? (
                     <div className="gate offline" role="status">
                       <WifiOff size={26} aria-hidden="true" />
                       <h2>Can’t connect right now</h2>
-                      <p>
-                        You may be offline or on restricted Wi-Fi. Try again
-                        when you have a connection.
-                      </p>
+                      <p>{error?.tone === "portal-offline"
+                        ? error.message
+                        : "Try again when the connection is available."}</p>
                       <button
                         className="secondary"
                         disabled={deadline > Date.now()}
@@ -3701,19 +3761,20 @@ export default function App() {
             )}
           </footer>
         </div>
-      </div>
-      {setupOpen && !githubUpdate && (
+      </div>}
+      {setupStage && setupStage !== "install" && !githubUpdate && (
         <SetupGuide
-          connected={schoologyConnected}
+          connected={!!status?.connected}
           busy={busy}
           connection={schoologyForm}
+          carmen={setupStage === "carmen" ? carmenConnection : undefined}
+          backToSchoology={() => advanceSetup("open")}
           appearance={appearance}
-          updateStep={setup === "updates"}
-          openUpdates={canConnectSetupUpdates ? () => setSetup("updates") : undefined}
+          updateStep={setupStage === "updates"}
+          openUpdates={canConnectSetupUpdates ? () => advanceSetup("updates") : undefined}
           connectUpdates={canConnectSetupUpdates ? connectGitHubUpdates : undefined}
-          close={() => finishSetup()}
-          openCarmen={() => finishSetup("carmen")}
-          install={() => finishSetup("install")}
+          openCarmen={() => advanceSetup("carmen")}
+          install={() => advanceSetup("install")}
         />
       )}
       {gradesReady && finalOpen && courseGrades && (
@@ -3772,7 +3833,7 @@ export default function App() {
               workflowUrl: githubUpdate.workflowUrl,
               github: { ...githubUpdate.github, connected: true },
             };
-            if (setup === "updates") finishSetup("install");
+            if (setupStage === "updates") advanceSetup("install");
             else nextFocus.current = ".update-action";
             setUpdateDispatch(dispatch);
             setGitHubUpdate(undefined);
@@ -3781,24 +3842,17 @@ export default function App() {
         />
       )}
       {resetOpen && status?.authenticated && (
-        <ResetAppData close={() => setResetOpen(false)} reset={async (password) => {
-          const remote = await api<Status>("reset", { password });
-          if (!remote.resetId || !remote.needsPassword) throw new RequestError("invalidResponse");
-          if (!(await observeReset(remote))) location.reload();
-        }} />
+        <ResetAppData close={() => setResetOpen(false)} reset={resetAppData} />
       )}
-      {install && (
+      {(install || setupStage === "install") && (
         <Dialog
           title="Add to Home Screen"
           closeRef={closeInstall}
+          dismissible={setupStage !== "install"}
+          hideClose={setupStage === "install"}
           close={() => {
-            setInstall(undefined);
-            if (install === "setup") {
-              const connections = content.current?.querySelector<HTMLElement>(
-                "#connections-heading",
-              );
-              (connections ?? heading.current)?.focus({ preventScroll: true });
-            }
+            if (setupStage === "install") finishSetup();
+            else setInstall(false);
           }}
         >
           <div className="install-shell">
@@ -3847,12 +3901,12 @@ export default function App() {
                 history and local edits.
               </p>
             </div>
-            {install === "setup" && (
+            {setupStage === "install" && (
               <button
                 className="primary full"
-                onClick={() => closeInstall.current?.()}
+                onClick={() => closeInstall.current?.(true)}
               >
-                {schoologyConnected ? "View my grades" : "Finish setup"}
+                {status?.connected ? "View my grades" : "Finish setup"}
               </button>
             )}
           </div>

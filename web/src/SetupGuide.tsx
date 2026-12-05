@@ -10,7 +10,8 @@ export function SetupGuide({
   updateStep,
   openUpdates,
   connectUpdates,
-  close,
+  carmen,
+  backToSchoology,
   openCarmen,
   install,
 }: {
@@ -21,7 +22,8 @@ export function SetupGuide({
   updateStep: boolean;
   openUpdates?: () => void;
   connectUpdates?: () => void;
-  close: () => void;
+  carmen?: ReactNode;
+  backToSchoology: () => void;
   openCarmen: () => void;
   install: () => void;
 }) {
@@ -30,7 +32,7 @@ export function SetupGuide({
     ? "App updates"
     : connected
       ? "Appearance"
-      : "Connect your grades";
+      : carmen ? "Connect CarmenCanvas" : "Connect your grades";
   useLayoutEffect(() => {
     stage.current?.closest("dialog")?.scrollTo({ top: 0 });
     stage.current?.focus({ preventScroll: true });
@@ -44,7 +46,7 @@ export function SetupGuide({
   }, [busy, connected]);
 
   return (
-    <Dialog title={title} close={close} dismissible={!busy}>
+    <Dialog title={title} close={() => {}} dismissible={false} hideClose>
       <section
         className="dialog-form setup-guide"
         ref={stage}
@@ -82,14 +84,14 @@ export function SetupGuide({
           </>
         ) : (
           <>
-            {connection}
+            {carmen ?? connection}
             <div className="button-row setup-actions">
               <button
                 className="secondary"
                 disabled={busy}
-                onClick={openCarmen}
+                onClick={carmen ? backToSchoology : openCarmen}
               >
-                Use CarmenCanvas
+                {carmen ? "Use Schoology" : "Use CarmenCanvas"}
               </button>
               <button
                 className="secondary"

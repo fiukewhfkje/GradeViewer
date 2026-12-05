@@ -38,6 +38,7 @@ export function Dialog({
   closeRef,
   initialInput,
   dismissible = true,
+  hideClose = false,
 }: {
   title: string;
   children: ReactNode;
@@ -45,6 +46,7 @@ export function Dialog({
   closeRef?: RefObject<((immediate?: boolean) => void) | undefined>;
   initialInput?: RefObject<HTMLInputElement | null>;
   dismissible?: boolean;
+  hideClose?: boolean;
 }) {
   const titleId = useId();
   const ref = useRef<HTMLDialogElement>(null);
@@ -158,15 +160,17 @@ export function Dialog({
     >
       <div className="dialog-heading">
         <h2 id={titleId}>{title}</h2>
-        <button
-          type="button"
-          className="icon"
-          onClick={() => dismiss()}
-          disabled={!dismissible}
-          aria-label="Close dialog"
-        >
-          <X aria-hidden="true" />
-        </button>
+        {!hideClose && (
+          <button
+            type="button"
+            className="icon"
+            onClick={() => dismiss()}
+            disabled={!dismissible}
+            aria-label="Close dialog"
+          >
+            <X aria-hidden="true" />
+          </button>
+        )}
       </div>
       {children}
     </dialog>

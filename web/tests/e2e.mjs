@@ -508,11 +508,35 @@ try {
           return Response.json(json);
         };
       });
-      await view.goto(base);
+      let resumeScripts;
+      const scriptsHeld = new Promise((resolve) => { resumeScripts = resolve; });
+      await view.route(/\/assets\/[^/]+\.js$/, async (route) => {
+        await scriptsHeld;
+        await route.continue();
+      });
+      await view.goto(base, { waitUntil: "commit" });
+      const loading = view.getByRole("status").filter({ hasText: "Loading GradeViewer" });
+      try {
+        for (const [width, height, columns] of [[390, 844, 1], [1280, 800, 2]]) {
+          await view.setViewportSize({ width, height });
+          await loading.waitFor();
+          assert.equal(await view.locator("#root").evaluate((node) => node.childElementCount), 0);
+          assert.equal(await loading.locator(".startup-cards").evaluate((node) =>
+            getComputedStyle(node).gridTemplateColumns.split(" ").length), columns);
+        }
+      } finally {
+        resumeScripts();
+      }
       await view
         .getByLabel("App password", { exact: true })
         .fill(password);
       await view.getByRole("button", { name: "Unlock app", exact: true }).click();
+      await view.getByRole("button", { name: "Use CarmenCanvas", exact: true }).click();
+      const carmenSetup = view.getByRole("dialog", { name: "Connect CarmenCanvas", exact: true });
+      await carmenSetup.getByRole("button", { name: "Connect CarmenCanvas", exact: true }).waitFor();
+      await view.keyboard.press("Escape");
+      assert.equal(await carmenSetup.isVisible(), true);
+      await carmenSetup.getByRole("button", { name: "Use Schoology", exact: true }).click();
       await view.getByRole("button", { name: "Skip grades", exact: true }).click();
       const updates = view.getByRole("dialog", { name: "App updates", exact: true });
       assert.equal(await updates.getByRole("button", { name: "Add to Home Screen" }).count(), 0);
@@ -522,6 +546,11 @@ try {
       await view.keyboard.press("Escape");
       await updates.getByRole("button", { name: "Connect later", exact: true }).click();
       const installLater = view.getByRole("dialog", { name: "Add to Home Screen" });
+      await view.reload();
+      await installLater.waitFor();
+      await view.keyboard.press("Escape");
+      assert.equal(await installLater.isVisible(), true);
+      assert.equal(await installLater.getByRole("button", { name: "Close dialog" }).count(), 0);
       await installLater.getByRole("button", { name: "Finish setup", exact: true }).click();
       await installLater.waitFor({ state: "hidden" });
       assert.equal(
@@ -3705,7 +3734,7 @@ try {
           assert.ok(Date.now() < servedBy, "Wrangler did not serve the new app shell");
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
-        await page.clock.fastForward(15_000);
+        await page.clock.fastForward(3000);
         await copy.getByText("Update ready", { exact: true }).waitFor();
         await copy.getByText("Reload to install.", { exact: true }).waitFor();
         await page.locator(".app-update-row").screenshot({ path: directory + "/settings-update-ready.png" });
@@ -3929,7 +3958,7 @@ try {
       assert.equal(await page.locator(".course").count(), 5);
       assert.equal(await page.locator(".gate").count(), 0);
       await strip
-        .getByText("Offline or restricted Wi-Fi · Showing saved grades")
+        .getByText("Showing saved grades.", { exact: true })
         .waitFor();
       assert.equal(await page.locator(".refresh-status").count(), 1);
       assert.equal(await page.locator(".notice").count(), 0);
@@ -3995,6 +4024,18 @@ try {
       assert.equal(await page.getByRole("alert").count(), 0);
       await retry.click();
       await strip.waitFor({ state: "hidden" });
+
+      await settings.click();
+      await failNextFetch(page, "/api/refresh/start", 503);
+      await page.locator(".app-actions")
+        .getByRole("button", { name: "Refresh grades", exact: true }).click();
+      await schoology.locator('[data-health="neutral"]')
+        .getByText("Unavailable", { exact: true }).waitFor();
+      assert.equal(await page.locator(".notice.error").count(), 0);
+      await grades.click();
+      await page.locator(".refresh-status").getByText("Showing saved grades.").waitFor();
+      await page.locator(".refresh-status").getByRole("button", { name: "Retry" }).click();
+      await page.locator(".refresh-status").waitFor({ state: "hidden" });
     },
   );
   await check(
@@ -4072,6 +4113,7 @@ try {
         storageState: await context.storageState(),
       });
       const freshPage = await firstVisit.newPage();
+      await freshPage.clock.install();
       const homeScreenURL = base + "/?from=home-screen";
       const staleEndpoint = base + "/api/fixture/stale-navigation";
       try {
@@ -4087,6 +4129,8 @@ try {
         const oldClient = await firstVisit.newPage();
         await oldClient.goto(homeScreenURL);
         await oldClient.waitForFunction(() => !!navigator.serviceWorker.controller);
+        await oldClient.evaluate(async () => (await navigator.serviceWorker.ready).update());
+        await freshPage.evaluate(async () => (await navigator.serviceWorker.ready).update());
         await writeFile(
           indexPath,
           originalIndex
@@ -4102,7 +4146,9 @@ try {
           installationPath,
           JSON.stringify({ ...JSON.parse(originalInstallation), automation: "installed" }),
         );
-        await page.waitForTimeout(500);
+        await freshPage.bringToFront();
+        await freshPage.clock.fastForward(60_000);
+        await freshPage.getByRole("button", { name: "Reload to update", exact: true }).waitFor({ timeout: 6000 });
         await freshPage.reload({ waitUntil: "domcontentloaded" });
         await freshPage
           .getByRole("button", { name: "Settings", exact: true })
@@ -5976,9 +6022,19 @@ try {
         const confirmReset = resetDialog.getByRole("button", { name: "Reset all app data" });
         await resetPassword.fill("incorrect-synthetic-password");
         await confirmReset.click();
-        await resetDialog.getByRole("alert").waitFor();
+        await resetDialog.getByText("That app password was not accepted.").waitFor();
         assert.equal((await (await other.request.get(base + "/api/status")).json()).schoologyConnected, true);
         await resetPassword.fill(next);
+        await returning.evaluate(() => {
+          const fetch = window.fetch;
+          window.fetch = async (path, options) => {
+            if (path !== "/api/reset") return fetch(path, options);
+            window.fetch = fetch;
+            const response = await fetch(path, options);
+            if (!response.ok) return response;
+            throw new TypeError("Synthetic response lost after reset");
+          };
+        });
         await Promise.all([
           returning.waitForNavigation({ waitUntil: "domcontentloaded" }),
           confirmReset.click(),
@@ -5995,6 +6051,21 @@ try {
           .getByRole("heading", { name: "Choose a password", exact: true })
           .waitFor();
         const appPassword = returning.getByLabel("App password", { exact: true });
+        for (const [width, height] of [[390, 844], [1280, 800]]) {
+          await returning.setViewportSize({ width, height });
+          const card = returning.locator(".owner-setup-layout");
+          const bounds = await card.boundingBox();
+          assert.ok(Math.abs(bounds.x + bounds.width / 2 - width / 2) < 2);
+          assert.ok(Math.abs(bounds.y + bounds.height / 2 - height / 2) < 2);
+          await returning.screenshot({ path: directory + "/choose-password-" + width + ".png" });
+        }
+        await returning.evaluate(() => {
+          window.onboardingMountedApp = false;
+          window.onboardingObserver = new MutationObserver(() => {
+            if (document.querySelector("#root .app")) window.onboardingMountedApp = true;
+          });
+          window.onboardingObserver.observe(document.querySelector("#root"), { subtree: true, childList: true });
+        });
         await appPassword.fill("synthetic-fresh-password-after-reset");
         const [firstPassword] = await Promise.all([
           returning.waitForResponse(
@@ -6004,9 +6075,17 @@ try {
         ]);
         assert.equal(firstPassword.status(), 200, "the resetting browser can set its new password");
         const newSetup = returning.getByRole("dialog", { name: "Connect your grades" });
+        await newSetup.waitFor();
+        await returning.keyboard.press("Escape");
+        await returning.mouse.click(5, 5);
+        assert.equal(await newSetup.isVisible(), true);
         await newSetup.getByRole("button", { name: "Skip grades", exact: true }).click();
         const installGuide = returning.getByRole("dialog", { name: "Add to Home Screen" });
         await installGuide.getByRole("heading", { name: "On your computer" }).waitFor();
+        assert.equal(await returning.evaluate(() => {
+          window.onboardingObserver.disconnect();
+          return window.onboardingMountedApp;
+        }), false);
         await installGuide.getByRole("button", { name: "Finish setup", exact: true }).click();
         assert.equal((await (await other.request.get(base + "/api/status")).json()).schoologyConnected, false);
         assert.equal(await returning.evaluate(async () => {

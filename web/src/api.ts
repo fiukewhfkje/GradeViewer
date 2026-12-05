@@ -170,10 +170,18 @@ const messages: Record<string, string> = {
   passwordAlreadySet: "An app password is already set. Unlock GradeViewer to continue.",
   resetSetupBrowserRequired: "Finish choosing a password in the browser that reset GradeViewer.",
   resetBusy: "An update or sign-in is finishing. Try resetting again in a moment.",
+  resetRequiresUpdate: "This Worker hasn’t received the data reset update. Install the latest GradeViewer update, then try again.",
+  resetUnconfirmed: "GradeViewer couldn’t confirm the reset. Reopen the app to see whether it returns to password setup before trying again.",
   githubAuthorizationUnavailable: "Couldn’t connect to GitHub. Try again.",
   loginLimited: "Too many attempts. Please wait before trying again.",
   deploymentPasswordRequired:
-    "Set an app password of at least 12 characters in your Cloudflare deployment.",
+    "This Worker needs its existing APP_PASSWORD secret. Restore it in Cloudflare, then reopen GradeViewer.",
+  setupPasswordTooShort:
+    "Remove the short APP_PASSWORD from this new Worker’s Cloudflare settings, then reopen GradeViewer to choose your password.",
+  setupWorkerAddressRequired:
+    "Open the workers.dev address listed under your gradeviewer Worker’s Domains & Routes to choose your first password.",
+  setupGitDeploymentRequired:
+    "Finish deploying your personal GitHub copy through Cloudflare Workers & Pages. Then open its workers.dev address to choose your password.",
   schoologyCredentialsRejected:
     "Schoology did not accept the API keys. Verify your key and secret in Schoology and try again.",
   schoologyAccessDenied:

@@ -48,13 +48,27 @@ web
 
 Leave **API token** set to **Create new token** and leave **API token name** blank. Cloudflare creates the build token automatically. Leave **Variable name** and **Variable value** blank. Then click **Deploy**. If Cloudflare asks you to choose a `workers.dev` subdomain, choose an available name and continue.
 
-If the build fails, open the failed build’s logs in Cloudflare and start with the first error above the final failure summary. Check **Path** and **Deploy command** against the values above. If the error mentions a short `APP_PASSWORD`, remove that build variable on a new install. Correct the settings and retry the build before continuing.
+#### Fix a failed build
+
+Open your Worker’s **Deployments → View Build History** and select the failed build. Start with the first **GradeViewer setup** or Wrangler error in the log.
+
+| What the log says | Field to fix under **Settings → Build** |
+| --- | --- |
+| Missing entry point, Wrangler config, or `package.json` | Replace **Path** with `web`. |
+| Wrangler ran directly, or the app build is missing or stale | Clear **Build command** and set **Deploy command** to `npm run build && npm run deploy`. |
+| GitHub repository could not be detected | Connect your private GradeViewer GitHub copy and confirm **Path** is `web`. |
+| `APP_PASSWORD` is too short | Remove it from **Build variables and secrets** for a fresh install. On an existing copy, restore its original value. |
+| Token permission or authorization error | Check the selected Cloudflare account and reconnect the build token to this Worker. |
+
+Save the settings and choose **Retry build** from the build details. If a bad build reached a Worker that had been working, open **Deployments**, find the last working version, and choose **⋯ → Rollback** while you correct the settings. This switches app versions at the same address and keeps stored data. For a first deploy, correct the fields and retry. [Cloudflare build troubleshooting](https://developers.cloudflare.com/workers/ci-cd/builds/troubleshoot/) · [Cloudflare rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
 
 #### Find your GradeViewer URL
 
 Wait for the deployment to succeed. In Cloudflare, open **Workers & Pages → gradeviewer → Domains** and look for the `workers.dev` address. If your dashboard groups domains under Settings, open **Settings → Domains & Routes**.
 
 Open the address that starts with `https://gradeviewer.` and ends with `.workers.dev`. Set your password right after deployment, then bookmark your address.
+
+If a fresh copy asks for an `APP_PASSWORD` in Cloudflare, check that you opened the Worker’s `workers.dev` address and that its build ran `npm run build && npm run deploy` from `web` in your private GitHub copy. An already-set-up Worker shows **Unlock** in a private browser window and uses the same password.
 
 ### 3. Choose your password
 

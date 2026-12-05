@@ -1372,19 +1372,26 @@ export class CredentialVault {
         });
       }
       const saved = await this.ctx.storage.get<Vault>("vault");
-      const needsPassword = !!saved?.setupClaim || (
-        !saved &&
-        !this.env.APP_PASSWORD &&
-        /^https:\/\/gradeviewer(?:-[a-z\d]+)*\.[a-z\d][a-z\d-]{0,62}\.workers\.dev$/.test(
-          url.origin,
-        ) &&
-        !!updateDispatchConfig({}).repository);
+      const newInstallation = !saved && !this.env.APP_PASSWORD;
+      const personalBuild =
+        newInstallation && !!updateDispatchConfig({}).repository;
+      const needsPassword =
+        !!saved?.setupClaim ||
+        (personalBuild &&
+          /^https:\/\/gradeviewer(?:-[a-z\d]+)*\.[a-z\d][a-z\d-]{0,62}\.workers\.dev$/.test(
+            url.origin,
+          ));
       if (
         !needsPassword &&
         !saved?.ownerManaged &&
         (!this.env.APP_PASSWORD || this.env.APP_PASSWORD.length < 12)
-      )
-        throw new ApiError(503, "deploymentPasswordRequired");
+      ) {
+        const error = saved ? "deploymentPasswordRequired"
+          : !newInstallation ? "setupPasswordTooShort"
+          : personalBuild ? "setupWorkerAddressRequired"
+          : "setupGitDeploymentRequired";
+        throw new ApiError(503, error);
+      }
       const route = url.pathname.slice(5),
         post = request.method === "POST";
       if (!post && (request.method !== "GET" || route === "updates/dispatch"))

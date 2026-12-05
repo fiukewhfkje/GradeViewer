@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
 import { readPrebuilt, restorePrebuilt } from "./prebuilt.mjs";
 
 const run = (script, ...args) =>
@@ -22,3 +23,7 @@ if (restored) {
   run("node_modules/vite/bin/vite.js", "build");
 }
 run("scripts/service-worker.mjs");
+if (process.env.WORKERS_CI === "1" && process.env.WORKERS_CI_BUILD_UUID) {
+  await mkdir(".wrangler", { recursive: true });
+  await writeFile(".wrangler/gradeviewer-build-id", process.env.WORKERS_CI_BUILD_UUID);
+}

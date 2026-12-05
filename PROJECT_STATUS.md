@@ -2,6 +2,20 @@
 
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
+## Build preflight and first-run presentation
+
+Cloudflare builds stop before upload when the GradeViewer deploy command is bypassed, the GitHub checkout is missing, the app build is stale or missing, or the build password is too short. The README maps common Cloudflare errors to fields and explains how to retry a build or roll back a deployed version.
+
+The HTML includes a responsive loading shell before JavaScript starts. First-password setup uses a vertically and horizontally centered card. Each first-run step stays in a dedicated setup view until completion, including the install step, and a browser reload resumes an unfinished setup.
+
+## Update and setup recovery after v0.2.15
+
+The v0.2.15 publisher recorded one automatic dispatch, verified as the alternate test copy. It reached the alternate Worker in 71 seconds after publication. The browser offered the update 1.33 seconds after reopening and reloaded in 1.06 seconds. The friend’s repository, deployment and browser state could not be inspected.
+
+A visible app now checks its own Worker for a deployed shell once a minute and checks immediately when reconnecting or returning from the back-forward cache. An in-app deployment watches the Worker every three seconds, including while GitHub reports progress. GitHub workflow status checks remain at most once every fifteen seconds.
+
+Reset verifies an ambiguous outcome with one read-only status check. It can continue to password setup when the Worker reset succeeded and the response was lost. A missing reset endpoint and an unconfirmed reset have separate messages. Fresh setup distinguishes a wrong Worker address or missing GitHub deployment metadata from an existing installation that needs its legacy Cloudflare secret restored. Worker outages leave saved grades visible and appear as an inline connection status in Settings.
+
 ## v0.2.15 manual update check reliability
 
 **App updates → Check** runs one check at a time. The button stays disabled with progress feedback while the check is active. The browser allows twelve seconds for metadata, giving the Worker's ten-second GitHub lookup time to finish. If GitHub is unavailable, Settings reports that directly and can still offer an update already deployed to the user's Worker. With incomplete release information, Settings never reports that the installed version is current.
