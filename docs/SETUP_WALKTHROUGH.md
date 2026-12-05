@@ -10,16 +10,18 @@ Start with [New installation](#new-installation) for your first copy. If you alr
 
    <img src="images/setup-password.png" width="320" alt="Choose a password, the first screen on a new GradeViewer copy">
 
-4. In **Connect your grades**, select **Get my Schoology keys**. Sign in to Schoology, generate a key if needed, and paste the API key and secret into GradeViewer. Select **Connect Schoology**.
+4. In **Connect your grades**, select **Get my Schoology keys**. If prompted, sign in through your school’s single sign-on (SSO). If you land on the Schoology homepage, reopen the key link in the same browser or add `/api` to your school’s Schoology address. Generate a key if needed, then paste the API key and secret into GradeViewer. Select **Connect Schoology**.
 
    <img src="images/setup-schoology.png" width="320" alt="Connect your grades with links and fields for Schoology’s API key and secret">
 
-5. Choose your theme and grade order in **Appearance**. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start deployments when updates are released. **Connect later** keeps the nightly check at midnight Eastern.
+5. In **Classes and GPA**, choose which classes to show. Turn on **Use Dublin GPA scale** to set up GPA now. You can adjust the suggested levels and exclude classes from GPA while keeping them visible in Grades.
+
+6. Choose your theme and grade order in **Appearance**. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start deployments when updates are released. **Connect later** keeps the nightly check at midnight Eastern.
 
    <img src="images/setup-appearance.png" width="320" alt="Appearance showing the theme switch and grade display order">
    <img src="images/updates-onboarding.png" width="320" alt="The optional App updates step during first-time setup">
 
-6. On **Add to Home Screen**, follow the steps for your phone or select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
+7. On **Add to Home Screen**, follow the steps for your computer, iPhone, iPad, or Android device. You can also select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
 
    <img src="images/setup-home-screen.png" width="320" alt="The final onboarding step with phone installation instructions and View my grades">
 
@@ -38,12 +40,12 @@ Start with [New installation](#new-installation) for your first copy. If you alr
 
 Use **App updates** in onboarding or **Settings → App updates** on an existing copy. Installing GradeViewer Updates on your repository opts it in to automatic deployments when a stable release is published. If you skip this, you’ll still get updates through the nightly check at midnight Eastern.
 
-1. **GradeViewer.** Select **Connect GitHub → Install on GitHub**. If you already installed GradeViewer Updates for your repository, select **Already installed? Get a code** and skip to step 3.
+1. **GradeViewer.** Select **Connect GitHub → Install on GitHub**. If you already installed GradeViewer Updates for your repository, skip to step 3.
 
-   <img src="images/updates-install.png" width="320" alt="GradeViewer’s installer dialog showing both the installation and already-installed actions">
+   <img src="images/updates-install.png" width="320" alt="GradeViewer’s installer dialog showing the repository instructions and separate approval code action">
 
 2. **GitHub.** Pick the account that owns your private copy. Choose **Only select repositories**, pick `gradeviewer`, then select **Install**. Return to GradeViewer. [GitHub’s example repository selection screen](https://docs.github.com/assets/cb-118277/images/github-apps/install-app.png).
-3. **GradeViewer.** You can stop here and get release-time deployments. To also start updates manually from Settings, select **Copy code and open GitHub**. The one-time code links your approval to your GradeViewer website.
+3. **GradeViewer.** You can stop here and get release-time deployments. To also start updates manually from Settings, select **Get approval code**, then **Copy code and open GitHub**. The one-time code links your approval to your GradeViewer website.
 
    <img src="images/updates-approve.png" width="320" alt="GradeViewer showing a sample one-time code and the button that copies it and opens GitHub">
 

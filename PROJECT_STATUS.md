@@ -2,6 +2,12 @@
 
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
+## Schoology onboarding and installation help
+
+The Schoology connection form explains school single sign-on and how to return to the API key page after a homepage redirect. The GitHub dialog keeps repository selection instructions visible while the installation tab is open. It requests approval only after the user selects **Get approval code**. Desktop install help includes Safari and Chrome instructions for phones and tablets.
+
+After Schoology connects, **Classes and GPA** lets users hide classes through the existing visibility sync and opt in to the Dublin GPA scale. GPA exclusions, suggested levels and credit weighting use the existing semester settings. Chromium and WebKit verified tab switching during GitHub installation and confirmed that course visibility, GPA exclusions and edited levels survive reload. The production build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and prebuilt packaging passed. Browser validation used a synthetic Schoology roster and GitHub approval.
+
 ## Schoology grade display
 
 My grades, the desktop sidebar and Schoology course, period and exam summaries derive letters from the reported or safely calculated percentage using the Dublin scale. Both grade orders show the same pair of values. A Schoology course with no usable percentage shows a dash. A cached conflicting letter can no longer override the displayed letter.
@@ -13,6 +19,10 @@ The production build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wran
 v0.3.1 ships the Schoology letter display fix. Chromium and WebKit use the same version-pinned Playwright CI image, which includes the browsers and their libraries. Both release browser jobs passed on the first run. The Chromium release job took 155 seconds on both v0.3.0 and v0.3.1, so the first comparison shows no end-to-end speed gain. The signed archive and its checksum verified.
 
 The publisher dispatched the alternate account's signed updater 22 seconds after publication. Cloudflare reported a successful build on the updater's commit 15 minutes 38 seconds after publication. The live alternate Worker served the release's verified HTML, CSS and JavaScript. The original browser observation ended before deployment. A fresh headless browser measured **Check** reporting **You’re up to date** in 0.824 seconds. A separate replay loaded the archived v0.3.0 page with the live v0.3.1 service worker already installed. **Update now** reloaded the same URL once into v0.3.1. The live check verified that the existing password and GitHub connection still worked.
+
+Cloudflare's version and deployment records put the delay before upload. The alt update commit was created at 14:38:44 UTC, the Worker version was created at 14:53:37, and deployment followed about a second later at 14:53:38 UTC. The previous alt update reached deployment about 95 seconds after its commit. Cloudflare reported Workers Builds start errors during the [December 5 Western North America incident](https://www.cloudflarestatus.com/incidents/u03uuo520xhp). That makes the incident the likely cause of the slower rollout. The exact queue and build durations for this job remain unverified.
+
+After the incident resolved, a zero-change commit retriggered the alt's existing v0.3.1 source and build settings. The new version took 100% of traffic about 48 seconds after GitHub accepted the push. The build check reported success after 52 seconds, and the live HTML, JavaScript and CSS matched the published archive. This measurement covers Cloudflare rollout after the repository push.
 
 ## Stable v0.3.0
 

@@ -587,6 +587,8 @@ try {
     await page.getByRole("button", { name: "Unlock app", exact: true }).click();
     const connection = page.getByRole("dialog", { name: "Connect your grades" });
     await connection.waitFor();
+    await connection.getByText(/single sign-on \(SSO\)/).waitFor();
+    await connection.getByText("/api", { exact: true }).waitFor();
     await page.screenshot({ path: directory + "/setup-connect.png" });
     await connection.getByLabel("Schoology API key", { exact: true }).fill("fixture");
     await connection
@@ -595,6 +597,32 @@ try {
     await connection
       .getByRole("button", { name: "Connect Schoology", exact: true })
       .click();
+    const courses = page.getByRole("dialog", { name: "Classes and GPA", exact: true });
+    const useDublin = courses.getByRole("switch", { name: "Use Dublin GPA scale" });
+    await useDublin.waitFor();
+    assert.equal(await useDublin.isChecked(), false);
+    await useDublin.check();
+    const biologySetup = courses.getByRole("group", { name: "AP Biology", exact: true });
+    const level = biologySetup.getByLabel("Course level");
+    assert.equal(await level.locator("option:checked").textContent(), "Auto · AP / IB / CCP");
+    await level.selectOption("honors");
+    await biologySetup.getByRole("switch", { name: "Exclude from GPA" }).check();
+    await page.screenshot({ path: directory + "/setup-classes-gpa.png" });
+    const showBiology = biologySetup.getByRole("switch", { name: "Show in Grades" });
+    await showBiology.click();
+    await courses.waitFor();
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll(".setup-course")].some((node) =>
+        node.getAttribute("aria-label") === "AP Biology" &&
+        !node.querySelector("input").checked && !node.querySelector("input").disabled,
+      ),
+    );
+    assert.equal(await level.isVisible(), false);
+    await showBiology.click();
+    await level.waitFor();
+    assert.equal(await level.inputValue(), "honors");
+    await useDublin.uncheck();
+    await courses.getByRole("button", { name: "Continue", exact: true }).click();
     const setup = page.getByRole("dialog", { name: "Appearance", exact: true });
     await setup.waitFor();
     const gradeDisplay = setup.getByRole("combobox", { name: "Grade display" });
@@ -636,6 +664,9 @@ try {
     await setup.getByRole("button", { name: "Continue", exact: true }).click();
     const install = page.getByRole("dialog", { name: "Add to Home Screen" });
     await install.waitFor();
+    for (const name of ["iPhone / iPad", "Android"]) {
+      await install.getByRole("heading", { name, exact: true }).waitFor();
+    }
     await page.screenshot({ path: directory + "/setup-install.png" });
     await install.getByRole("button", { name: "View my grades", exact: true }).click();
     await install.waitFor({ state: "hidden" });
@@ -3397,6 +3428,7 @@ try {
       let configured = true;
       let githubFlow = false;
       let githubApproved = false;
+      let githubCodeRequests = 0;
       let failing = false;
       let dispatchGate;
       let dispatchStatus = "dispatched";
@@ -3420,6 +3452,7 @@ try {
         };
         if (path === "/api/updates/connect" || path === "/api/updates/authorize") {
           assert.equal(method, "POST");
+          if (path === "/api/updates/connect") githubCodeRequests++;
           return { status: 200, json: githubApproved ? { state: "connected" } : {
             state: "pending", code: "TEST-CODE", interval: 5000, expires: Date.now() + 900_000,
           }};
@@ -3655,8 +3688,15 @@ try {
           connect.getByRole("link", { name: "Install on GitHub", exact: true }).click(),
         ]);
         await installPage.getByRole("heading", { name: "Installation fixture" }).waitFor();
+        await page.bringToFront();
+        await connect.getByText("Only select repositories", { exact: true }).waitFor();
+        assert.equal(await connect.getByText("TEST-CODE", { exact: true }).count(), 0);
+        assert.equal(githubCodeRequests, 0);
+        await connect.screenshot({ path: directory + "/github-update-install-in-progress.png" });
         await installPage.close();
+        await connect.getByRole("button", { name: "Get approval code", exact: true }).click();
         await connect.getByText("TEST-CODE", { exact: true }).waitFor();
+        assert.equal(githubCodeRequests, 1);
         await connect.screenshot({ path: directory + "/github-update-code.png" });
         await updatesContext.route("https://github.com/login/device", (route) =>
           route.fulfill({ contentType: "text/html", body: "<button>Authorize</button>" }),
@@ -3678,7 +3718,7 @@ try {
         await settings();
         await copy.getByRole("button", { name: "Connect GitHub", exact: true }).click();
         githubApproved = true;
-        await connect.getByRole("button", { name: "Already installed? Get a code" }).click();
+        await connect.getByRole("button", { name: "Get approval code", exact: true }).click();
         await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
         assert.equal(dispatches.length, 5);
         await page
@@ -5477,7 +5517,10 @@ try {
         await blank
           .getByRole("button", { name: "Connect Schoology", exact: true })
           .click();
-        await blank.getByRole("button", { name: "Continue", exact: true }).click();
+        for (const name of ["Classes and GPA", "Appearance"]) {
+          await blank.getByRole("dialog", { name, exact: true })
+            .getByRole("button", { name: "Continue", exact: true }).click();
+        }
         await blank.getByRole("button", { name: "View my grades", exact: true }).click();
         await blank.locator(".courses").waitFor();
         assert.equal(await blank.locator(".courses .course").count(), 5);
@@ -5732,7 +5775,10 @@ try {
             .getByRole("button", { name: "Connect Schoology", exact: true })
             .click();
           if (!status.account) {
-            await quiet.getByRole("button", { name: "Continue", exact: true }).click();
+            for (const name of ["Classes and GPA", "Appearance"]) {
+              await quiet.getByRole("dialog", { name, exact: true })
+                .getByRole("button", { name: "Continue", exact: true }).click();
+            }
             await quiet.getByRole("button", { name: "View my grades", exact: true }).click();
           }
         }
@@ -6088,6 +6134,10 @@ try {
         const installGuide = returning.getByRole("dialog", { name: "Add to Home Screen" });
         await installGuide.getByText("Bookmark this page", { exact: true }).waitFor();
         await installGuide.getByRole("heading", { name: "On your computer" }).waitFor();
+        for (const name of ["iPhone / iPad", "Android"]) {
+          await installGuide.getByRole("heading", { name, exact: true }).waitFor();
+        }
+        await installGuide.screenshot({ path: directory + "/setup-install-desktop.png" });
         assert.equal(await returning.evaluate(() => {
           window.onboardingObserver.disconnect();
           return window.onboardingMountedApp;
@@ -6107,6 +6157,32 @@ try {
         }), 0);
         assert.equal((await login(current.request, next)).status(), 401);
         assert.equal((await login(current.request, replacement)).status(), 200);
+        await returning.evaluate(() => localStorage.setItem("gradeviewer:setup-seen", "open"));
+        await returning.reload();
+        await newSetup.getByLabel("Schoology API key", { exact: true }).fill("fixture");
+        await newSetup.getByLabel("Schoology API secret", { exact: true }).fill("fixture-secret");
+        await newSetup.getByRole("button", { name: "Connect Schoology", exact: true }).click();
+        const picker = returning.getByRole("dialog", { name: "Classes and GPA" });
+        await picker.getByRole("switch", { name: "Use Dublin GPA scale" }).check();
+        const biology = picker.getByRole("group", { name: "AP Biology", exact: true });
+        await biology.getByLabel("Course level").selectOption("honors");
+        await biology.getByRole("switch", { name: "Exclude from GPA" }).check();
+        await picker.getByRole("group", { name: "AP Physics 1", exact: true })
+          .getByRole("switch", { name: "Show in Grades" }).click();
+        await picker.getByRole("button", { name: "Continue", exact: true }).click();
+        await returning.getByRole("dialog", { name: "Appearance" })
+          .getByRole("button", { name: "Continue", exact: true }).click();
+        await installGuide.getByRole("button", { name: "View my grades", exact: true }).click();
+        await returning.reload();
+        const grades = returning.locator(".courses");
+        await grades.getByRole("button", { name: /AP Biology/ }).waitFor();
+        assert.equal(await grades.getByRole("button", { name: /AP Physics 1/ }).count(), 0);
+        await returning.locator(".gpa-trigger").click();
+        const estimate = returning.getByRole("dialog", { name: "Semester GPA", exact: true });
+        await estimate.getByRole("button", { name: "Edit courses" }).click();
+        const savedBiology = estimate.getByRole("group", { name: "AP Biology", exact: true });
+        assert.equal(await savedBiology.getByRole("switch", { name: "Exclude from GPA" }).isChecked(), true);
+        assert.equal(await savedBiology.getByRole("combobox", { name: /^Level/ }).inputValue(), "honors");
       } finally {
         await current.close();
         await other.close();

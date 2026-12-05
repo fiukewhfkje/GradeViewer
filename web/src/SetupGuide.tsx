@@ -6,6 +6,7 @@ export function SetupGuide({
   connected,
   busy,
   connection,
+  courseStep,
   appearance,
   updateStep,
   openUpdates,
@@ -18,6 +19,7 @@ export function SetupGuide({
   connected: boolean;
   busy: boolean;
   connection: ReactNode;
+  courseStep?: ReactNode;
   appearance: ReturnType<typeof useAppearance>;
   updateStep: boolean;
   openUpdates?: () => void;
@@ -30,7 +32,7 @@ export function SetupGuide({
   const stage = useRef<HTMLElement>(null);
   const title = updateStep
     ? "App updates"
-    : connected
+    : courseStep ? "Classes and GPA" : connected
       ? "Appearance"
       : carmen ? "Connect CarmenCanvas" : "Connect your grades";
   useLayoutEffect(() => {
@@ -75,7 +77,7 @@ export function SetupGuide({
               {connectUpdates ? "Connect later" : "Continue"}
             </button>
           </>
-        ) : connected ? (
+        ) : courseStep ? courseStep : connected ? (
           <>
             <AppearanceSettings appearance={appearance} duringSetup />
             <button className="primary full" onClick={openUpdates ?? install}>

@@ -67,9 +67,10 @@ In GradeViewer, enter a password of 12 to 256 characters and select **Save passw
 
 ### 4. Finish setup in GradeViewer
 
-1. In **Connect your grades**, select **Get my Schoology keys**, sign in, and generate a key if needed. Paste the API key and secret into GradeViewer and select **Connect Schoology**.
-2. Under **Appearance**, choose your theme and grade order. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start deployments when new releases are published. **Connect later** keeps the nightly update at midnight Eastern.
-3. On **Add to Home Screen**, follow the steps for your device or select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
+1. In **Connect your grades**, select **Get my Schoology keys** and sign in through your school’s single sign-on (SSO) if prompted. If you land on the Schoology homepage, reopen the key link in the same browser or add `/api` to your school’s Schoology address. Generate a key if needed. Paste the API key and secret into GradeViewer and select **Connect Schoology**.
+2. In **Classes and GPA**, choose which classes to show. To set up GPA, turn on **Use Dublin GPA scale**, review the suggested levels, and exclude any classes that should be left out of the estimate.
+3. Under **Appearance**, choose your theme and grade order. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start deployments when new releases are published. **Connect later** keeps the nightly update at midnight Eastern.
+4. On **Add to Home Screen**, follow the steps for your device or select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
 
 ## Use GradeViewer
 
@@ -98,9 +99,9 @@ Connect GitHub during onboarding or in Settings to start deployments automatical
 
 1. On an existing install, unlock GradeViewer and open **Settings → App updates → Connect GitHub**. During onboarding, use **App updates → Connect GitHub** after Appearance.
 2. Select **Install on GitHub**. On GitHub, use the account that owns your private copy. Choose **Only select repositories**, select `gradeviewer`, then select **Install**.
-3. For manual update requests from Settings, return to GradeViewer and select **Copy code and open GitHub**. Paste the code into GitHub, click **Continue**, then select **Authorize GradeViewer Updates**. Return to GradeViewer to see **GitHub connected**. [See both paths through GitHub](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/SETUP_WALKTHROUGH.md#connect-github-for-release-time-updates).
+3. For manual update requests from Settings, return to GradeViewer, select **Get approval code**, then select **Copy code and open GitHub**. Paste the code into GitHub, click **Continue**, then select **Authorize GradeViewer Updates**. Return to GradeViewer to see **GitHub connected**. [See both paths through GitHub](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/SETUP_WALKTHROUGH.md#connect-github-for-release-time-updates).
 
-If you’ve already installed the GitHub App on your copy, choose **Already installed? Get a code** in step 1.
+If you’ve already installed the GitHub App on your copy, start with **Get approval code**.
 
 GitHub uses the short approval code to match your approval to the GradeViewer session that asked for it. GradeViewer copies the code when it opens GitHub. [GitHub’s code and approval steps](https://docs.github.com/en/apps/creating-github-apps/writing-code-for-a-github-app/building-a-cli-with-a-github-app#testing).
 

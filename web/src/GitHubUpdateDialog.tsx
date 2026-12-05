@@ -8,7 +8,7 @@ const messages = {
   expired: "That code expired. Get a new code and try again.",
   denied: "GitHub authorization was declined. You can try again.",
   repositoryRequired:
-    "Install the app on your GradeViewer repository, then try again.",
+    "Install GradeViewer Updates on your GradeViewer repository before getting a new code.",
   wrongAccount:
     "Sign in to GitHub as the owner of this GradeViewer repository.",
 };
@@ -96,9 +96,8 @@ export function GitHubUpdateDialog({
         {pending ? (
           <>
             <p>
-              Installing the app enables release-time updates. To also start an
-              update from Settings, paste this one-time code on GitHub, select{" "}
-              <strong>Continue</strong>, then authorize{" "}
+              Paste this one-time code on GitHub, select <strong>Continue</strong>,
+              then authorize{" "}
               <strong>GradeViewer Updates</strong>. Return here when you’re
               done.
             </p>
@@ -118,15 +117,17 @@ export function GitHubUpdateDialog({
               Copy code and open GitHub{" "}
               <ExternalLink size={16} aria-hidden="true" />
             </a>
-            <a
+            <button
               className="secondary full"
-              href={github.installUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+              type="button"
+              onClick={() => {
+                setAuthorization(undefined);
+                setOpened(false);
+                setNotice("");
+              }}
             >
-              Open installation on GitHub
-              <ExternalLink size={16} aria-hidden="true" />
-            </a>
+              Back to installation
+            </button>
             {opened && (
               <p className="muted" role="status">
                 Waiting for GitHub approval…
@@ -140,16 +141,16 @@ export function GitHubUpdateDialog({
               automatically in <strong>{github.repository}</strong>.
             </p>
             <p>
-              On GitHub, choose <strong>Only select repositories</strong> and
-              select your GradeViewer copy. Return here after installing. If
-              you skip this, updates run at midnight Eastern.
+              On GitHub, choose <strong>Only select repositories</strong>,
+              select your GradeViewer copy, then click <strong>Install</strong>.
+              After installing, return here and select{" "}
+              <strong>Get approval code</strong> to also start updates from Settings.
             </p>
             <a
               className="primary full"
               href={github.installUrl}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={() => void begin()}
             >
               Install on GitHub <ExternalLink size={16} aria-hidden="true" />
             </a>
@@ -159,7 +160,7 @@ export function GitHubUpdateDialog({
               disabled={busy}
               onClick={() => void begin()}
             >
-              {busy ? "Getting a code…" : "Already installed? Get a code"}
+              {busy ? "Getting a code…" : "Get approval code"}
             </button>
             {authorization &&
               authorization.state !== "connected" &&
@@ -168,6 +169,7 @@ export function GitHubUpdateDialog({
                   {messages[authorization.state]}
                 </p>
               )}
+            <p className="muted">You can skip this and get updates at midnight Eastern.</p>
           </>
         )}
         {notice && (

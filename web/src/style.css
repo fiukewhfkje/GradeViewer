@@ -1290,7 +1290,7 @@ dialog {
     --dialog-enter-scale: 0.985;
   }
 }
-dialog[open]:has(.final-shell, .install-shell) {
+dialog[open]:has(.final-shell, .install-shell, .setup-courses) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1388,6 +1388,36 @@ dialog:focus:has(.setup-guide) {
 .setup-guide > form {
   display: grid;
   gap: 14px;
+}
+.setup-guide:has(.setup-courses),
+.setup-guide > .setup-courses {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.setup-course-body {
+  display: grid;
+  gap: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.setup-courses > button {
+  flex: 0 0 auto;
+}
+.setup-course-body > p {
+  margin: 0;
+}
+.setup-course {
+  padding: 8px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--row);
+}
+.setup-course .gpa-edit-course-header {
+  flex-wrap: wrap;
+}
+.setup-course fieldset[hidden] {
+  display: none;
 }
 .setup-actions {
   flex-wrap: wrap;

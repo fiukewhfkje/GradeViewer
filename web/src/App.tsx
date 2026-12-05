@@ -149,9 +149,10 @@ import { ScoreDialog, Dialog, type Modal, type ScenarioEdit } from "./Dialogs";
 import { FinalCalculator } from "./FinalCalculator";
 import { ChoosePassword, Connection, PasswordChange, ResetAppData, Unlock } from "./SettingsAuth";
 import { SetupGuide } from "./SetupGuide";
+import { SetupCourses } from "./SetupCourses";
 
 const setupPreference = "gradeviewer:setup-seen";
-type SetupStage = "open" | "carmen" | "updates" | "install";
+type SetupStage = "open" | "carmen" | "courses" | "appearance" | "updates" | "install";
 type InstallEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<unknown>;
@@ -218,6 +219,7 @@ export default function App() {
         if (saved === "1") return "seen";
         if (
           saved === "open" || saved === "carmen" ||
+          saved === "courses" || saved === "appearance" ||
           saved === "updates" || saved === "install"
         )
           return saved;
@@ -2641,7 +2643,8 @@ export default function App() {
       busy={busy}
       connect={async (credentials) => {
         await refresh(credentials);
-        if (!setupOpen) setTab("grades");
+        if (setupOpen) advanceSetup("courses");
+        else setTab("grades");
       }}
       disconnect={disconnect}
       retainsCarmen={!!status?.portals?.carmen?.connected}
@@ -3776,6 +3779,18 @@ export default function App() {
           connected={!!status?.connected}
           busy={busy}
           connection={schoologyForm}
+          courseStep={(setupStage === "open" || setupStage === "courses") && schoologyConnected ? (
+            <SetupCourses
+              courses={state.courses}
+              hidden={state.hiddenSchoology ?? []}
+              visibilitySaving={visibilitySaving}
+              visibilityError={visibilityError}
+              setHidden={(course, hidden) => setSchoologyHidden(course, hidden, false)}
+              gpa={state.gpa}
+              saveGpa={saveDublinGpa}
+              next={() => advanceSetup("appearance")}
+            />
+          ) : undefined}
           carmen={setupStage === "carmen" ? carmenConnection : undefined}
           backToSchoology={() => advanceSetup("open")}
           appearance={appearance}
@@ -3878,28 +3893,23 @@ export default function App() {
                   </p>
                 </div>
               </div>
-              {desktopInstall ? (
+              {desktopInstall && (
                 <>
                   <h3>On your computer</h3>
                   <p>In Chrome or Edge, use your browser’s install option if available. On macOS Safari, choose <strong>File → Add to Dock</strong>.</p>
                 </>
-              ) : (
-                <>
-                  <h3>iPhone / iPad</h3>
-                  <p>
-                    Open your personal website in Safari. Tap <strong>Share</strong>,
-                    then <strong>Add to Home Screen</strong> (under More if needed).
-                    Turn on <strong>Open as Web App</strong> if shown, then tap{" "}
-                    <strong>Add</strong>.
-                  </p>
-                  <h3>Android</h3>
-                  <p>
-                    Open your personal website in Chrome. Tap the{" "}
-                    <strong>⋮ menu</strong>, then <strong>Add to Home screen</strong> or{" "}
-                    <strong>Install app</strong>.
-                  </p>
-                </>
               )}
+              <h3>iPhone / iPad</h3>
+              <p>
+                Open your GradeViewer address in Safari. Tap{" "}
+                <strong>Share → Add to Home Screen</strong>. Turn on{" "}
+                <strong>Open as Web App</strong> if shown, then tap <strong>Add</strong>.
+              </p>
+              <h3>Android</h3>
+              <p>
+                Open your GradeViewer address in Chrome. Tap the <strong>⋮ menu</strong>,
+                then <strong>Add to Home screen</strong> or <strong>Install app</strong>.
+              </p>
               {prompt && (
                 <button
                   className="primary full"

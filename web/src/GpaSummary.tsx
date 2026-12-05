@@ -267,7 +267,7 @@ function semesterLabel(course: SourceCourse, osu: boolean) {
   return start === undefined ? name : `${name} · ${date.format(start)}`;
 }
 
-function GpaToggle({
+export function GpaToggle({
   children,
   ...props
 }: Omit<ComponentProps<"input">, "type"> & { children: ReactNode }) {
@@ -277,6 +277,17 @@ function GpaToggle({
       <span className="gpa-toggle-track" aria-hidden="true" />
       {children}
     </label>
+  );
+}
+
+export function CourseLevelOptions({ suggested }: { suggested: CourseLevel }) {
+  return (
+    <>
+      <option value="">Auto · {labels[suggested]}</option>
+      {Object.entries(labels).map(([id, label]) => (
+        <option key={id} value={id}>{label}</option>
+      ))}
+    </>
   );
 }
 
@@ -649,14 +660,7 @@ export const GpaSummary = memo(function GpaSummary({
                                   editing.settings.courses[row.key]?.level ?? ""
                                 }
                               >
-                                <option value="">
-                                  Auto · {labels[row.suggested]}
-                                </option>
-                                {Object.entries(labels).map(([id, label]) => (
-                                  <option key={id} value={id}>
-                                    {label}
-                                  </option>
-                                ))}
+                                <CourseLevelOptions suggested={row.suggested} />
                               </select>
                             </label>
                             {osu && (
