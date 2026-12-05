@@ -469,11 +469,19 @@ describe("no-terminal password setup", () => {
       process.chdir(cwd);
       installationInfo.mockResolvedValueOnce({ repository: "synthetic/gradeviewer" });
       const run = vi.fn();
-      await deploy({ WORKERS_CI: "1", WORKERS_CI_BUILD_UUID: buildID, APP_PASSWORD: password }, run, ["--dry-run"]);
+      await deploy({
+        WORKERS_CI: "1",
+        WORKERS_CI_BUILD_UUID: buildID,
+        APP_PASSWORD: password,
+        CARMEN_DIAGNOSTICS_KEY: "synthetic-diagnostics-value",
+        GITHUB_UPDATE_TOKEN: "synthetic-update-token",
+      }, run, ["--dry-run"]);
       expect(run).toHaveBeenCalledOnce();
       const [args, environment] = run.mock.calls[0];
       expect(args).not.toContain("--secrets-file");
       expect(environment).not.toHaveProperty("APP_PASSWORD");
+      expect(environment).not.toHaveProperty("CARMEN_DIAGNOSTICS_KEY");
+      expect(environment).not.toHaveProperty("GITHUB_UPDATE_TOKEN");
     } finally {
       process.chdir(oldDir);
       await rm(cwd, { recursive: true, force: true });

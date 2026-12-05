@@ -20,10 +20,6 @@ const wrongBuildVariables = [
     /^SCHOOLOGY[_-]/i,
     "Remove the Schoology variables from Build variables and secrets. Connect Schoology inside GradeViewer after deployment.",
   ],
-  [
-    /^(?:GITHUB_UPDATE_(?:TOKEN|REPO|BRANCH)|CARMEN_DIAGNOSTICS_KEY)$/i,
-    "Remove the optional GitHub update or diagnostics variables from Build variables and secrets. If you use them, configure them in the Worker's runtime Variables and Secrets.",
-  ],
 ];
 function setupError(message) {
   return new Error(`GradeViewer setup stopped before upload.\n${message}\nBuild settings and recovery: ${buildSettings}`);
@@ -97,6 +93,7 @@ export async function deploy(
   const childEnv = { ...environment };
   delete childEnv.APP_PASSWORD;
   delete childEnv.GITHUB_UPDATE_TOKEN;
+  delete childEnv.CARMEN_DIAGNOSTICS_KEY;
   if (environment.WORKERS_CI === "1") {
     if (args.length &&
       !(args[0] === "--dry-run" && (args.length === 1 ||
