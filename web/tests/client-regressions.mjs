@@ -209,6 +209,41 @@ try {
   );
 
   await check(
+    "Schoology course displays derive the letter from a cached percentage",
+    async (page) => {
+      await page.evaluate(async (account) => {
+        const { update } = await import("/src/repository.ts");
+        await update(account, (current) => ({
+          ...current,
+          courses: current.courses.map((course) => {
+            if (course.term.id !== "p3") return course;
+            if (course.title === "AP Biology")
+              return { ...course, grade: { percent: 92.5, letter: "B+" } };
+            if (course.title === "AP Physics 1")
+              return { ...course, grade: { letter: "P" } };
+            return course;
+          }),
+        }));
+      }, account);
+      await page.reload();
+      const courses = page.locator(".courses");
+      const biology = courses.getByRole("button", { name: /AP Biology/ });
+      await biology.waitFor();
+      assert.deepEqual(
+        await biology.locator(".grade > span").allTextContents(),
+        ["92.5%", "A"],
+      );
+      const physics = courses.getByRole("button", { name: /AP Physics 1/ });
+      assert.equal(await physics.locator(".grade").textContent(), "—");
+      await biology.click();
+      assert.deepEqual(
+        await page.locator(".summary .grade > span").allTextContents(),
+        ["92.5%", "A"],
+      );
+    },
+  );
+
+  await check(
     "GPA Save migrates edited rows and preserves settings after a semester date shift",
     async (page) => {
       const dialog = await editGpa(page);

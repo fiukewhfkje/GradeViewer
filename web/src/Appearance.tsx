@@ -386,7 +386,11 @@ export function AppearanceSettings({
       />
       <div className="settings-row grade-display-preview">
         <span className="settings-label">Example grade</span>
-        <Grade percent={94.25} letter="A" order={appearance.gradeOrder} />
+        <Grade
+          percent={94.25}
+          order={appearance.gradeOrder}
+          dublinLetter="derived"
+        />
       </div>
       {!duringSetup && (
         <>

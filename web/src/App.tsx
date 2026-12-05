@@ -1594,7 +1594,8 @@ export default function App() {
   }
   const usingCarmen = state.primaryLms === "carmen";
   const gradeOrder = appearance.gradeOrder;
-  const useListDublinScale = gradeOrder === "letter" && !usingCarmen;
+  const listDublinFallback =
+    gradeOrder === "letter" && !usingCarmen ? "fallback" : undefined;
   const workspaceCourses = useMemo(
     () => selectWorkspaceCourses(state),
     [state],
@@ -2007,7 +2008,11 @@ export default function App() {
                   )}
                 </span>
                 {group.id === "total" && (
-                  <Grade {...c.grade} order={appearance.gradeOrder} />
+                  <Grade
+                    {...c.grade}
+                    order={gradeOrder}
+                    dublinLetter={isSchoology(c) ? "derived" : undefined}
+                  />
                 )}
               </button>
               {group.add && (
@@ -2068,7 +2073,9 @@ export default function App() {
     const scope = descriptor(c),
       est = estimateQuarter(c, state.courses);
     const age = updateAge(latestGradeUpdate(c, state.courses));
-    const useDublinScale = !usingCarmen;
+    const dublinLetter = isSchoology(c)
+      ? "derived"
+      : usingCarmen ? undefined : "fallback";
     const courseSummary = (
       <div className="summary row">
         <div className="row-text">
@@ -2116,7 +2123,7 @@ export default function App() {
           order={appearance.gradeOrder}
           projection={overallProjection}
           actual={base.grade}
-          useDublinScale={useDublinScale}
+          dublinLetter={dublinLetter}
         />
         <Menu label="Course options">
           {view !== "assignments" && (
@@ -2178,7 +2185,7 @@ export default function App() {
             order={appearance.gradeOrder}
             projection={periodProjection}
             actual={est ? { percent: est.percent, digits: est.digits, estimate: true } : c.grade}
-            useDublinScale={useDublinScale}
+            dublinLetter={dublinLetter}
           />
         </div>
         {!periodProjection && est && (
@@ -3586,7 +3593,7 @@ export default function App() {
                             <Grade
                               {...grade}
                               order={gradeOrder}
-                              useDublinScale={useListDublinScale}
+                              dublinLetter={isSchoology(c) ? "derived" : listDublinFallback}
                             />
                             <ChevronRight size={22} aria-hidden="true" />
                           </button>
@@ -3652,7 +3659,8 @@ export default function App() {
                               exam.grade.letter) && (
                               <Grade
                                 {...exam.grade}
-                                order={appearance.gradeOrder}
+                                order={gradeOrder}
+                                dublinLetter={isSchoology(exam) ? "derived" : undefined}
                               />
                             )}
                           </div>
@@ -3753,7 +3761,7 @@ export default function App() {
                       <Grade
                         {...grade}
                         order={gradeOrder}
-                        useDublinScale={useListDublinScale}
+                        dublinLetter={isSchoology(c) ? "derived" : listDublinFallback}
                       />
                     </button>
                   );

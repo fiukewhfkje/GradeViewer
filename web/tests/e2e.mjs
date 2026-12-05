@@ -651,17 +651,19 @@ try {
       .waitFor();
     assert.equal(await page.locator(".course").count(), 5);
     await page.screenshot({ path: directory + "/home-light.png" });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const preference = page.getByRole("combobox", { name: "Grade display" });
-    await preference.selectOption("letter");
-    await page.getByRole("button", { name: "Grades", exact: true }).click();
     const courseCard = page
       .locator(".courses")
       .getByRole("button", { name: /Computer Science A/ });
     const cardGrade = courseCard.locator(".grade > span");
+    const percentFirst = await cardGrade.allTextContents();
+    assert.match(percentFirst[0], /%$/);
+    assert.match(percentFirst[1], /^[A-F][+-]?$/);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const preference = page.getByRole("combobox", { name: "Grade display" });
+    await preference.selectOption("letter");
+    await page.getByRole("button", { name: "Grades", exact: true }).click();
     const letterFirst = await cardGrade.allTextContents();
-    assert.match(letterFirst[0], /^[A-F][+-]?$/);
-    assert.match(letterFirst[1], /%$/);
+    assert.deepEqual(letterFirst, [percentFirst[1], percentFirst[0]]);
     await page.setViewportSize({ width: 1280, height: 800 });
     const sidebarCourse = page
       .locator(".sidebar-courses")
@@ -680,7 +682,7 @@ try {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await preference.selectOption("percent");
     await page.getByRole("button", { name: "Grades", exact: true }).click();
-    assert.equal(await cardGrade.first().textContent(), letterFirst[1]);
+    assert.deepEqual(await cardGrade.allTextContents(), percentFirst);
   });
   await check(
     "Settings stays contained across phone, split view, laptop and monitor sizes",
@@ -2623,15 +2625,16 @@ try {
     const homeGrade = await page
       .locator(".courses")
       .getByRole("button", { name: /AP Biology/ })
-      .locator(".grade")
-      .innerText();
+      .locator(".grade > span")
+      .allTextContents();
+    assert.equal(homeGrade[1], "A");
     await page
       .locator(".courses")
       .getByRole("button", { name: /AP Biology/ })
       .click();
     assert.deepEqual(
       await page.locator(".summary .grade > span").allTextContents(),
-      [homeGrade, "A"],
+      homeGrade,
     );
     assert.ok(await page.locator(".chart-line").first().getAttribute("d"));
     assert.equal(

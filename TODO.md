@@ -11,5 +11,5 @@
 - [ ] **GitHub update follow-up:** verify a new GitHub approval, grant renewal and revocation on a live copy. Stable v0.2.13 and v0.2.14 verified hosted release-completion dispatch on the alternate Worker. Check the manual retry message on a physical phone when GitHub limits the release lookup or the network blocks the Worker.
 - [ ] **Browser CI timing:** reproduce the intermittent fallback-link timeout in the Settings update test. It has appeared in Chromium and WebKit. Check whether the action is starting with a cached unlock before the live status request finishes.
 - [ ] **Course What-if on phones:** verify the semester projection across quarter tabs and grade motion on reset with iOS Low Power Mode and Reduce Motion.
-- [ ] **Dublin grade acceptance:** compare calculated course letters and GPA near half-point cutoffs with posted Infinite Campus letters when available. Verify the course-summary hierarchy on a physical phone.
+- [ ] **Dublin grade acceptance:** compare calculated course letters and GPA near half-point cutoffs with posted Infinite Campus letters when available. Verify both Schoology grade orders on a physical phone with a mix of reported and calculated percentages.
 - [ ] **Live refresh latency:** measure real production refresh latency on the owner's account; local synthetic checks do not establish real-device latency.

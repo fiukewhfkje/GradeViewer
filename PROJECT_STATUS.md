@@ -2,6 +2,12 @@
 
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
+## Schoology grade display
+
+My grades, the desktop sidebar and Schoology course, period and exam summaries derive letters from the reported or safely calculated percentage using the Dublin scale. Both grade orders show the same pair of values. A Schoology course with no usable percentage shows a dash. A cached conflicting letter can no longer override the displayed letter.
+
+The production build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and release packaging passed. A focused browser check seeded conflicting cached data and verified that 92.5% displays as A on both the Grades card and the course summary.
+
 ## Stable v0.3.0
 
 GitHub published v0.3.0 with verified provenance and archive checksum. Both hosted browsers passed after rerunning a WebKit timeout in the GitHub fallback-link test. The local build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and prebuilt release packaging also passed.
