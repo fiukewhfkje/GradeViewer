@@ -2,6 +2,16 @@
 
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
+## Stable v0.3.0
+
+GitHub published v0.3.0 with verified provenance and archive checksum. Both hosted browsers passed after rerunning a WebKit timeout in the GitHub fallback-link test. The local build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and prebuilt release packaging also passed.
+
+The release GitHub App dispatched the alternate account's signed updater 17 seconds after publication, and the Worker first served v0.3.0 after 124.3 seconds. Reopening the cached v0.2.15 app showed **Update ready** after 0.826 seconds. **Update now** reloaded once in 1.067 seconds at the same address and retained the session and GitHub connection. The old tab had not shown the update during a 70-second wait. v0.3.0 checks for a new shell once a minute in a visible tab, which both browser suites exercised with a synthetic deployment.
+
+In a separate headless browser, manual **Check** after deployment showed **Update now** in 0.812 seconds. Applying it reloaded the app in 1.077 seconds. Checking an already updated app took 0.112 seconds. The timing samples cover the alternate account on one network. The deployment time includes GitHub and Cloudflare scheduling.
+
+A disposable alternate Worker passed first-password setup and the skip-grades path on mobile and desktop. On v0.3.0, reset returned to password setup in 2.351 seconds. Cloudflare restored v0.2.15 at the same URL in 1.701 seconds. The old app accepted the existing session and password, rejected an incorrect reset password, cleared the vault with the correct password and returned to password setup in 2.862 seconds. Headless Chromium then set a replacement password and finished onboarding. The test Worker, trigger and two temporary GitHub branches were deleted. No real grade-provider accounts were used.
+
 ## Build preflight and first-run presentation
 
 Cloudflare builds stop before upload when the GradeViewer deploy command is bypassed, the GitHub checkout or current build artifacts are missing, the Worker configuration is incompatible, or a misplaced credential is detected. Hosted builds ignore the older password build variable and preserve existing runtime secrets. A fresh installation chooses its password inside GradeViewer. The README maps common errors to fields and explains how to retry or roll back. Cloudflare and npm report errors that occur before a project script starts.
@@ -10,7 +20,7 @@ On a disposable Git-connected Worker, the documented build settings deployed in 
 
 The setup guides give **Build command** and **Deploy command** separate commands. The deploy script requires an artifact receipt from the current Cloudflare run, so a deploy before the build stops. A repeated compile after the dedicated Cloudflare build stops with instructions to fix both fields. Earlier working build commands are accepted for existing copies. Cloudflare can still mark a single compile command successful without creating a Worker version when the Build field is blank. The earlier hosted probe found no phase indicator, so the legacy combined command can still publish prematurely if pasted into Build. The README asks users to check the log for a deployed version ID.
 
-A disposable Worker in the alternate account deployed v0.3.0 with **Path** `web`, **Build command** `npm run build:cloudflare`, and **Deploy command** `npm run deploy`. Cloudflare recorded success after 207.6 seconds, including 58.8 seconds waiting to initialize. The Worker served v0.3.0 at its public URL. The existing combined command also deployed the v0.2.15 baseline with a blank Build field.
+A disposable Worker in the alternate account deployed v0.3.0 with **Path** `web`, **Build command** `npm run build:cloudflare`, and **Deploy command** `npm run deploy`. Cloudflare recorded success after 207.6 seconds, including 58.8 seconds waiting to initialize. A second run logged both exact commands and served v0.3.0 after 70.7 seconds. The existing combined command also deployed the v0.2.15 baseline with a blank Build field.
 
 The HTML includes a responsive loading shell before JavaScript starts. First-password setup uses a vertically and horizontally centered card. Each first-run step stays in a dedicated setup view until completion, including the install step, and a browser reload resumes an unfinished setup.
 
