@@ -6,6 +6,8 @@ Settings omits the global connectivity banner on open. Individual provider statu
 
 The Schoology connection form explains school single sign-on and how to return to the API key page after a homepage redirect. The GitHub dialog keeps repository selection instructions visible while the installation tab is open. It requests approval only after the user selects **Get approval code**. Desktop install help includes Safari and Chrome instructions for phones and tablets. **Install GradeViewer** appears when the browser provides an install prompt, above the phone instructions.
 
+One iPhone simulator completed Schoology setup through Grades using a local fixture. Safari on the same simulator installed the live main Worker through **Share → View More → Add to Home Screen**, and its Home Screen icon launched GradeViewer without Safari’s toolbar. v0.3.2 adds the **View More** hint in the app and setup walkthrough. The maintainer also reported completing setup on an independent family account.
+
 After Schoology connects, **Classes and GPA** lets users hide classes through the existing visibility sync and opt in to the Dublin GPA scale. GPA exclusions, suggested levels and credit weighting use the existing semester settings. Chromium and WebKit verified tab switching during GitHub installation and confirmed that course visibility, GPA exclusions and edited levels survive reload. The production build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and prebuilt packaging passed. Browser validation used a synthetic Schoology roster and GitHub approval.
 
 ## Schoology grade display
@@ -13,6 +15,14 @@ After Schoology connects, **Classes and GPA** lets users hide classes through th
 My grades, the desktop sidebar and Schoology course, period and exam summaries derive letters from the reported or safely calculated percentage using the Dublin scale. Both grade orders show the same pair of values. A Schoology course with no usable percentage shows a dash. A cached conflicting letter can no longer override the displayed letter.
 
 The production build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and release packaging passed. A focused browser check seeded conflicting cached data and verified that 92.5% displays as A on both the Grades card and the course summary.
+
+## Stable v0.3.2
+
+v0.3.2 ships class visibility and GPA setup during onboarding, Schoology SSO help, the explicit GitHub approval-code step, and Home Screen instructions for desktop and phone browsers. The signed release and checksum verified. Chromium and WebKit passed on both `main` and the release tag on the first attempt. Local build, 477 unit tests, Wrangler dry-run and 116-file packaging passed.
+
+The publisher started the alternate account's updater 20 seconds after publication. The alt first served v0.3.2 at 86.8 seconds. The already-open browser showed **Update ready** about 50.1 seconds after that observation and reloaded once in 1.074 seconds. In a separate browser, manual **Check** discovered the deployed update in 0.807 seconds, and activation took 1.061 seconds. The existing session, URL and GitHub connection survived.
+
+After rollout, both Workers' HTML, CSS and JavaScript matched the attested release archive. Chromium and WebKit reran the first-run and reset flows on those same frontend assets with a local fixture Worker. The browser suites completed in 20.2 and 22.1 seconds, including runner startup, repeated setup paths and reset. They verified class hiding, GPA choices, and persistence after reload. These tests use synthetic grades.
 
 ## Stable v0.3.1
 
