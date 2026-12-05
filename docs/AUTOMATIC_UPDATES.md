@@ -99,6 +99,11 @@ The helper clones the existing copy, verifies the latest stable release (or an e
 
 ### Recover a forgotten password
 
-1. In your Worker’s runtime **Settings → Variables and Secrets**, add `APP_PASSWORD_RESET` as a secret with your new password, then deploy.
-2. Unlock GradeViewer once with the new password.
-3. Remove `APP_PASSWORD_RESET` and deploy again. Your new password stays active.
+Use **Forgot your app password?** on GradeViewer’s unlock screen to find these steps. Recovery keeps your saved connections and grades and signs out other browsers. **Reset app data** is the separate erase-and-start-over action.
+
+1. In Cloudflare, open **Workers & Pages → gradeviewer → Settings → Runtime variables and secrets**. Select **Add variable** and choose **Production**.
+2. Set **Key** to `APP_PASSWORD_RESET` and **Value** to your new password (12–256 characters). Check **Secret**, then choose **Add variable and deploy**. Leave any existing `APP_PASSWORD` entry in place.
+3. Unlock GradeViewer once with the new password. That sign-in saves it as your regular password.
+4. Delete only `APP_PASSWORD_RESET` in Cloudflare and deploy the deletion. Your new password stays active.
+
+[Cloudflare runtime secrets guide](https://developers.cloudflare.com/workers/configuration/secrets/).

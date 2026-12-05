@@ -34,10 +34,12 @@ Settings shows **Set up**, **Connected** or **Disconnected** (plus **Copy compat
 
 Detailed sanitized diagnostics persist on the Worker under private Durable Object keys until explicit disconnect, with zero grades, cookies, identities or SSO URLs. IC also retains up to 256 sign-ins, failures and recovery outcomes over 30 days.
 
-Operator retrieval uses `GET /api/carmen/diagnostics` and `GET /api/campus/diagnostics` with the dedicated read-only `CARMEN_DIAGNOSTICS_KEY` secret (never usable for app auth, provider reads or mutations). From `web/`:
+**Optional for maintainers.** CarmenCanvas and Infinite Campus users connect normally without configuring `CARMEN_DIAGNOSTICS_KEY`. The in-app compatibility report is available through Settings when Carmen responds.
+
+An operator sets this runtime secret on a specific Worker only when they need to retrieve sanitized diagnostics from `GET /api/carmen/diagnostics` or `GET /api/campus/diagnostics`. From `web/`:
 
 ```sh
-node scripts/read-carmen-diagnostics.mjs https://gradeviewer.fiukewhfkje.workers.dev/ "/Users/ashtonchang/Library/Application Support/GradeViewer/CarmenWorkerExperiment/diagnostics-key"
+node scripts/read-carmen-diagnostics.mjs https://YOUR-WORKER.workers.dev/ /path/to/diagnostics-key
 ```
 
 Append `campus` to inspect Infinite Campus diagnostics instead of Carmen.
