@@ -32,9 +32,6 @@ async function buildConfiguration(environment) {
       .filter(([matches]) => variables.some((name) => matches.test(name)))
       .map(([, correction]) => correction);
     if (corrections.length) throw setupError(corrections.join("\n"));
-    if (!environment.WORKERS_CI_BUILD_UUID)
-      throw setupError("Cloudflare's build ID is missing. Remove any override for WORKERS_CI_BUILD_UUID from Build variables and secrets and retry the build.");
-
     const config = await readFile("wrangler.jsonc", "utf8")
       .then(parseJsonc).catch(() => undefined);
     if (!config || config.main !== "worker/index.ts")
@@ -52,7 +49,7 @@ async function buildConfiguration(environment) {
         binding?.name === "VAULT" && binding.class_name === "CredentialVault",
       ))
       throw setupError("The VAULT binding is missing or invalid. Restore the VAULT binding in web/wrangler.jsonc from your GradeViewer copy and retry.");
-    if (!/^gradeviewer(?:-[a-z\d]+)*$/.test(environment.WRANGLER_CI_OVERRIDE_NAME ?? config.name ?? ""))
+    if (!/^gradeviewer(?:-[a-z\d]+)*$/.test(config.name ?? ""))
       throw setupError("The Worker name doesn't match a GradeViewer address. Set Project name to gradeviewer when creating the Worker. If you added WRANGLER_CI_OVERRIDE_NAME under Build variables and secrets, remove it.");
   }
   const installation = await installationInfo(undefined, environment);
@@ -95,15 +92,11 @@ export async function deploy(
   delete childEnv.GITHUB_UPDATE_TOKEN;
   delete childEnv.CARMEN_DIAGNOSTICS_KEY;
   if (environment.WORKERS_CI === "1") {
-    if (args.length &&
-      !(args[0] === "--dry-run" && (args.length === 1 ||
-        (args.length === 3 && args[1] === "--outdir" && !args[2].startsWith("-")))))
-      throw setupError(`Extra options can change the Cloudflare Worker being deployed. ${deployFields}`);
     const { version } = JSON.parse(await readFile("package.json", "utf8"));
     const installation = await readFile("dist/installation.json", "utf8")
       .then(JSON.parse).catch(() => undefined);
     const buildId = environment.WORKERS_CI_BUILD_UUID;
-    const builtInThisRun = buildId ===
+    const builtInThisRun = !buildId || buildId ===
       await readFile(".wrangler/gradeviewer-build-id", "utf8").catch(() => undefined);
     if (installation?.version !== version || !builtInThisRun)
       throw setupError(
@@ -115,9 +108,7 @@ export async function deploy(
   const entry = prebuilt && await prepareWorker(prebuilt, repository, branch);
   const command = entry
     ? ["deploy", entry, "--config", resolve("wrangler.jsonc"), "--no-bundle"]
-    : ["deploy", ...args, ...(environment.WORKERS_CI === "1"
-      ? ["--config", resolve("wrangler.jsonc")]
-      : [])];
+    : ["deploy", ...args];
   if (entry) console.log("Using the verified prebuilt GradeViewer Worker.");
   if (!entry && repository) {
     command.push(
