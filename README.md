@@ -56,11 +56,15 @@ Open and bookmark the address that starts with `https://gradeviewer.` and ends w
 
 ### 3. Verify ownership and choose a password
 
-In GradeViewer, select **Verify with GitHub**. Click **Create** on the prefilled GitHub issue, then return to the same GradeViewer tab. Choose your app password (12 to 256 characters) and select **Save password and continue**.
+1. In GradeViewer, select **Verify with GitHub**. GitHub opens an issue titled **Verify GradeViewer ownership** in your private `gradeviewer` repository. Sign in as the account that created the copy.
+2. Leave the title and link as filled in. Click **Create** (or **Submit new issue**), then return to the same GradeViewer tab. GitHub Actions checks ownership and opens the password form. If the page is still waiting, select **Check verification**.
+3. Choose your app password (12 to 256 characters) and select **Save password and continue**. [See the first-run screens](docs/SETUP_WALKTHROUGH.md#new-installation).
 
-### 4. Connect Schoology
+### 4. Finish setup in GradeViewer
 
-Select **Get my Schoology keys**, sign in, and generate a key if needed. Paste the API key and secret into GradeViewer and select **Connect Schoology**. When your classes appear, use **Settings → Add to Home Screen** to install the app.
+1. In **Connect your grades**, select **Get my Schoology keys**, sign in, and generate a key if needed. Paste the API key and secret into GradeViewer and select **Connect Schoology**.
+2. Under **Appearance**, choose your theme and grade order. Select **Continue** to see the optional **App updates** step. Choose **Connect GitHub** to start updates from Settings, or finish setup and open your grades. Nightly updates are already on.
+3. To install GradeViewer on your phone, use **Settings → Add to Home Screen**.
 
 ## Use GradeViewer
 
@@ -87,9 +91,9 @@ GradeViewer checks for updates every night at **midnight Eastern**. No extra set
 
 Connect GitHub once if you want **Settings → Check for updates** to start an update immediately. You can connect during the optional **App updates** step in onboarding or later from Settings. The GitHub App gives your Worker permission to start the update workflow in the repository you select. GradeViewer saves the connection on your Worker.
 
-1. In onboarding or **Settings → App updates**, select **Connect GitHub → Install on GitHub**.
-2. While signed in to GitHub as the owner of your private copy, choose **Only select repositories**, select `gradeviewer`, then select **Install**. [See GitHub’s installation screen](https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party#difference-between-installation-and-authorization).
-3. Return to GradeViewer. The approval code is ready. Select **Copy code and open GitHub**, enter the code there, then approve **GradeViewer Updates**. Return to GradeViewer to see **GitHub connected**.
+1. On an existing install, unlock GradeViewer and open **Settings → App updates → Connect GitHub**. During onboarding, use **App updates → Connect GitHub** after Appearance.
+2. Select **Install on GitHub**. On GitHub, use the account that owns your private copy. Choose **Only select repositories**, select `gradeviewer`, then select **Install**.
+3. Return to GradeViewer and select **Copy code and open GitHub**. Paste the code into GitHub, click **Continue**, then select **Authorize GradeViewer Updates**. Return to GradeViewer to see **GitHub connected**. [See both paths through GitHub](docs/SETUP_WALKTHROUGH.md#connect-github-for-on-demand-updates).
 
 If you’ve already installed the GitHub App on your copy, choose **Already installed? Get a code** in step 1.
 
@@ -100,31 +104,6 @@ Select **Check** whenever you want to update. If you connected GitHub during a c
 If **Connect GitHub** is missing on an older copy, let the nightly update run or open **Actions → Update GradeViewer → Run workflow** in your private repository. Once it deploys, reload GradeViewer and open Settings. [How automatic updates work](docs/AUTOMATIC_UPDATES.md).
 
 If your Worker already has a manually configured update token, you can still connect GitHub in Settings. GradeViewer uses the new connection first.
-
-<details>
-<summary>See the setup screens</summary>
-
-**Optional onboarding step**
-
-![The App updates onboarding screen with Connect GitHub and Finish setup](docs/images/updates-onboarding.png)
-
-**Start in Settings**
-
-![App updates in Settings with the Connect GitHub action](docs/images/updates-settings.png)
-
-**Open the installation page**
-
-![GradeViewer asks you to install the GitHub App for your selected repository](docs/images/updates-install.png)
-
-[GitHub’s repository selection screen](https://docs.github.com/assets/cb-118277/images/github-apps/install-app.png)
-
-**Return to GradeViewer and open GitHub to approve**
-
-![GradeViewer shows an example approval code and the Copy code and open GitHub action](docs/images/updates-approve.png)
-
-On GitHub, enter the code and click **Continue**, then select **Authorize GradeViewer Updates**. [GitHub’s example authorization screen](https://docs.github.com/assets/cb-106378/images/github-apps/authorize-app.png)
-
-</details>
 
 Already installed through the old Cloudflare button? The one-time updater repair keeps your Worker, address, and password. [Automatic updates and existing installations](docs/AUTOMATIC_UPDATES.md#existing-installations).
 

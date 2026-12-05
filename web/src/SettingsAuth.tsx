@@ -65,8 +65,13 @@ export function OwnerSetup({
     return (
       <div className="owner-setup">
         <p>
-          Submit the prefilled verification request in your private GitHub
-          repository, then return to this tab.
+          Confirm you own this GradeViewer copy so you can set its app password.
+        </p>
+        <p>
+          GitHub opens a form titled{" "}
+          <strong>Verify GradeViewer ownership</strong>. Click{" "}
+          <strong>Create</strong> (or <strong>Submit new issue</strong>), then
+          return to this tab.
         </p>
         <a
           className="primary full"
@@ -85,8 +90,8 @@ export function OwnerSetup({
           <>
             <p className="muted" role="status">
               {waiting
-                ? "Waiting for GitHub to verify your request…"
-                : "Still waiting? Check again or open a new verification request. Make sure Issues and Actions are enabled in your private copy."}
+                ? "Once you submit the issue on GitHub, GradeViewer will open the password screen here."
+                : "If you already submitted the issue, select Check verification. If the link failed, check that Issues and Actions are enabled in your private repository."}
             </p>
             <button
               className="secondary full"

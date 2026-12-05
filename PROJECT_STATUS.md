@@ -6,11 +6,19 @@ An update accepted at an app URL with a query string could reload older HTML fro
 
 Personal copies can connect a repository-scoped GitHub App through Settings. After approval, GradeViewer starts the existing signed update workflow and stores expiring authorization encrypted in the owner’s Worker. The connection can be removed in Settings. Daily GitHub Actions updates remain independent of this connection.
 
-Both READMEs now document the optional connection and link to screenshots of the Settings flow. Selecting **Install on GitHub** opens the installation page and prepares the approval code. Existing installations can request a code directly. Local Chromium and WebKit covered authorization, progress states, and one-reload activation. The live update benchmark still needs the alternate GitHub owner’s approval.
+The [setup walkthrough](docs/SETUP_WALKTHROUGH.md) follows both a new install and an existing install through GitHub. The first-run card explains why ownership is checked, names the GitHub issue and the submit button, and tells users where to return. Selecting **Install on GitHub** opens the installation page and prepares the approval code. Existing installations can request a code directly. The optional connection is separate from first-password verification.
 
 The first owner-only v0.2.12 deployment from `c68a9d4` served HTML and a service worker matching the tested local build `e714320ad0829e2c`. GitHub’s release check exposed a fixture dependency on Git discovery in the test directory. When Git discovery fails, the generated installation metadata marks automatic updates as missing and Settings correctly explains how to repair them. The one-reload test now sets up an installed updater explicitly before checking its success message.
 
 The signed v0.2.12 release from `d771b10` passed hosted Chromium and WebKit. Its attestation and source archive checksum verified. The follow-up adds an optional **App updates** step to onboarding. The same GitHub connection is available in Settings for existing users, including copies with a manually configured update token. A saved GitHub grant takes priority and the existing token remains available as a fallback.
+
+A fresh Worker in the alternate Cloudflare account verified ownership through the private copy’s GitHub Actions workflow. The password screen appeared 8.346 seconds after submitting the GitHub issue. Headless Chromium verified browser-bound password setup, the Schoology connection form, both the optional GitHub authorization in onboarding and the route into Settings after skipping it. The owner approved GitHub once for the temporary Worker. Local synthetic Schoology data covered appearance and first grades. The temporary Worker and GitHub issue were cleaned up.
+
+The existing alternate copy accepted two signed v0.2.12 updates from **Settings → Check**. **Update ready** appeared after 78.844 seconds and 109.275 seconds. The first harness stopped before activation when a separate request could not confirm the pending build. The replay queried the pending service worker directly, loaded the new build in one navigation 1.029 seconds after **Update now**, retained Letter first, and showed no second update prompt. The published v0.2.11 rollback failed the password-schema check, so the replay used a version-only commit in the private copy that preserved the compatible code and vault. The signed workflow restored the original source and retained the saved GitHub grant. A separate diagnostic Worker confirmed GitHub rate limiting on unsuccessful release checks and was removed. Both live Workers subsequently returned HTTP 200 for the official release check.
+
+GitHub Actions finished 16.088 and 31.536 seconds after **Check**. The new deployment was observed 62.431 and 74.737 seconds after the respective GitHub runs finished. Once observed, the app showed **Update ready** within 0.325 and 3.002 seconds. These results measure two live updates on the same alternate copy. The nightly path can deploy a release in advance so the user only waits for browser activation.
+
+The follow-up passed the production build, 469 unit tests, 48 Chromium and 47 WebKit checks, Wrangler dry-run, and 112-file release packaging. Focused Chromium and WebKit runs at 320px covered the new verification instructions, password validation before any request, the Schoology form, appearance, and the optional updates step. Both browsers verified that **Use CarmenCanvas** and **Skip grades** fit on one line at 320px. Account authorization was exercised through a live owner approval on the alternate copy and through synthetic approval in the refreshed walkthrough screenshots.
 
 ## Letter first on My grades — December 4, 2026
 
@@ -18,7 +26,7 @@ My grades cards, the desktop course sidebar and course details now follow the sa
 
 The production build, 468 unit tests, 48 Chromium browser checks, 47 WebKit browser checks, Wrangler dry-run and 110-file package passed locally. Cloudflare reported success for the initial owner-only deployment of build `1e3a282d4cc90eb6` about 53 seconds after the push. Chromium CI runs unit tests before the browser suites after the password-reset test timed out when both ran concurrently.
 
-When **Check for updates** confirms a newer release for the installed version, a transient service-worker check failure leaves the GitHub update option available. The browser regression injects that failure and checks the workflow link. Timing a signed update on a separate account is pending a stable release after owner review.
+When **Check for updates** confirms a newer release for the installed version, a transient service-worker check failure leaves the GitHub update option available. The browser regression injects that failure and checks the workflow link.
 
 ## GitHub owner verification — December 4, 2026
 

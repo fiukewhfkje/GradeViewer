@@ -96,8 +96,10 @@ export function GitHubUpdateDialog({
         {pending ? (
           <>
             <p>
-              After installing the app, paste or type this code on GitHub and
-              approve <strong>GradeViewer Updates</strong>. Then return here.
+              On GitHub, paste this one-time code, select{" "}
+              <strong>Continue</strong>, then authorize{" "}
+              <strong>GradeViewer Updates</strong>. Return here when you’re
+              done.
             </p>
             <code className="github-device-code">{pending.code}</code>
             <a
@@ -133,7 +135,7 @@ export function GitHubUpdateDialog({
         ) : (
           <>
             <p>
-              Install GradeViewer Updates to start the update workflow in{" "}
+              Install GradeViewer Updates to let this website start updates in{" "}
               <strong>{github.repository}</strong>.
             </p>
             <p>
