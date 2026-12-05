@@ -3202,10 +3202,24 @@ try {
       await context.setOffline(false);
       await page.waitForFunction(() => navigator.onLine);
       await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.evaluate(() => {
+        const prototype = ServiceWorkerRegistration.prototype;
+        const update = prototype.update;
+        prototype.update = () => new Promise((resolve) => {
+          window.finishHeldShellCheck = () => {
+            prototype.update = update;
+            resolve(undefined);
+          };
+        });
+      });
+      const started = performance.now();
       await page
         .getByRole("button", { name: "Check for updates", exact: true })
         .click();
-      await page.getByText("You’re up to date.", { exact: true }).waitFor();
+      await page.getByText("You’re up to date.", { exact: true }).waitFor({ timeout: 2000 });
+      console.log(`Synthetic update check with the shell check held: ${Math.round(performance.now() - started)} ms.`);
+      await page.waitForFunction(() => typeof window.finishHeldShellCheck === "function");
+      await page.evaluate(() => window.finishHeldShellCheck());
       const feedback = await page.locator(".update-result").evaluate((node) => {
         const card = node.closest(".settings-card");
         const bounds = card.getBoundingClientRect();
@@ -3239,6 +3253,21 @@ try {
         clearOfButton: true,
         targetHeight: 44,
       });
+      await page.evaluate(() => {
+        const fetch = window.fetch;
+        window.fetch = (url, options) => {
+          if (url !== "/api/releases/latest") return fetch(url, options);
+          window.fetch = fetch;
+          return new Promise((_, reject) => {
+            const signal = options.signal;
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        };
+      });
+      const timeoutStarted = performance.now();
+      await page.getByRole("button", { name: "Check for updates", exact: true }).click();
+      await page.getByText("The update check timed out. Try again.", { exact: true }).waitFor({ timeout: 4300 });
+      console.log(`Synthetic timeout with release metadata held: ${Math.round(performance.now() - timeoutStarted)} ms.`);
       await context.setOffline(true);
       await page
         .getByRole("button", { name: "Check for updates", exact: true })
@@ -3307,6 +3336,7 @@ try {
       let githubFlow = false;
       let githubApproved = false;
       let failing = false;
+      let dispatchGate;
       let dispatchStatus = "dispatched";
       let workflow = { state: "running" };
       let statusReads = 0;
@@ -3334,12 +3364,13 @@ try {
         }
         if (path === "/api/updates/dispatch") {
           dispatches.push({ method, body: JSON.parse(body) });
-          return failing
+          const response = failing
             ? { status: 500, json: { error: "requestFailed" } }
             : {
                 status: 200,
                 json: { status: dispatchStatus, workflowUrl: resultUrl },
               };
+          return dispatchGate ? dispatchGate.then(() => response) : response;
         }
         assert.equal(method, "GET");
         statusReads++;
@@ -3401,18 +3432,22 @@ try {
           () => navigator.serviceWorker.controller !== null,
         );
         await context.request.post(release, { data: { version: "0.99.0" } });
-        const action = page.getByRole("button", {
-          name: "Check for updates",
-          exact: true,
-        });
         const copy = page.locator(".app-update-copy");
+        const action = copy.locator(".update-action");
         const version = (
           await (await context.request.get(base + "/installation.json")).json()
         ).version;
         await page.clock.fastForward(240_000);
         assert.equal(statusReads, 0);
         await page.locator(".app-update-row").screenshot({ path: directory + "/settings-before-update.png" });
+        let releaseDispatch;
+        dispatchGate = new Promise((resolve) => { releaseDispatch = resolve; });
+        const clicked = performance.now();
         await action.click();
+        await copy.getByText("Starting update to 0.99.0…", { exact: true }).waitFor({ timeout: 2000 });
+        console.log(`Synthetic update found with GitHub dispatch held: ${Math.round(performance.now() - clicked)} ms.`);
+        releaseDispatch();
+        dispatchGate = undefined;
         await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
         assert.equal(await action.getAttribute("aria-busy"), "true");
         assert.equal(await action.getAttribute("aria-disabled"), "true");

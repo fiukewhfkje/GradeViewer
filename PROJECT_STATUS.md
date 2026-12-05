@@ -1,5 +1,13 @@
 # Project status
 
+## App update check latency
+
+**Check** now evaluates release and deployment metadata with a three-second deadline. A waiting app can appear immediately, while a slow service-worker check or GitHub dispatch stays in the background. Settings shows **Preparing** once a new release is found. The stable release check uses GitHub’s release API as a fallback when the manifest download is denied or throttled. The update workflow still verifies the signed source before deploying it.
+
+Headless Chromium and WebKit reported the version in 58–62 ms with the shell check held and showed the new release in 58–61 ms with GitHub dispatch held. With release metadata held, the timeout appeared after 3.315–3.323 seconds from the test click. A local Worker check against the real public GitHub API found v0.2.12 in 233 ms after a synthetic 429. These measurements cover the check and its fallback. Actual deployment still runs through the owner’s GitHub Actions and Cloudflare Builds.
+
+The production build, 470 unit tests, 48 Chromium and 47 WebKit checks, Wrangler dry-run, and 111-file release packaging passed locally. The change has yet to be deployed to a live Worker.
+
 ## Password-first onboarding
 
 New personal Workers open directly to **Choose a password** after deployment. The first successful save claims the Worker, so the setup guide asks owners to set the password before sharing the address. The Durable Object serializes the initial write, and later submissions cannot change it. The first password is validated in the browser and on the Worker. The signed GitHub source updater and the separate optional connection for on-demand updates continue to work.

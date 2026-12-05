@@ -262,7 +262,7 @@ export default function App() {
     }>(),
     [updatingCopy, setUpdatingCopy] = useState<{
       version: string;
-      phase: "running" | "deploying";
+      phase: "starting" | "running" | "deploying";
       account?: string;
       startedAt: number;
       dispatchedAfter?: number;
@@ -1193,7 +1193,7 @@ export default function App() {
   const updateAuthenticated = status?.authenticated;
   const updateSessionExpires = status?.sessionExpires;
   useLayoutEffect(() => {
-    if (!updatingCopy) return;
+    if (!updatingCopy || updatingCopy.phase === "starting") return;
     if (
       update ||
       !updateAuthenticated ||
@@ -2188,28 +2188,31 @@ export default function App() {
     setUpdateProblem("");
     const operation = cacheGeneration.current;
     const current = () => operation === cacheGeneration.current;
+    const deadline = AbortSignal.timeout(3000);
     try {
       if (!navigator.onLine) throw new RequestError("networkUnavailable");
-      const registration =
-        "serviceWorker" in navigator
-          ? await navigator.serviceWorker.getRegistration()
-          : undefined;
-      const deployment = readInstallation();
-      const [shell, deployed, official] = await Promise.allSettled([
-        registration
-          ? checkForAppUpdate(registration)
-          : Promise.resolve(undefined),
+      const shell = navigator.serviceWorker
+        ?.getRegistration()
+        .then((registration) => registration && checkForAppUpdate(registration))
+        .catch(() => undefined);
+      const deployment = readInstallation(deadline);
+      const metadata = Promise.allSettled([
         deployment,
-        readOfficialRelease(installation, deployment, api<OfficialRelease>),
+        readOfficialRelease(installation, deployment, (path) =>
+          api<OfficialRelease>(path, undefined, deadline),
+        ),
       ]);
-      if (!current()) return;
-      const worker = shell.status === "fulfilled" ? shell.value : undefined;
+      const ready = shell?.then((worker) => {
+        if (!worker) return metadata;
+        if (current()) setUpdate(worker);
+      });
+      const checked = ready
+        ? await Promise.race([ready, metadata])
+        : await metadata;
+      if (!current() || !checked) return;
+      const [deployed, official] = checked;
       if (deployed.status === "fulfilled") setInstallation(deployed.value);
-      if (worker) {
-        setUpdate(worker);
-      } else if (update && update.state !== "redundant") {
-        return;
-      } else {
+      if (!update || update.state === "redundant") {
         if (official.status === "rejected") throw official.reason;
         if (deployed.status === "rejected") throw deployed.reason;
         const installed = deployed.value;
@@ -2217,9 +2220,9 @@ export default function App() {
         const newerRelease =
           installed.version === version &&
           compareVersions(release.version, version) > 0;
-        if (shell.status === "rejected" && !newerRelease) throw shell.reason;
         setUpdateMessage(describeUpdate(version, installed, release, false));
         if (
+          !newerRelease ||
           !status?.authenticated ||
           installed.automation !== "installed"
         )
@@ -2227,22 +2230,27 @@ export default function App() {
 
         let dispatch = connected ?? status.updateDispatch;
         if (!dispatch) {
-          const latest = await api<Status>("status").catch(() => undefined);
+          const latest = await api<Status>("status", undefined, deadline).catch(
+            () => undefined,
+          );
           if (current() && latest?.authenticated && latest.account === status.account) {
             dispatch = latest.updateDispatch;
             if (dispatch) setUpdateDispatch(dispatch);
           }
         }
-        if (!dispatch || !current() || !newerRelease) return;
-        if (registration?.waiting) {
-          setUpdate(registration.waiting);
-          return;
-        }
+        if (!dispatch || !current()) return;
         if (!dispatch.configured) {
           if (dispatch.github) setGitHubUpdate({ github: dispatch.github, workflowUrl: dispatch.workflowUrl, resume: true });
           else setUpdateWorkflowUrl(dispatch.workflowUrl);
           return;
         }
+        setUpdatingCopy({
+          version: release.version,
+          phase: "starting",
+          account: status.account,
+          startedAt: Date.now(),
+        });
+        setCheckingUpdate(false);
         const dispatchedAfter = Math.floor(Date.now() / 1000) * 1000;
         const result = await api<UpdateDispatchResult>("updates/dispatch", {
           channel: installed.channel ?? "stable",
@@ -2277,12 +2285,19 @@ export default function App() {
     } catch (error) {
       if (!current()) return;
       setUpdateMessage(
-        isOffline(error)
-          ? "Offline right now — check again when you’re connected."
-          : "Couldn’t check official releases or your deployment. Try again; your saved data is retained.",
+        deadline.aborted
+          ? "The update check timed out. Try again."
+          : isOffline(error)
+            ? "Offline right now — check again when you’re connected."
+            : "Couldn’t check official releases or your deployment. Try again; your saved data is retained.",
       );
     } finally {
-      if (current()) setCheckingUpdate(false);
+      if (current()) {
+        setCheckingUpdate(false);
+        setUpdatingCopy((copy) =>
+          copy?.phase === "starting" ? undefined : copy,
+        );
+      }
     }
   }
   async function disconnectGitHubUpdates() {
@@ -3275,10 +3290,18 @@ export default function App() {
                                   }}
                                   aria-busy={updateBusy}
                                   aria-label={
-                                    update ? "Update now" : "Check for updates"
+                                    update
+                                      ? "Update now"
+                                      : updateProgress
+                                        ? "Preparing update"
+                                        : "Check for updates"
                                   }
                                 >
-                                  {update ? "Update now" : "Check"}
+                                  {update
+                                    ? "Update now"
+                                    : updateProgress
+                                      ? "Preparing"
+                                      : "Check"}
                                 </button>
                                 <strong>
                                   {update ? "Update ready" : "App updates"}

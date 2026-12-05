@@ -24,7 +24,7 @@ The installed workflow is a stable permission boundary. Ordinary releases update
 
 An unchanged installation records a check receipt at most every 28 days to avoid idle-repository schedule expiry without rebuilding daily. Actual Cloudflare failed check runs trigger up to three later source-push retries. Missing/unknown checks are never invented as failures.
 
-The app compares its running version with deployed installation metadata and official stable release metadata from its own Worker (cached 15 minutes per isolate via GitHub’s latest-release `manifest.json` asset). Static-only service-worker updates cache before offering activation; reload requires explicit consent in each tab and blocks while forms or pending saves are open. API responses, credentials and grades never enter the app-shell cache.
+The app compares its running version with deployed installation metadata and official stable release metadata from its own Worker. The Worker caches successful checks for 15 minutes per isolate. If GitHub denies or throttles the manifest download, the Worker checks GitHub’s release API for the published stable tag and the expected assets. The signed source is still verified by the update workflow before any writes. Static-only service-worker updates cache before offering activation. Reload requires explicit consent in each tab and blocks while forms or pending saves are open. API responses, credentials and grades never enter the app-shell cache.
 
 ## Optional immediate updates from Settings
 
@@ -32,7 +32,7 @@ Use **Connect GitHub** during the optional **App updates** step in onboarding or
 
 The GitHub App requests Actions access for the repository you select. Your Worker encrypts its expiring GitHub authorization in its own vault and renews it as needed. **Disconnect GitHub** removes the saved authorization. You can also revoke the app from your GitHub settings. Existing `GITHUB_UPDATE_TOKEN` configurations still work and serve as a fallback after you connect GitHub. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app).
 
-Settings shows **Updating…** while GitHub Actions runs and **Deploying…** while Cloudflare Builds deploys. Settings checks progress every 15 seconds for up to four minutes after you request an update, pausing checks when the app is hidden or offline. The update can finish after that window. Settings shows **Update ready** once the new app is cached, then you can choose **Update now**. Older copies can run **Actions → Update GradeViewer → Run workflow** in their own GitHub repository to get the new Settings flow.
+**Check** uses a three-second deadline for release metadata. Caching the new app and asking GitHub to start a deployment can continue after the check. Settings shows **Preparing** while GitHub Actions and Cloudflare Builds work. You can keep using GradeViewer during that time. Settings checks progress every 15 seconds for up to four minutes, pausing checks when the app is hidden or offline. The update can finish after that window. **Update ready** appears once the new app is cached. Choose **Update now** to reload. Older copies can run **Actions → Update GradeViewer → Run workflow** in their own GitHub repository to get the new Settings flow.
 
 The workflow verifies official release provenance and SHA-256 hashes before updating the copy. Your nightly midnight Eastern updates require no extra setup.
 

@@ -57,13 +57,35 @@ it("coalesces and caches validated official metadata, using only a fixed credent
 it("never presents failed or malformed release checks as current", async () => {
   const fetcher = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({}, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({}, { status: 502 }))
     .mockResolvedValueOnce(Response.json({}))
     .mockResolvedValueOnce(Response.json(manifest));
   const read = releaseReader(fetcher);
   await expect(read()).rejects.toThrow();
   await expect(read()).rejects.toThrow();
   await expect(read()).resolves.toMatchObject({ version: "0.1.3" });
+});
+it("discovers a published stable release when GitHub throttles the manifest download", async () => {
+  const latest = "https://api.github.com/repos/fiukewhfkje/GradeViewer/releases/latest";
+  const response = {
+    tag_name: "v0.2.12",
+    draft: false,
+    prerelease: false,
+    assets: ["manifest.json", "provenance.json", "gradeviewer-source.json"].map(
+      (filename) => ({
+        state: "uploaded",
+        browser_download_url: `https://github.com/fiukewhfkje/GradeViewer/releases/download/v0.2.12/${filename}`,
+      }),
+    ),
+  };
+  const read = (assets: typeof response.assets) => releaseReader(async (url, options) => {
+    expect(new Headers(options?.headers).has("Authorization")).toBe(false);
+    return url === latest
+      ? Response.json({ ...response, assets })
+      : new Response(null, { status: 429 });
+  })();
+  await expect(read(response.assets)).resolves.toMatchObject({ version: "0.2.12" });
+  await expect(read(response.assets.slice(0, 2))).rejects.toThrow("Official release assets are unavailable.");
 });
 it("cancels oversized release metadata while streaming UTF-8 bytes", async () => {
   const chunk = new TextEncoder().encode("é".repeat(260_000));

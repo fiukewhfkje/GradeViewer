@@ -65,18 +65,44 @@ export function releaseReader(
     if (state.cached && state.cached.until > now()) return state.cached.value;
     if (state.flight) return state.flight;
     state.flight = (async () => {
+      const options = {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "GradeViewer-update-check",
+        },
+        signal: AbortSignal.timeout(10000),
+      };
       const response = await upstreamFetch(
         channel === "preview"
           ? `https://api.github.com/repos/${upstream}/releases?per_page=100`
           : `https://github.com/${upstream}/releases/latest/download/manifest.json`,
-        {
-          headers: {
-            Accept: "application/vnd.github+json",
-            "User-Agent": "GradeViewer-update-check",
-          },
-          signal: AbortSignal.timeout(10000),
-        },
+        options,
       );
+      if (channel === "stable" && [403, 429].includes(response.status)) {
+        void cancelBody(response.body);
+        const data = await readUpdateJson(
+          await upstreamFetch(
+            `https://api.github.com/repos/${upstream}/releases/latest`,
+            options,
+          ),
+        );
+        const value = officialRelease(data);
+        const download = `https://github.com/${upstream}/releases/download/v${value.version}/`;
+        const assets = isObject(data) ? data.assets : undefined;
+        // This is discovery only. The copy's workflow verifies the signed source.
+        if (
+          !Array.isArray(assets) ||
+          !["manifest.json", "provenance.json", "gradeviewer-source.json"].every(
+            (name) => assets.some((asset) =>
+              isObject(asset) && asset.state === "uploaded" &&
+              asset.browser_download_url === download + name,
+            ),
+          )
+        )
+          throw new Error("Official release assets are unavailable.");
+        state.cached = { value, until: now() + 15 * 60000 };
+        return value;
+      }
       const data = await readUpdateJson(response);
       if (channel === "preview") {
         if (!Array.isArray(data))
