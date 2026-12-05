@@ -21,7 +21,7 @@ Start with [New installation](#new-installation) for your first copy. If you alr
    <img src="images/setup-appearance.png" width="320" alt="Appearance showing the theme switch and grade display order">
    <img src="images/updates-onboarding.png" width="320" alt="The optional App updates step during first-time setup">
 
-7. On **Add to Home Screen**, follow the steps for your computer, iPhone, iPad, or Android device. You can also select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
+7. On **Add to Home Screen**, follow the steps for your device. On iPhone or iPad, tap **View More** in Safari’s Share sheet if **Add to Home Screen** is hidden. Select **View my grades** to continue in your browser, or install later from **Settings → Add to Home Screen**.
 
    <img src="images/setup-home-screen.png" width="320" alt="The final onboarding step with phone installation instructions and View my grades">
 

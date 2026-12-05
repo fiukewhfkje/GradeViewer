@@ -3914,7 +3914,8 @@ export default function App() {
               <h3>iPhone / iPad</h3>
               <p>
                 Open your GradeViewer address in Safari. Tap{" "}
-                <strong>Share → Add to Home Screen</strong>. Turn on{" "}
+                <strong>Share → Add to Home Screen</strong>. Tap{" "}
+                <strong>View More</strong> if you don’t see it. Turn on{" "}
                 <strong>Open as Web App</strong> if shown, then tap <strong>Add</strong>.
               </p>
               <h3>Android</h3>
