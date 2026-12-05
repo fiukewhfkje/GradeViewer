@@ -3608,6 +3608,14 @@ try {
         await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
         await page.locator(".app-update-row").screenshot({ path: directory + "/settings-updating.png" });
         assert.equal(dispatches.length, 4);
+        githubApproved = false;
+        await page.reload();
+        await settings();
+        await copy.getByRole("button", { name: "Connect GitHub", exact: true }).click();
+        githubApproved = true;
+        await connect.getByRole("button", { name: "Already installed? Get a code" }).click();
+        await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        assert.equal(dispatches.length, 5);
         await page
           .getByRole("button", { name: "Lock app", exact: true })
           .click();

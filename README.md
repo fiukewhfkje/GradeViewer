@@ -91,7 +91,7 @@ Connect GitHub during onboarding or in Settings to start deployments automatical
 
 1. On an existing install, unlock GradeViewer and open **Settings → App updates → Connect GitHub**. During onboarding, use **App updates → Connect GitHub** after Appearance.
 2. Select **Install on GitHub**. On GitHub, use the account that owns your private copy. Choose **Only select repositories**, select `gradeviewer`, then select **Install**.
-3. For manual update requests from Settings, return to GradeViewer and select **Copy code and open GitHub**. Paste the code into GitHub, click **Continue**, then select **Authorize GradeViewer Updates**. Return to GradeViewer to see **GitHub connected**. [See both paths through GitHub](docs/SETUP_WALKTHROUGH.md#connect-github-for-release-time-updates).
+3. For manual update requests from Settings, return to GradeViewer and select **Copy code and open GitHub**. Paste the code into GitHub, click **Continue**, then select **Authorize GradeViewer Updates**. GradeViewer checks for updates after approval and starts any available deployment. [See both paths through GitHub](docs/SETUP_WALKTHROUGH.md#connect-github-for-release-time-updates).
 
 If you’ve already installed the GitHub App on your copy, choose **Already installed? Get a code** in step 1.
 

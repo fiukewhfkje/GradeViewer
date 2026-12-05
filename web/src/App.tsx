@@ -257,7 +257,6 @@ export default function App() {
     [githubUpdate, setGitHubUpdate] = useState<{
       github: NonNullable<UpdateDispatchInfo["github"]>;
       workflowUrl?: string;
-      resume: boolean;
     }>(),
     [updatingCopy, setUpdatingCopy] = useState<{
       version: string;
@@ -2225,7 +2224,11 @@ export default function App() {
         const newerRelease =
           installed.version === version &&
           compareVersions(release.version, version) > 0;
-        setUpdateMessage(describeUpdate(version, installed, release, false));
+        setUpdateMessage(
+          connected && installed.version === version && !newerRelease
+            ? "GitHub connected. You’re up to date."
+            : describeUpdate(version, installed, release, false),
+        );
         if (
           !newerRelease ||
           !status?.authenticated ||
@@ -2245,7 +2248,7 @@ export default function App() {
         }
         if (!dispatch || !current()) return;
         if (!dispatch.configured) {
-          if (dispatch.github) setGitHubUpdate({ github: dispatch.github, workflowUrl: dispatch.workflowUrl, resume: true });
+          if (dispatch.github) setGitHubUpdate({ github: dispatch.github, workflowUrl: dispatch.workflowUrl });
           else setUpdateWorkflowUrl(dispatch.workflowUrl);
           return;
         }
@@ -2280,7 +2283,7 @@ export default function App() {
           if (result.status === "notConfigured" && dispatch.github) {
             const github = { ...dispatch.github, connected: false };
             setUpdateDispatch({ ...dispatch, configured: false, github });
-            setGitHubUpdate({ github, workflowUrl: dispatch.workflowUrl, resume: true });
+            setGitHubUpdate({ github, workflowUrl: dispatch.workflowUrl });
             return;
           }
           if (result.status !== "upToDate")
@@ -2453,7 +2456,6 @@ export default function App() {
     setGitHubUpdate({
       github: githubUpdates,
       workflowUrl: status?.updateDispatch?.workflowUrl,
-      resume: false,
     });
   }
   useLayoutEffect(() => {
@@ -3727,8 +3729,7 @@ export default function App() {
             else nextFocus.current = ".update-action";
             setUpdateDispatch(dispatch);
             setGitHubUpdate(undefined);
-            setUpdateMessage("GitHub connected.");
-            if (githubUpdate.resume) void checkUpdates(dispatch);
+            void checkUpdates(dispatch);
           }}
         />
       )}
