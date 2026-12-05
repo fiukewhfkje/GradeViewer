@@ -988,9 +988,12 @@ describe("owner authentication and persistent lifecycle", () => {
       const now = Date.now();
       await h.send("login", { password });
       const status = await (await h.send("status")).json();
-      expect(status).toHaveProperty("updateDispatch", {
-        configured: true,
-        workflowUrl,
+      expect(status).toMatchObject({
+        updateDispatch: {
+          configured: true,
+          workflowUrl,
+          github: { repository: "synthetic-owner/private-copy", connected: false },
+        },
       });
       expect(JSON.stringify(status)).not.toContain(token);
       const dispatch = async () =>

@@ -488,13 +488,40 @@ try {
     });
     try {
       const view = await skipped.newPage();
+      await view.addInitScript(() => {
+        const fetch = window.fetch;
+        window.fetch = async (path, options) => {
+          const response = await fetch(path, options);
+          if (!response.ok || !["/api/status", "/api/refresh/start"].includes(path))
+            return response;
+          const json = await response.json();
+          const status = json.status ?? json;
+          if (status.authenticated)
+            status.updateDispatch = {
+              configured: false,
+              github: {
+                repository: "example/gradeviewer",
+                installUrl: "https://github.com/apps/gradeviewer-test/installations/new",
+                connected: false,
+              },
+            };
+          return Response.json(json);
+        };
+      });
       await view.goto(base);
       await view
         .getByLabel("App password", { exact: true })
         .fill(password);
       await view.getByRole("button", { name: "Unlock app", exact: true }).click();
-      await view.getByRole("button", { name: "Skip setup", exact: true }).click();
+      await view.getByRole("button", { name: "Skip grades", exact: true }).click();
+      const updates = view.getByRole("dialog", { name: "App updates", exact: true });
+      await updates.screenshot({ path: directory + "/setup-app-updates.png" });
+      await updates.getByRole("button", { name: "Connect GitHub", exact: true }).click();
+      await view.getByRole("dialog", { name: "Connect GitHub", exact: true }).waitFor();
+      await view.keyboard.press("Escape");
+      await updates.getByRole("button", { name: "Finish setup", exact: true }).click();
       await view.getByLabel("Schoology API key", { exact: true }).waitFor();
+      await view.locator(".app-update-row").getByRole("button", { name: "Connect GitHub", exact: true }).waitFor();
       assert.equal(await view.getByText("Set up", { exact: true }).count(), 3);
       await openConnection(view, "Infinite Campus");
       assert.equal(

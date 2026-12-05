@@ -85,17 +85,21 @@ GradeViewer checks for updates every night at **midnight Eastern**. No extra set
 
 ### Start updates from Settings
 
-Connect GitHub once if you want **Settings → Check for updates** to start an update immediately. The GitHub App gives your Worker permission to start the update workflow in the repository you select. GradeViewer saves the connection on your Worker.
+Connect GitHub once if you want **Settings → Check for updates** to start an update immediately. You can connect during the optional **App updates** step in onboarding or later from Settings. The GitHub App gives your Worker permission to start the update workflow in the repository you select. GradeViewer saves the connection on your Worker.
 
-1. In **Settings → App updates**, select **Connect GitHub → Install on GitHub**.
+1. In onboarding or **Settings → App updates**, select **Connect GitHub → Install on GitHub**.
 2. While signed in to GitHub as the owner of your private copy, choose **Only select repositories**, select `gradeviewer`, then select **Install**. [See GitHub’s installation screen](https://docs.github.com/en/apps/using-github-apps/installing-a-github-app-from-a-third-party#difference-between-installation-and-authorization).
 3. Return to GradeViewer. The approval code is ready. Select **Copy code and open GitHub**, enter the code there, then approve **GradeViewer Updates**. Return to GradeViewer to see **GitHub connected**.
 
 If you’ve already installed the GitHub App on your copy, choose **Already installed? Get a code** in step 1.
 
+GitHub uses the short approval code to match your approval to the GradeViewer session that asked for it. GradeViewer copies the code when it opens GitHub. [GitHub’s code and approval steps](https://docs.github.com/en/apps/creating-github-apps/writing-code-for-a-github-app/building-a-cli-with-a-github-app#testing).
+
 Select **Check** whenever you want to update. If you connected GitHub during a check, GradeViewer picks up where it left off. It shows **Updating** while GitHub runs and **Deploying** while Cloudflare builds. Select **Update now** when it’s ready. Your app keeps the same address and settings.
 
 If **Connect GitHub** is missing on an older copy, let the nightly update run or open **Actions → Update GradeViewer → Run workflow** in your private repository. Once it deploys, reload GradeViewer and open Settings. [How automatic updates work](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/AUTOMATIC_UPDATES.md).
+
+If your Worker already has a manually configured update token, you can still connect GitHub in Settings. GradeViewer uses the new connection first.
 
 See the [setup screenshots](https://github.com/fiukewhfkje/GradeViewer#start-updates-from-settings).
 

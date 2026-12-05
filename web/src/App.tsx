@@ -211,7 +211,7 @@ export default function App() {
     [tab, setActiveTab] = useState("grades"),
     [busy, setBusy] = useState(true),
     [fresh, setFresh] = useState(false),
-    [setup, setSetup] = useState<"pending" | "open" | "seen">(() => {
+    [setup, setSetup] = useState<"pending" | "open" | "updates" | "seen">(() => {
       try {
         if (localStorage.getItem(setupPreference) === "1") return "seen";
       } catch {}
@@ -2401,7 +2401,8 @@ export default function App() {
     return () => animation.cancel();
   }, [period, selected, view]);
   const locked = !status?.authenticated && !cachedUnlocked;
-  const setupOpen = setup === "open" && !!status?.authenticated;
+  const setupOpen =
+    (setup === "open" || setup === "updates") && !!status?.authenticated;
   useEffect(() => {
     if (setup === "pending" && status?.authenticated)
       setSetup(status.connected || status.account ? "seen" : "open");
@@ -2422,6 +2423,18 @@ export default function App() {
       : undefined;
   const updateBusy = checkingUpdate || applyingUpdate || !!updateProgress;
   const githubUpdates = status?.updateDispatch?.github;
+  const canConnectSetupUpdates =
+    !!githubUpdates &&
+    !status?.updateDispatch?.configured &&
+    installation?.automation === "installed";
+  function connectGitHubUpdates() {
+    if (!githubUpdates) return;
+    setGitHubUpdate({
+      github: githubUpdates,
+      workflowUrl: status?.updateDispatch?.workflowUrl,
+      resume: false,
+    });
+  }
   useLayoutEffect(() => {
     const selector = nextFocus.current;
     if (!selector) return;
@@ -3297,7 +3310,7 @@ export default function App() {
                                     installation?.automation === "installed" && githubUpdates && (
                                       <button type="button" onClick={() => {
                                         if (githubUpdates.connected) void disconnectGitHubUpdates();
-                                        else setGitHubUpdate({ github: githubUpdates, workflowUrl: status.updateDispatch?.workflowUrl, resume: false });
+                                        else connectGitHubUpdates();
                                       }}>
                                         {githubUpdates.connected ? "Disconnect GitHub" : "Connect GitHub"}
                                       </button>
@@ -3608,12 +3621,16 @@ export default function App() {
           </footer>
         </div>
       </div>
-      {setupOpen && (
+      {setupOpen && !githubUpdate && (
         <SetupGuide
           connected={schoologyConnected}
           busy={busy}
           connection={schoologyForm}
           appearance={appearance}
+          updateStep={setup === "updates"}
+          openUpdates={canConnectSetupUpdates ? () => setSetup("updates") : undefined}
+          connectUpdates={canConnectSetupUpdates ? connectGitHubUpdates : undefined}
+          updatesConnected={githubUpdates?.connected}
           close={() => finishSetup()}
           openCarmen={() => finishSetup("carmen")}
           install={() => finishSetup("install")}
@@ -3675,7 +3692,7 @@ export default function App() {
               workflowUrl: githubUpdate.workflowUrl,
               github: { ...githubUpdate.github, connected: true },
             };
-            nextFocus.current = ".update-action";
+            if (setup !== "updates") nextFocus.current = ".update-action";
             setUpdateDispatch(dispatch);
             setGitHubUpdate(undefined);
             setUpdateMessage("GitHub connected.");

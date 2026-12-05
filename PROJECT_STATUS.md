@@ -8,7 +8,9 @@ Personal copies can connect a repository-scoped GitHub App through Settings. Aft
 
 Both READMEs now document the optional connection and link to screenshots of the Settings flow. Selecting **Install on GitHub** opens the installation page and prepares the approval code. Existing installations can request a code directly. Local Chromium and WebKit covered authorization, progress states, and one-reload activation. The live update benchmark still needs the alternate GitHub owner’s approval.
 
-The owner Worker is serving v0.2.12 from `c68a9d4`. Its HTML and service worker match the tested local build `e714320ad0829e2c`. GitHub’s release check exposed a fixture dependency on Git discovery in the test directory. When Git discovery fails, the generated installation metadata marks automatic updates as missing and Settings correctly explains how to repair them. The one-reload test now sets up an installed updater explicitly before checking its success message.
+The first owner-only v0.2.12 deployment from `c68a9d4` served HTML and a service worker matching the tested local build `e714320ad0829e2c`. GitHub’s release check exposed a fixture dependency on Git discovery in the test directory. When Git discovery fails, the generated installation metadata marks automatic updates as missing and Settings correctly explains how to repair them. The one-reload test now sets up an installed updater explicitly before checking its success message.
+
+The signed v0.2.12 release from `d771b10` passed hosted Chromium and WebKit. Its attestation and source archive checksum verified. The follow-up adds an optional **App updates** step to onboarding. The same GitHub connection is available in Settings for existing users, including copies with a manually configured update token. A saved GitHub grant takes priority and the existing token remains available as a fallback.
 
 ## Letter first on My grades — December 4, 2026
 

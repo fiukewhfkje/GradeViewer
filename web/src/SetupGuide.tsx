@@ -7,6 +7,10 @@ export function SetupGuide({
   busy,
   connection,
   appearance,
+  updateStep,
+  openUpdates,
+  connectUpdates,
+  updatesConnected,
   close,
   openCarmen,
   install,
@@ -15,12 +19,20 @@ export function SetupGuide({
   busy: boolean;
   connection: ReactNode;
   appearance: ReturnType<typeof useAppearance>;
+  updateStep: boolean;
+  openUpdates?: () => void;
+  connectUpdates?: () => void;
+  updatesConnected?: boolean;
   close: () => void;
   openCarmen: () => void;
   install: () => void;
 }) {
   const stage = useRef<HTMLElement>(null);
-  const title = connected ? "Appearance" : "Connect your grades";
+  const title = updateStep
+    ? "App updates"
+    : connected
+      ? "Appearance"
+      : "Connect your grades";
   useLayoutEffect(() => {
     stage.current?.closest("dialog")?.scrollTo({ top: 0 });
     stage.current?.focus({ preventScroll: true });
@@ -32,6 +44,24 @@ export function SetupGuide({
     if (active === document.body || active === guide.closest("dialog"))
       guide.querySelector<HTMLButtonElement>("form > button.primary")?.focus();
   }, [busy, connected]);
+
+  const finish = (
+    <>
+      <button
+        className={
+          updateStep && connectUpdates ? "secondary full" : "primary full"
+        }
+        onClick={close}
+      >
+        {connected ? "View my grades" : "Finish setup"}
+      </button>
+      {connected && (
+        <button className="secondary full" onClick={install}>
+          Add to Home Screen
+        </button>
+      )}
+    </>
+  );
 
   return (
     <Dialog title={title} close={close} dismissible={!busy}>
@@ -45,15 +75,33 @@ export function SetupGuide({
           if (form) form.dataset.dirty = "true";
         }}
       >
-        {connected ? (
+        {updateStep ? (
+          <>
+            {updatesConnected ? (
+              <p role="status">
+                GitHub connected. You can start updates from Settings.
+              </p>
+            ) : (
+              <p>
+                GradeViewer checks for updates every night. Connect GitHub
+                if you’d like to start updates from Settings.
+              </p>
+            )}
+            {connectUpdates && (
+              <button className="primary full" onClick={connectUpdates}>
+                Connect GitHub
+              </button>
+            )}
+            {finish}
+          </>
+        ) : connected ? (
           <>
             <AppearanceSettings appearance={appearance} duringSetup />
-            <button className="primary full" onClick={close}>
-              View my grades
-            </button>
-            <button className="secondary full" onClick={install}>
-              Add to Home Screen
-            </button>
+            {openUpdates ? (
+              <button className="primary full" onClick={openUpdates}>
+                Continue
+              </button>
+            ) : finish}
           </>
         ) : (
           <>
@@ -66,8 +114,12 @@ export function SetupGuide({
               >
                 Use CarmenCanvas
               </button>
-              <button className="secondary" disabled={busy} onClick={close}>
-                Skip setup
+              <button
+                className="secondary"
+                disabled={busy}
+                onClick={openUpdates ?? close}
+              >
+                {openUpdates ? "Skip grades" : "Skip setup"}
               </button>
             </div>
           </>

@@ -1147,7 +1147,7 @@ export class CredentialVault {
       updateDispatchConfig(this.env);
     const respond = (result: UpdateDispatchResult) => json(result);
     if (officialRepo) return respond({ status: "officialRepo" });
-    const github = configured ? undefined : this.githubUpdateAuth(repository);
+    const github = this.githubUpdateAuth(repository);
     if (!repository || (!configured && !(await github?.info())?.connected))
       return respond({ status: "notConfigured", workflowUrl });
     if (this.updateDispatchRunning)
@@ -1170,9 +1170,8 @@ export class CredentialVault {
             version: official.version,
             workflowUrl,
           });
-        const token = github
-          ? await this.enqueue(() => github.token())
-          : this.env.GITHUB_UPDATE_TOKEN;
+        const connectedToken = github && (await this.enqueue(() => github.token()));
+        const token = connectedToken ?? (configured ? this.env.GITHUB_UPDATE_TOKEN : undefined);
         if (!token) return respond({ status: "notConfigured", workflowUrl });
         const result = await dispatchUpdateWorkflow({
           repository,
@@ -1182,9 +1181,9 @@ export class CredentialVault {
         });
         if (result.status === "dispatched")
           await this.ctx.storage.put("updateDispatchAt", Date.now());
-        if (result.status === "unauthorized" && github) {
+        if (result.status === "unauthorized" && github && connectedToken) {
           await this.enqueue(() => github.disconnect());
-          return respond({ status: "notConfigured", workflowUrl });
+          if (!configured) return respond({ status: "notConfigured", workflowUrl });
         }
         return respond(result);
       } catch {
@@ -1208,9 +1207,7 @@ export class CredentialVault {
     const { configured, repository, workflowUrl } = updateDispatchConfig(
       this.env,
     );
-    const github = configured
-      ? undefined
-      : await this.githubUpdateAuth(repository)?.info();
+    const github = await this.githubUpdateAuth(repository)?.info();
     return {
       configured: configured || github?.connected === true,
       workflowUrl,
@@ -1532,13 +1529,12 @@ export class CredentialVault {
           }
         } else if (route === "updates/status") {
           const { configured, repository } = updateDispatchConfig(this.env);
-          const github = configured ? undefined : this.githubUpdateAuth(repository);
+          const github = this.githubUpdateAuth(repository);
           result =
             repository && (configured || (await github?.info())?.connected)
               ? async () => {
-                  const token = github
-                    ? await this.enqueue(() => github.token())
-                    : this.env.GITHUB_UPDATE_TOKEN;
+                  const connectedToken = github && (await this.enqueue(() => github.token()));
+                  const token = connectedToken ?? (configured ? this.env.GITHUB_UPDATE_TOKEN : undefined);
                   return json(
                     token
                       ? await readUpdateWorkflowStatus({
