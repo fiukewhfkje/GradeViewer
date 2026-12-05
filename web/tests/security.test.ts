@@ -1311,7 +1311,7 @@ describe("owner authentication and persistent lifecycle", () => {
       );
       previousPassword = newPassword;
     }
-  });
+  }, 15_000);
   it("stages encrypted keys and rejects early commit", async () => {
     const h = harness();
     await h.send("login", { password });

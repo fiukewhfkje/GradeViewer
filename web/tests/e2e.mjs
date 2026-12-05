@@ -3314,14 +3314,14 @@ try {
       await page.addInitScript(() => {
         const original = window.fetch;
         window.fetch = async (path, options) => {
-          if (path === "/api/status") {
+          if (path === "/api/status" || path === "/api/refresh/start") {
             const response = await original(path, options);
-            const status = await response.json();
-            const updateDispatch = await window.updateFixture(path);
-            return Response.json(
-              { ...status, updateDispatch },
-              { status: response.status },
-            );
+            if (!response.ok) return response;
+            const body = await response.json();
+            const status = path === "/api/status" ? body : body.status;
+            if (status?.authenticated)
+              status.updateDispatch = await window.updateFixture("/api/status");
+            return Response.json(body);
           }
           if (
             path === "/api/updates/status" ||
@@ -3501,17 +3501,28 @@ try {
         githubFlow = true;
         await page.reload();
         await settings();
+        await copy.getByRole("button", { name: "Connect GitHub", exact: true }).waitFor();
+        await page.locator(".app-update-row").screenshot({ path: directory + "/github-update-settings.png" });
         await action.click();
         const connect = page.getByRole("dialog", { name: "Connect GitHub", exact: true });
         await connect.waitFor();
+        const installUrl = "https://github.com/apps/gradeviewer-test/introduce";
         assert.equal(
           await connect.getByRole("link", { name: "Install on GitHub" }).getAttribute("href"),
-          "https://github.com/apps/gradeviewer-test/introduce",
+          installUrl,
         );
-        await page.screenshot({ path: directory + "/github-update-connect.png" });
-        await connect.getByRole("button", { name: "Continue after installing" }).click();
+        await connect.screenshot({ path: directory + "/github-update-connect.png" });
+        await updatesContext.route(installUrl, (route) =>
+          route.fulfill({ contentType: "text/html", body: "<h1>Installation fixture</h1>" }),
+        );
+        const [installPage] = await Promise.all([
+          updatesContext.waitForEvent("page"),
+          connect.getByRole("link", { name: "Install on GitHub", exact: true }).click(),
+        ]);
+        await installPage.getByRole("heading", { name: "Installation fixture" }).waitFor();
+        await installPage.close();
         await connect.getByText("TEST-CODE", { exact: true }).waitFor();
-        await page.screenshot({ path: directory + "/github-update-code.png" });
+        await connect.screenshot({ path: directory + "/github-update-code.png" });
         await updatesContext.route("https://github.com/login/device", (route) =>
           route.fulfill({ contentType: "text/html", body: "<button>Authorize</button>" }),
         );
@@ -3569,6 +3580,21 @@ try {
           paths[2],
           JSON.stringify({ version: "0.99.0", automation: "installed" }),
         );
+        const expectedWorker = await readFile(paths[1], "utf8");
+        const servedBy = Date.now() + 8_000;
+        for (;;) {
+          const [script, index] = await Promise.all([
+            context.request.get(base + "/sw.js"),
+            context.request.get(base + "/"),
+          ]);
+          if (
+            (await script.text()) === expectedWorker &&
+            (await index.text()).includes('name="synthetic-progress"')
+          )
+            break;
+          assert.ok(Date.now() < servedBy, "Wrangler did not serve the new app shell");
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
         await page.clock.fastForward(15_000);
         await copy.getByText("Update ready", { exact: true }).waitFor();
         await copy.getByText("Reload to install.", { exact: true }).waitFor();

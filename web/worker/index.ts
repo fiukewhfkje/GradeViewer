@@ -1120,7 +1120,9 @@ export class CredentialVault {
         : undefined;
     return {
       ...(visibility ? { schoologyVisibility: visibility } : {}),
-      ...(authenticated ? { portals: { campus, carmen } } : {}),
+      ...(authenticated
+        ? { portals: { campus, carmen }, updateDispatch: await this.updateInfo() }
+        : {}),
       authenticated,
       connected: authenticated && (!!vault.credentials || !!carmen?.connected),
       schoologyConnected: authenticated && !!vault.credentials,
@@ -1501,13 +1503,7 @@ export class CredentialVault {
           { "Set-Cookie": setCookie(id) },
         );
       } else if (route === "status" && !post) {
-        const status = await this.status(vault, authenticated, session);
-        if (authenticated) {
-          result = json({
-            ...status,
-            updateDispatch: await this.updateInfo(),
-          });
-        } else result = json(status);
+        result = json(await this.status(vault, authenticated, session));
       } else if (route === "refresh/start" && post) {
         result = json(
           await this.startRefresh(vault, body(), authenticated, session),

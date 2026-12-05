@@ -6,7 +6,7 @@ An update accepted at an app URL with a query string could reload older HTML fro
 
 Personal copies can connect a repository-scoped GitHub App through Settings. After approval, GradeViewer starts the existing signed update workflow and stores expiring authorization encrypted in the owner’s Worker. The connection can be removed in Settings. Daily GitHub Actions updates remain independent of this connection.
 
-Both READMEs now document the optional connection step by step, including the path for older copies. On the alternate Worker, headless Chromium verified that **Continue after installing** opens a real GitHub approval code. Local Chromium and WebKit covered authorization, progress states, and one-reload activation. The live update benchmark still needs the alternate GitHub owner’s approval.
+Both READMEs now document the optional connection and link to screenshots of the Settings flow. Selecting **Install on GitHub** opens the installation page and prepares the approval code. Existing installations can request a code directly. Local Chromium and WebKit covered authorization, progress states, and one-reload activation. The live update benchmark still needs the alternate GitHub owner’s approval.
 
 The owner Worker is serving v0.2.12 from `c68a9d4`. Its HTML and service worker match the tested local build `e714320ad0829e2c`. GitHub’s release check exposed a fixture dependency on Git discovery in the test directory. When Git discovery fails, the generated installation metadata marks automatic updates as missing and Settings correctly explains how to repair them. The one-reload test now sets up an installed updater explicitly before checking its success message.
 

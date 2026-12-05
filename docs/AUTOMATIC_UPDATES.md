@@ -28,7 +28,7 @@ The app compares its running version with deployed installation metadata and off
 
 ## Optional immediate updates from Settings
 
-Open **Settings → Check for updates**. The first time GradeViewer offers to connect GitHub, follow **Install on GitHub**, choose **Only select repositories**, and select your GradeViewer copy. Return to GradeViewer, choose **Continue after installing**, and approve the displayed code on GitHub. GradeViewer resumes your update when approval finishes. The same Settings flow works for new copies and existing copies running the current version.
+Open **Settings → App updates → Connect GitHub**. Select **Install on GitHub**, choose **Only select repositories**, and install the app on your GradeViewer copy. When you return to GradeViewer, use **Copy code and open GitHub** to approve the prepared code on GitHub. If you connected during an update check, GradeViewer resumes the check after approval. The same Settings flow works for new copies and existing copies running the current version. [Setup screenshots](../README.md#start-updates-from-settings).
 
 The GitHub App requests Actions access for the repository you select. Your Worker encrypts its expiring GitHub authorization in its own vault and renews it as needed. **Disconnect GitHub** removes the saved authorization. You can also revoke the app from your GitHub settings. Existing `GITHUB_UPDATE_TOKEN` configurations remain supported. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app).
 

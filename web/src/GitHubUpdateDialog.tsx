@@ -75,6 +75,7 @@ export function GitHubUpdateDialog({
   }, [opened, pending]);
 
   async function begin() {
+    if (busy) return;
     setBusy(true);
     setNotice("");
     setOpened(false);
@@ -94,7 +95,10 @@ export function GitHubUpdateDialog({
       <div className="dialog-form github-update-dialog">
         {pending ? (
           <>
-            <p>Enter this code on GitHub, then return here.</p>
+            <p>
+              After installing the app, paste or type this code on GitHub and
+              approve <strong>GradeViewer Updates</strong>. Then return here.
+            </p>
             <code className="github-device-code">{pending.code}</code>
             <a
               className="primary full"
@@ -111,6 +115,15 @@ export function GitHubUpdateDialog({
               Copy code and open GitHub{" "}
               <ExternalLink size={16} aria-hidden="true" />
             </a>
+            <a
+              className="secondary full"
+              href={github.installUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open installation on GitHub
+              <ExternalLink size={16} aria-hidden="true" />
+            </a>
             {opened && (
               <p className="muted" role="status">
                 Waiting for GitHub approval…
@@ -120,26 +133,29 @@ export function GitHubUpdateDialog({
         ) : (
           <>
             <p>
-              Give GradeViewer permission to start updates for{" "}
-              <strong>{github.repository}</strong>. Choose{" "}
-              <strong>Only select repositories</strong> on GitHub and select
-              that copy.
+              Install GradeViewer Updates to start the update workflow in{" "}
+              <strong>{github.repository}</strong>.
+            </p>
+            <p>
+              On GitHub, choose <strong>Only select repositories</strong> and
+              select your GradeViewer copy. Return here after installing.
             </p>
             <a
-              className="secondary full"
+              className="primary full"
               href={github.installUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => void begin()}
             >
               Install on GitHub <ExternalLink size={16} aria-hidden="true" />
             </a>
             <button
-              className="primary full"
+              className="secondary full"
               type="button"
               disabled={busy}
               onClick={() => void begin()}
             >
-              {busy ? "Getting a code…" : "Continue after installing"}
+              {busy ? "Getting a code…" : "Already installed? Get a code"}
             </button>
             {authorization &&
               authorization.state !== "connected" &&
