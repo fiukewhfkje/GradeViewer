@@ -1141,6 +1141,12 @@ export default function App() {
           if (!active) return;
           registration = reg;
           if (reg.waiting) offer(reg.waiting);
+          else if (reg.active)
+            void checkForAppUpdate(reg)
+              .then((worker) => {
+                if (worker) offer(worker);
+              })
+              .catch(() => {});
           const observe = () => {
             const worker = reg.installing;
             worker?.addEventListener("statechange", () => {
@@ -2303,7 +2309,7 @@ export default function App() {
   async function disconnectGitHubUpdates() {
     try {
       setUpdateDispatch(await api<UpdateDispatchInfo>("updates/disconnect", {}));
-      setUpdateMessage("GitHub disconnected.");
+      setUpdateMessage("Manual GitHub connection removed. Remove the GitHub App in your repository to stop release-day updates.");
     } catch (error) {
       setUpdateMessage(requestFeedback(error).message);
     }

@@ -58,8 +58,8 @@ export function SetupGuide({
         {updateStep ? (
           <>
             <p>
-              GradeViewer checks for updates every night. Connect GitHub if
-              you’d like to start updates from Settings.
+              Connect GitHub to start updates automatically when new versions
+              are released. You can skip this and get updates at midnight Eastern.
             </p>
             {connectUpdates && (
               <button className="primary full" onClick={connectUpdates}>

@@ -4043,6 +4043,9 @@ try {
         await freshPage.waitForFunction(
           () => !!navigator.serviceWorker.controller,
         );
+        const oldClient = await firstVisit.newPage();
+        await oldClient.goto(homeScreenURL);
+        await oldClient.waitForFunction(() => !!navigator.serviceWorker.controller);
         await writeFile(
           indexPath,
           originalIndex
@@ -4059,18 +4062,10 @@ try {
           JSON.stringify({ ...JSON.parse(originalInstallation), automation: "installed" }),
         );
         await page.waitForTimeout(500);
+        await freshPage.reload({ waitUntil: "domcontentloaded" });
         await freshPage
           .getByRole("button", { name: "Settings", exact: true })
           .click();
-        if (
-          await freshPage
-            .getByRole("button", { name: "Check for updates", exact: true })
-            .isVisible()
-        )
-          await freshPage.locator(".update-action").evaluate((button) => {
-            if (button.getAttribute("aria-label") === "Check for updates")
-              button.click();
-          });
         await freshPage
           .getByRole("button", { name: "Update now", exact: true })
           .waitFor();

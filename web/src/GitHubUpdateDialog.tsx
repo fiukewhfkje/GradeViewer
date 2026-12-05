@@ -96,7 +96,8 @@ export function GitHubUpdateDialog({
         {pending ? (
           <>
             <p>
-              On GitHub, paste this one-time code, select{" "}
+              Installing the app enables release-time updates. To also start an
+              update from Settings, paste this one-time code on GitHub, select{" "}
               <strong>Continue</strong>, then authorize{" "}
               <strong>GradeViewer Updates</strong>. Return here when you’re
               done.
@@ -135,12 +136,13 @@ export function GitHubUpdateDialog({
         ) : (
           <>
             <p>
-              Install GradeViewer Updates to let this website start updates in{" "}
-              <strong>{github.repository}</strong>.
+              Install GradeViewer Updates to start deploying new releases
+              automatically in <strong>{github.repository}</strong>.
             </p>
             <p>
               On GitHub, choose <strong>Only select repositories</strong> and
-              select your GradeViewer copy. Return here after installing.
+              select your GradeViewer copy. Return here after installing. If
+              you skip this, updates run at midnight Eastern.
             </p>
             <a
               className="primary full"

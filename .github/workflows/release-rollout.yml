@@ -1,0 +1,40 @@
+name: Prepare released GradeViewer updates
+on:
+  workflow_run:
+    workflows: [PWA verification and releases]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: 'One opted-in OWNER/gradeviewer repository for an isolated replay'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: gradeviewer-release-rollout
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'fiukewhfkje/GradeViewer' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         startsWith(github.event.workflow_run.head_branch, 'v0.')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Start the signed update in opted-in copies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GRADEVIEWER_ROLLOUT_APP_KEY: ${{ secrets.GRADEVIEWER_ROLLOUT_APP_KEY }}
+        run: node web/scripts/rollout-release.mjs

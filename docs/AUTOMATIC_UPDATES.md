@@ -26,19 +26,27 @@ An unchanged installation records a check receipt at most every 28 days to avoid
 
 The app compares its running version with deployed installation metadata and official stable release metadata from its own Worker. The Worker caches successful checks for 15 minutes per isolate. If GitHub denies or throttles the manifest download, the Worker checks GitHub’s release API for the published stable tag and the expected assets. The signed source is still verified by the update workflow before any writes. Static-only service-worker updates cache before offering activation. Reload requires explicit consent in each tab and blocks while forms or pending saves are open. API responses, credentials and grades never enter the app-shell cache.
 
-## Optional immediate updates from Settings
+## Optional updates at release time
 
-Use **Connect GitHub** during the optional **App updates** step in onboarding or under **Settings → App updates**. Select **Install on GitHub**, choose **Only select repositories**, and install the app on your GradeViewer copy. When you return to GradeViewer, use **Copy code and open GitHub** to approve the prepared code on GitHub. If you connected during an update check, GradeViewer resumes the check after approval. Existing copies can connect from Settings after their next deployment. [Setup screenshots](SETUP_WALKTHROUGH.md#connect-github-for-on-demand-updates).
+Use **Connect GitHub** during the optional **App updates** step in onboarding or under **Settings → App updates**. Select **Install on GitHub**, choose **Only select repositories**, and install the app on your GradeViewer copy. To also start updates manually, return to GradeViewer and use **Copy code and open GitHub** to approve the prepared code. If you connected during an update check, GradeViewer resumes the check after approval. [Setup screenshots](SETUP_WALKTHROUGH.md#connect-github-for-release-time-updates).
 
-The GitHub App requests Actions access for the repository you select. Your Worker encrypts its expiring GitHub authorization in its own vault and renews it as needed. **Disconnect GitHub** removes the saved authorization. You can also revoke the app from your GitHub settings. Existing `GITHUB_UPDATE_TOKEN` configurations still work and serve as a fallback after you connect GitHub. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app).
+The GitHub App requests Actions access for the repository you select. Your Worker encrypts its expiring GitHub authorization in its own vault and renews it as needed. **Disconnect GitHub** removes the saved authorization for manual requests. Remove GradeViewer Updates from your repository in GitHub to stop release-time deployments. Existing `GITHUB_UPDATE_TOKEN` configurations still work and serve as a fallback after you connect GitHub. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app).
 
 **Check** uses a three-second deadline for release metadata. Caching the new app and asking GitHub to start a deployment can continue after the check. Settings shows **Preparing** while GitHub Actions and Cloudflare Builds work. You can keep using GradeViewer during that time. Settings checks progress every 15 seconds for up to four minutes, pausing checks when the app is hidden or offline. The update can finish after that window. **Update ready** appears once the new app is cached. Choose **Update now** to reload. Older copies can run **Actions → Update GradeViewer → Run workflow** in their own GitHub repository to get the new Settings flow.
 
 The workflow verifies official release provenance and SHA-256 hashes before updating the copy. Your nightly midnight Eastern updates require no extra setup.
 
+### Publisher setup
+
+Generate a private key for the [GradeViewer Updates GitHub App](https://github.com/settings/apps/gradeviewer-updates-by-fiukewhfkje). Save the PEM as the official repository’s `GRADEVIEWER_ROLLOUT_APP_KEY` GitHub Actions secret. App users never need this key. The App has Actions write and metadata read access, and the rollout limits each dispatch token to one opted-in private `gradeviewer` repository.
+
+**Prepare released GradeViewer updates** runs after the official stable release workflow has completed. It checks the latest published stable release and starts the existing signed updater on copies that selected the GitHub App for their repository. Each copy verifies source and deploys through Cloudflare Builds on its owner’s account. The rollout is a separate workflow and does not wait for those builds. The nightly job covers copies without the GitHub App and recovers missed rollouts.
+
+For a targeted replay, run **Prepare released GradeViewer updates → Run workflow** and enter one `OWNER/gradeviewer` repository. It must already have GradeViewer Updates installed. The target keeps its selected release channel.
+
 ## Immediate development updates
 
-The maintainer's main-branch Cloudflare connection deploys a normal source push immediately. Publishing a release does not make ordinary copies check before midnight.
+The maintainer's main-branch Cloudflare connection deploys a normal source push immediately.
 
 To update a chosen copy immediately, from `web/`:
 

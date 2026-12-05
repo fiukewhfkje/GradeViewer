@@ -61,7 +61,7 @@ Enter an app password of 12 to 256 characters and select **Save password and con
 ### 4. Finish setup in GradeViewer
 
 1. In **Connect your grades**, select **Get my Schoology keys**, sign in, and generate a key if needed. Paste the API key and secret into GradeViewer and select **Connect Schoology**.
-2. Under **Appearance**, choose your theme and grade order. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start updates from Settings or **Connect later**. Nightly updates are already on.
+2. Under **Appearance**, choose your theme and grade order. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start deployments when new releases are published. **Connect later** keeps the nightly update at midnight Eastern.
 3. On **Add to Home Screen**, follow the steps for your phone or select **View my grades** to continue in your browser. You can also install later from **Settings → Add to Home Screen**.
 
 ## Use GradeViewer
@@ -85,19 +85,19 @@ If Schoology limits requests, GradeViewer keeps saved grades visible and announc
 
 GradeViewer checks for updates every night at **midnight Eastern**. No extra setup is needed. When **Update ready** appears, select **Update now**.
 
-### Start updates from Settings
+### Get updates when they’re released
 
-Connect GitHub once if you want **Settings → Check for updates** to start an update immediately. You can connect during the optional **App updates** step in onboarding or later from Settings. The GitHub App gives your Worker permission to start the update workflow in the repository you select. GradeViewer saves the connection on your Worker.
+Connect GitHub during onboarding or in Settings to start deployments automatically when a stable release is published. Installing the GitHub App on your private copy opts it in. Once Cloudflare deploys the update, GradeViewer shows **Update ready** when you open the app or return to it. If you skip this setup, your copy still checks for updates at **midnight Eastern**.
 
 1. On an existing install, unlock GradeViewer and open **Settings → App updates → Connect GitHub**. During onboarding, use **App updates → Connect GitHub** after Appearance.
 2. Select **Install on GitHub**. On GitHub, use the account that owns your private copy. Choose **Only select repositories**, select `gradeviewer`, then select **Install**.
-3. Return to GradeViewer and select **Copy code and open GitHub**. Paste the code into GitHub, click **Continue**, then select **Authorize GradeViewer Updates**. Return to GradeViewer to see **GitHub connected**. [See both paths through GitHub](docs/SETUP_WALKTHROUGH.md#connect-github-for-on-demand-updates).
+3. For manual update requests from Settings, return to GradeViewer and select **Copy code and open GitHub**. Paste the code into GitHub, click **Continue**, then select **Authorize GradeViewer Updates**. Return to GradeViewer to see **GitHub connected**. [See both paths through GitHub](docs/SETUP_WALKTHROUGH.md#connect-github-for-release-time-updates).
 
 If you’ve already installed the GitHub App on your copy, choose **Already installed? Get a code** in step 1.
 
 GitHub uses the short approval code to match your approval to the GradeViewer session that asked for it. GradeViewer copies the code when it opens GitHub. [GitHub’s code and approval steps](https://docs.github.com/en/apps/creating-github-apps/writing-code-for-a-github-app/building-a-cli-with-a-github-app#testing).
 
-Select **Check** whenever you want to update. If you connected GitHub during a check, GradeViewer picks up where it left off. It shows **Updating** while GitHub runs and **Deploying** while Cloudflare builds. Select **Update now** when it’s ready. Your app keeps the same address and settings.
+**Check** is available if you want to look manually. A connected copy can start a deployment from Settings. If you skipped GitHub setup, you can connect from Settings or let the nightly updater run. Select **Update now** when the new version is ready.
 
 If **Connect GitHub** is missing on an older copy, let the nightly update run or open **Actions → Update GradeViewer → Run workflow** in your private repository. Once it deploys, reload GradeViewer and open Settings. [How automatic updates work](docs/AUTOMATIC_UPDATES.md).
 

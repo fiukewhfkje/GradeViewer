@@ -70,6 +70,7 @@ for (const secretName of [
   "APP_PASSWORD_RESET",
   "CARMEN_DIAGNOSTICS_KEY",
   "GITHUB_UPDATE_TOKEN",
+  "GRADEVIEWER_ROLLOUT_APP_KEY",
 ]) {
   const value = process.env[secretName];
   if (

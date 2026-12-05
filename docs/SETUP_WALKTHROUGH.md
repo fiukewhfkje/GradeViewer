@@ -14,7 +14,7 @@ Start with [New installation](#new-installation) for your first copy. If you alr
 
    <img src="images/setup-schoology.png" width="320" alt="Connect your grades with links and fields for Schoology’s API key and secret">
 
-5. Choose your theme and grade order in **Appearance**. Select **Continue**. If **App updates** appears, choose **Connect GitHub** and follow the steps below, or pick **Connect later**. The nightly updater is already on.
+5. Choose your theme and grade order in **Appearance**. Select **Continue**. If **App updates** appears, choose **Connect GitHub** to start deployments when updates are released. **Connect later** keeps the nightly check at midnight Eastern.
 
    <img src="images/setup-appearance.png" width="320" alt="Appearance showing the theme switch and grade display order">
    <img src="images/updates-onboarding.png" width="320" alt="The optional App updates step during first-time setup">
@@ -30,20 +30,22 @@ Start with [New installation](#new-installation) for your first copy. If you alr
 
    <img src="images/updates-settings.png" width="320" alt="App updates on an existing copy with the Connect GitHub button">
 
-3. [Connect GitHub](#connect-github-for-on-demand-updates) using the steps below. Once connected, select **Check** in Settings. If an update is available, the row shows **Updating…**, then **Deploying…**, then **Update ready**. Select **Update now**. GradeViewer reloads at the same address with your settings.
+3. [Connect GitHub](#connect-github-for-release-time-updates) using the steps below. Once your copy deploys a release, GradeViewer shows **Update ready** when you open the app or return to it. Select **Update now** to reload. You can also check manually in Settings.
 
-## Connect GitHub for on-demand updates
+<a id="connect-github-for-on-demand-updates"></a>
 
-The same connection works from **App updates** during onboarding and from **Settings → App updates** on an existing copy. You can leave it disconnected and still receive nightly updates.
+## Connect GitHub for release-time updates
+
+Use **App updates** in onboarding or **Settings → App updates** on an existing copy. Installing GradeViewer Updates on your repository opts it in to automatic deployments when a stable release is published. If you skip this, you’ll still get updates through the nightly check at midnight Eastern.
 
 1. **GradeViewer.** Select **Connect GitHub → Install on GitHub**. If you already installed GradeViewer Updates for your repository, select **Already installed? Get a code** and skip to step 3.
 
    <img src="images/updates-install.png" width="320" alt="GradeViewer’s installer dialog showing both the installation and already-installed actions">
 
 2. **GitHub.** Pick the account that owns your private copy. Choose **Only select repositories**, pick `gradeviewer`, then select **Install**. Return to GradeViewer. [GitHub’s example repository selection screen](https://docs.github.com/assets/cb-118277/images/github-apps/install-app.png).
-3. **GradeViewer.** Select **Copy code and open GitHub**. GitHub’s short, one-time code links your approval to this GradeViewer website.
+3. **GradeViewer.** You can stop here and get release-time deployments. To also start updates manually from Settings, select **Copy code and open GitHub**. The one-time code links your approval to your GradeViewer website.
 
    <img src="images/updates-approve.png" width="320" alt="GradeViewer showing a sample one-time code and the button that copies it and opens GitHub">
 
 4. **GitHub.** Paste the code, select **Continue**, then select **Authorize GradeViewer Updates**. Use the account that owns the `gradeviewer` repo. [GitHub’s code entry steps](https://docs.github.com/en/apps/creating-github-apps/writing-code-for-a-github-app/building-a-cli-with-a-github-app#testing) · [GitHub’s example approval screen](https://docs.github.com/assets/cb-106378/images/github-apps/authorize-app.png).
-5. **GradeViewer.** Return to the app. During onboarding, GradeViewer opens **Add to Home Screen** after approval. If you started in Settings, **GitHub connected** confirms the connection and you can use **Check**. You can disconnect from **Settings → App updates**.
+5. **GradeViewer.** Return to the app. During onboarding, GradeViewer opens **Add to Home Screen** after approval. If you started in Settings, **GitHub connected** confirms the connection and you can use **Check**. To turn off release-time deployments, remove GradeViewer Updates from your repository in GitHub. Settings can disconnect manual dispatch from that Worker.

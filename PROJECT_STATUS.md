@@ -1,5 +1,13 @@
 # Project status
 
+## Release-time auto-updates
+
+A separate publisher workflow starts after the official stable release workflow succeeds. It checks the published tag, then dispatches the existing signed updater on private copies where the owner selected GradeViewer Updates. Each copy uses its own GitHub repository and Cloudflare account. The nightly workflow still runs for everyone. The one-time maintainer key is stored in GitHub Actions, and the installation walkthrough distinguishes app installation from the optional manual update code.
+
+On the alternate Worker with GitHub disconnected, **Check** opened the optional connection in 1.843 seconds. Manually replaying the workflow used at midnight reached Cloudflare in 74.661 seconds. Reopening GradeViewer showed **Update ready** without another check after 0.808 seconds, and **Update now** reloaded once in 1.060 seconds. The first opted-in replay dispatched as the GitHub App and reached Cloudflare in 78.618 seconds. It did not capture the automatic banner. The repeat held an old app tab open and verified the full path using the completed v0.2.12 release event. GitHub accepted dispatch in 2.890 seconds, the version reached Cloudflare in 96.984 seconds, and reopening showed **Update ready** without a manual check in 0.827 seconds. **Update now** reloaded once in 1.075 seconds. The alternate source and settings were restored to stable v0.2.12. These replays used only the alternate account’s Worker.
+
+The build, 472 unit tests, headless Chromium and WebKit checks, Wrangler dry-run, and release packaging passed. The hosted release-completion trigger still needs its first run on a future stable publication after merging this workflow to the official default branch.
+
 ## App update check latency
 
 **Check** now evaluates release and deployment metadata with a three-second deadline. A waiting app can appear immediately, while a slow service-worker check or GitHub dispatch stays in the background. Settings shows **Preparing** once a new release is found. The stable release check uses GitHub’s release API as a fallback when the manifest download is denied or throttled. The update workflow still verifies the signed source before deploying it.
