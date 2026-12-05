@@ -166,6 +166,7 @@ const messages: Record<string, string> = {
   unlockRequired: "Unlock your app in Settings.",
   incorrectAppPassword: "That app password was not accepted.",
   ownerProofRequired: "Verify your GitHub account again to continue setup.",
+  githubAuthorizationUnavailable: "Couldn’t connect to GitHub. Try again.",
   loginLimited: "Too many attempts. Please wait before trying again.",
   deploymentPasswordRequired:
     "Set an app password of at least 12 characters in your Cloudflare deployment.",

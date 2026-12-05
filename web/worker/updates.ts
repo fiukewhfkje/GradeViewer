@@ -15,11 +15,11 @@ import { cancelBody, type Fetcher } from "./provider";
 
 export type { UpdateWorkflowStatus } from "../src/updates";
 
-function isObject(value: unknown): value is Record<string, unknown> {
+export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function readUpdateJson(response: Response): Promise<unknown> {
+export async function readUpdateJson(response: Response): Promise<unknown> {
   const limit = 1_000_000;
   if (!response.ok || !response.body) {
     void cancelBody(response.body);
@@ -131,7 +131,7 @@ export const latestRelease = releaseReader();
 
 declare const __GRADEVIEWER_REPO__: string | undefined;
 declare const __GRADEVIEWER_BRANCH__: string | undefined;
-const workflowPath = "/actions/workflows/gradeviewer-update.yml";
+export const updateWorkflowPath = "/actions/workflows/gradeviewer-update.yml";
 const activeStatuses = new Set([
   "queued",
   "in_progress",
@@ -190,11 +190,11 @@ export function updateDispatchConfig(
     repository,
     branch: validBranch(branch) ? branch : undefined,
     officialRepo: false,
-    workflowUrl: `https://github.com/${repository}${workflowPath}`,
+    workflowUrl: `https://github.com/${repository}${updateWorkflowPath}`,
   };
 }
 
-async function requestGitHub(
+export async function requestGitHub(
   fetchFn: Fetcher,
   url: string,
   token: string,
@@ -237,7 +237,7 @@ export async function readUpdateWorkflowStatus({
   try {
     const response = await requestGitHub(
       fetchFn,
-      `https://api.github.com/repos/${repository}${workflowPath}/runs?per_page=1`,
+      `https://api.github.com/repos/${repository}${updateWorkflowPath}/runs?per_page=1`,
       token,
     );
     const data = await readUpdateJson(response);
@@ -288,9 +288,9 @@ export async function dispatchUpdateWorkflow({
   if (!validRepository(repository)) return { status: "unavailable" };
   if (repository.toLowerCase() === upstream.toLowerCase())
     return { status: "officialRepo" };
-  const workflowUrl = `https://github.com/${repository}${workflowPath}`;
+  const workflowUrl = `https://github.com/${repository}${updateWorkflowPath}`;
   const repoUrl = `https://api.github.com/repos/${repository}`;
-  const workflowApi = repoUrl + workflowPath;
+  const workflowApi = repoUrl + updateWorkflowPath;
   const failure = (response: Response): UpdateDispatchResult => {
     void cancelBody(response.body);
     return {

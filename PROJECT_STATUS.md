@@ -1,5 +1,13 @@
 # Project status
 
+## One-reload updates and GitHub connection — December 4, 2026
+
+An update accepted at an app URL with a query string could reload older HTML from the network and offer the same update again. The service worker now serves the active cached shell for app navigations with query strings. The regression checks Settings activation, the unchanged URL, the Grades banner, and an up-to-date check after one reload.
+
+Personal copies can connect a repository-scoped GitHub App through Settings. After approval, GradeViewer starts the existing signed update workflow and stores expiring authorization encrypted in the owner’s Worker. The connection can be removed in Settings. Daily GitHub Actions updates remain independent of this connection.
+
+Both READMEs now document the optional connection step by step, including the path for older copies. On the alternate Worker, headless Chromium verified that **Continue after installing** opens a real GitHub approval code. Local Chromium and WebKit covered authorization, progress states, and one-reload activation. The live update benchmark still needs the alternate GitHub owner’s approval.
+
 ## Letter first on My grades — December 4, 2026
 
 My grades cards, the desktop course sidebar and course details now follow the same grade order. In Letter first mode, Schoology and Infinite Campus courses with only a percentage use the same Dublin scale as the detail view. A reported letter takes precedence. Synthetic browser checks cover a percentage-only course, verify both values in the sidebar and detail, then switch back to Percentage first.

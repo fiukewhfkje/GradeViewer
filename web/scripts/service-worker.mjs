@@ -82,7 +82,8 @@ self.addEventListener('fetch', event => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin ||
-      url.pathname.startsWith('/api/') || url.search) return;
+      url.pathname.startsWith('/api/') ||
+      (url.search && request.mode !== 'navigate')) return;
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(caches.open(CACHE)
       .then(cache => cache.match(request))

@@ -1275,6 +1275,14 @@ dialog::backdrop {
 .dialog-form > p + button {
   margin: 0;
 }
+.github-device-code {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--row);
+  font-size: 1.25rem;
+  text-align: center;
+  letter-spacing: 0.12em;
+}
 dialog:has(.setup-guide) {
   padding: clamp(14px, 4vw, 24px);
 }
@@ -2372,7 +2380,7 @@ settings (min-width: 700px) and (max-width: 788px) {
 .update-feedback {
   overflow-wrap: anywhere;
 }
-.update-feedback > a {
+.update-feedback > :is(a, button) {
   display: inline-flex;
   align-items: center;
   gap: 6px;

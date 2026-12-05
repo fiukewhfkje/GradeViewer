@@ -16,6 +16,7 @@ let releaseFixture: {
   publishedAt?: string;
   failure?: boolean;
 } = { version };
+let staleNavigation: string | undefined;
 export class FixtureVault extends CredentialVault {
   private gates = new Map<
     string,
@@ -435,7 +436,16 @@ export class FixtureVault extends CredentialVault {
 }
 export default {
   async fetch(request: Request, env: Env) {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === "/api/fixture/stale-navigation" && request.method === "POST") {
+      staleNavigation = (await request.json<{ html?: string }>()).html;
+      return Response.json({ ok: true });
+    }
+    if (path === "/" && url.search === "?from=home-screen" && staleNavigation)
+      return new Response(staleNavigation, {
+        headers: { "Content-Type": "text/html", "Cache-Control": "no-store" },
+      });
     if (path === "/api/fixture/release" && request.method === "POST") {
       releaseFixture = await request.json();
       return Response.json({ ok: true });

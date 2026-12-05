@@ -3269,6 +3269,8 @@ try {
       const resultUrl = workflowUrl + "?query=event%3Aworkflow_dispatch";
       const release = base + "/api/fixture/release";
       let configured = true;
+      let githubFlow = false;
+      let githubApproved = false;
       let failing = false;
       let dispatchStatus = "dispatched";
       let workflow = { state: "running" };
@@ -3280,7 +3282,21 @@ try {
       const originals = await Promise.all(paths.map((path) => readFile(path)));
       const dispatches = [];
       await page.exposeFunction("updateFixture", (path, method, body) => {
-        if (path === "/api/status") return { configured, workflowUrl };
+        if (path === "/api/status") return {
+          configured: configured || githubApproved,
+          workflowUrl,
+          ...(githubFlow && { github: {
+            repository: "example/gradeviewer",
+            installUrl: "https://github.com/apps/gradeviewer-test/introduce",
+            connected: githubApproved,
+          }}),
+        };
+        if (path === "/api/updates/connect" || path === "/api/updates/authorize") {
+          assert.equal(method, "POST");
+          return { status: 200, json: githubApproved ? { state: "connected" } : {
+            state: "pending", code: "TEST-CODE", interval: 5000, expires: Date.now() + 900_000,
+          }};
+        }
         if (path === "/api/updates/dispatch") {
           dispatches.push({ method, body: JSON.parse(body) });
           return failing
@@ -3309,7 +3325,9 @@ try {
           }
           if (
             path === "/api/updates/status" ||
-            path === "/api/updates/dispatch"
+            path === "/api/updates/dispatch" ||
+            path === "/api/updates/connect" ||
+            path === "/api/updates/authorize"
           ) {
             options.signal?.throwIfAborted();
             const reply = await window.updateFixture(
@@ -3358,6 +3376,7 @@ try {
         ).version;
         await page.clock.fastForward(240_000);
         assert.equal(statusReads, 0);
+        await page.locator(".app-update-row").screenshot({ path: directory + "/settings-before-update.png" });
         await action.click();
         await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
         assert.equal(await action.getAttribute("aria-busy"), "true");
@@ -3479,11 +3498,35 @@ try {
         assert.equal(dispatches.length, 3);
         assert.equal(statusReads, 3);
 
-        configured = true;
+        githubFlow = true;
         await page.reload();
         await settings();
         await action.click();
+        const connect = page.getByRole("dialog", { name: "Connect GitHub", exact: true });
+        await connect.waitFor();
+        assert.equal(
+          await connect.getByRole("link", { name: "Install on GitHub" }).getAttribute("href"),
+          "https://github.com/apps/gradeviewer-test/introduce",
+        );
+        await page.screenshot({ path: directory + "/github-update-connect.png" });
+        await connect.getByRole("button", { name: "Continue after installing" }).click();
+        await connect.getByText("TEST-CODE", { exact: true }).waitFor();
+        await page.screenshot({ path: directory + "/github-update-code.png" });
+        await updatesContext.route("https://github.com/login/device", (route) =>
+          route.fulfill({ contentType: "text/html", body: "<button>Authorize</button>" }),
+        );
+        const [devicePage] = await Promise.all([
+          updatesContext.waitForEvent("page"),
+          connect.getByRole("link", { name: "Copy code and open GitHub" }).click(),
+        ]);
+        await devicePage.getByRole("button", {name: "Authorize"}).click();
+        githubApproved = true;
+        await devicePage.close();
+        await page.clock.fastForward(5000);
+        await connect.waitFor({ state: "hidden" });
         await copy.getByText("Updating to 0.99.0…", { exact: true }).waitFor();
+        await page.locator(".app-update-row").screenshot({ path: directory + "/settings-updating.png" });
+        assert.equal(dispatches.length, 4);
         await page
           .getByRole("button", { name: "Lock app", exact: true })
           .click();
@@ -3504,6 +3547,7 @@ try {
         workflow = { state: "succeeded" };
         await nextTick();
         await copy.getByText("Deploying 0.99.0…", { exact: true }).waitFor();
+        await page.locator(".app-update-row").screenshot({ path: directory + "/settings-deploying.png" });
         assert.equal(await action.getAttribute("aria-busy"), "true");
         assert.equal(await copy.getByRole("link").count(), 0);
 
@@ -3528,6 +3572,7 @@ try {
         await page.clock.fastForward(15_000);
         await copy.getByText("Update ready", { exact: true }).waitFor();
         await copy.getByText("Reload to install.", { exact: true }).waitFor();
+        await page.locator(".app-update-row").screenshot({ path: directory + "/settings-update-ready.png" });
         await copy
           .getByRole("button", { name: "Update now", exact: true })
           .waitFor();
@@ -3888,8 +3933,11 @@ try {
         storageState: await context.storageState(),
       });
       const freshPage = await firstVisit.newPage();
+      const homeScreenURL = base + "/?from=home-screen";
+      const staleEndpoint = base + "/api/fixture/stale-navigation";
       try {
-        await freshPage.goto(base);
+        assert.ok((await context.request.post(staleEndpoint, { data: { html: originalIndex } })).ok());
+        await freshPage.goto(homeScreenURL);
         await freshPage
           .locator(".courses")
           .getByRole("button", { name: /AP Biology/ })
@@ -3931,15 +3979,28 @@ try {
             .click(),
         ]);
         assert.equal(
-          await freshPage
-            .locator('meta[name="synthetic-update"]')
-            .getAttribute("content"),
+          await freshPage.locator('meta[name="synthetic-update"]').evaluateAll(
+            ([marker]) => marker?.getAttribute("content"),
+          ),
           "verified",
         );
         await freshPage
           .locator(".courses")
           .getByRole("button", { name: /AP Biology/ })
           .waitFor();
+        assert.equal(freshPage.url(), homeScreenURL);
+        assert.equal(
+          await freshPage
+            .getByRole("complementary", { name: "App update" })
+            .count(),
+          0,
+        );
+        await freshPage.getByRole("button", { name: "Settings", exact: true }).click();
+        await freshPage
+          .getByRole("button", { name: "Check for updates", exact: true })
+          .click();
+        await freshPage.getByText("You’re up to date.", { exact: true }).waitFor();
+        await freshPage.locator(".app-update-row").screenshot({ path: directory + "/settings-after-update.png" });
 
         await otherTab
           .getByRole("button", { name: "Settings", exact: true })
@@ -4045,6 +4106,7 @@ try {
         assert.match(await page.locator(".rows").first().innerText(), /102.25/);
         await page.getByLabel("Close course", { exact: true }).click();
       } finally {
+        await context.request.post(staleEndpoint, { data: {} });
         await otherTab.close();
         await firstVisit.close();
       }

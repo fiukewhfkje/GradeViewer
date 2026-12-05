@@ -129,10 +129,12 @@ import {
   updatingProgressMessage,
   type Installation,
   type OfficialRelease,
+  type UpdateDispatchInfo,
   type UpdateDispatchResult,
   type UpdateWorkflowStatus,
 } from "./updates";
 import { PullRefresh } from "./PullRefresh";
+import { GitHubUpdateDialog } from "./GitHubUpdateDialog";
 import {
   CountdownSeconds,
   Grade,
@@ -252,6 +254,11 @@ export default function App() {
     [applyingUpdate, setApplyingUpdate] = useState(false),
     [updateMessage, setUpdateMessage] = useState(""),
     [updateWorkflowUrl, setUpdateWorkflowUrl] = useState<string>(),
+    [githubUpdate, setGitHubUpdate] = useState<{
+      github: NonNullable<UpdateDispatchInfo["github"]>;
+      workflowUrl?: string;
+      resume: boolean;
+    }>(),
     [updatingCopy, setUpdatingCopy] = useState<{
       version: string;
       phase: "running" | "deploying";
@@ -434,6 +441,7 @@ export default function App() {
     setError(undefined);
     setUpdateWorkflowUrl(undefined);
     setUpdateMessage("");
+    setGitHubUpdate(undefined);
     setSchoologyCheck(undefined);
     setCachedUntil(undefined);
     setFresh(false);
@@ -2125,7 +2133,7 @@ export default function App() {
     !flight.current &&
     !pendingSaves.current &&
     !saveFailed.current &&
-    !document.querySelector(".setup-guide, form[data-dirty='true']");
+    !document.querySelector(".setup-guide, .github-update-dialog, form[data-dirty='true']");
   async function activateUpdate() {
     if (!update || applyingUpdate || modal || finalOpen || changingPassword)
       return;
@@ -2168,7 +2176,10 @@ export default function App() {
       }
     }
   }
-  async function checkUpdates() {
+  function setUpdateDispatch(dispatch: UpdateDispatchInfo) {
+    setStatus((current) => current?.authenticated ? { ...current, updateDispatch: dispatch } : current);
+  }
+  async function checkUpdates(connected?: UpdateDispatchInfo) {
     if (checkingUpdate || updatingCopy) return;
     setCheckingUpdate(true);
     setUpdateMessage("");
@@ -2209,24 +2220,26 @@ export default function App() {
         setUpdateMessage(describeUpdate(version, installed, release, false));
         if (
           !status?.authenticated ||
-          installed.automation !== "installed" ||
-          !newerRelease
+          installed.automation !== "installed"
         )
           return;
 
-        let dispatch = status.updateDispatch;
+        let dispatch = connected ?? status.updateDispatch;
         if (!dispatch) {
           const latest = await api<Status>("status").catch(() => undefined);
-          if (latest?.authenticated && latest.account === status.account)
+          if (current() && latest?.authenticated && latest.account === status.account) {
             dispatch = latest.updateDispatch;
+            if (dispatch) setUpdateDispatch(dispatch);
+          }
         }
-        if (!dispatch || !current()) return;
+        if (!dispatch || !current() || !newerRelease) return;
         if (registration?.waiting) {
           setUpdate(registration.waiting);
           return;
         }
         if (!dispatch.configured) {
-          setUpdateWorkflowUrl(dispatch.workflowUrl);
+          if (dispatch.github) setGitHubUpdate({ github: dispatch.github, workflowUrl: dispatch.workflowUrl, resume: true });
+          else setUpdateWorkflowUrl(dispatch.workflowUrl);
           return;
         }
         const dispatchedAfter = Math.floor(Date.now() / 1000) * 1000;
@@ -2250,6 +2263,12 @@ export default function App() {
           });
         } else {
           setUpdateMessage(updateDispatchMessage(release.version, result));
+          if (result.status === "notConfigured" && dispatch.github) {
+            const github = { ...dispatch.github, connected: false };
+            setUpdateDispatch({ ...dispatch, configured: false, github });
+            setGitHubUpdate({ github, workflowUrl: dispatch.workflowUrl, resume: true });
+            return;
+          }
           if (result.status !== "upToDate")
             setUpdateWorkflowUrl(result.workflowUrl ?? dispatch.workflowUrl);
         }
@@ -2263,6 +2282,14 @@ export default function App() {
       );
     } finally {
       if (current()) setCheckingUpdate(false);
+    }
+  }
+  async function disconnectGitHubUpdates() {
+    try {
+      setUpdateDispatch(await api<UpdateDispatchInfo>("updates/disconnect", {}));
+      setUpdateMessage("GitHub disconnected.");
+    } catch (error) {
+      setUpdateMessage(requestFeedback(error).message);
     }
   }
   async function disconnect() {
@@ -2394,6 +2421,7 @@ export default function App() {
       ? updatingCopy
       : undefined;
   const updateBusy = checkingUpdate || applyingUpdate || !!updateProgress;
+  const githubUpdates = status?.updateDispatch?.github;
   useLayoutEffect(() => {
     const selector = nextFocus.current;
     if (!selector) return;
@@ -3264,6 +3292,16 @@ export default function App() {
                                         />
                                       </a>
                                     )}
+                                  {status?.authenticated &&
+                                    !update && !updateBusy &&
+                                    installation?.automation === "installed" && githubUpdates && (
+                                      <button type="button" onClick={() => {
+                                        if (githubUpdates.connected) void disconnectGitHubUpdates();
+                                        else setGitHubUpdate({ github: githubUpdates, workflowUrl: status.updateDispatch?.workflowUrl, resume: false });
+                                      }}>
+                                        {githubUpdates.connected ? "Disconnect GitHub" : "Connect GitHub"}
+                                      </button>
+                                    )}
                                 </div>
                               </div>
                             </div>
@@ -3624,6 +3662,24 @@ export default function App() {
             );
             setChangingPassword(false);
             setPasswordChanged(true);
+          }}
+        />
+      )}
+      {githubUpdate && status?.authenticated && (
+        <GitHubUpdateDialog
+          github={githubUpdate.github}
+          close={() => setGitHubUpdate(undefined)}
+          connected={() => {
+            const dispatch = {
+              configured: true,
+              workflowUrl: githubUpdate.workflowUrl,
+              github: { ...githubUpdate.github, connected: true },
+            };
+            nextFocus.current = ".update-action";
+            setUpdateDispatch(dispatch);
+            setGitHubUpdate(undefined);
+            setUpdateMessage("GitHub connected.");
+            if (githubUpdate.resume) void checkUpdates(dispatch);
           }}
         />
       )}

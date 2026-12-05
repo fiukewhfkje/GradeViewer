@@ -11,7 +11,11 @@ export interface OfficialRelease {
 export interface UpdateDispatchInfo {
   configured: boolean;
   workflowUrl?: string;
+  github?: { repository: string; installUrl: string; connected: boolean };
 }
+export type GitHubUpdateAuthorization =
+  | { state: "pending"; code: string; expires: number; interval: number }
+  | { state: "connected" | "expired" | "denied" | "repositoryRequired" | "wrongAccount" };
 export interface UpdateDispatchResult {
   status:
     | "dispatched"

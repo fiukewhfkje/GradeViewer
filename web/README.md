@@ -81,9 +81,19 @@ If Schoology limits requests, GradeViewer keeps saved grades visible and announc
 
 ## Updates
 
-Your copy checks verified official stable releases daily at **12:00 AM Eastern**, following EST/EDT. Cloudflare deploys a verified source update to your existing address. GitHub scheduling and deployment can run late.
+GradeViewer checks for updates every night at **midnight Eastern**. No extra setup is needed. When **Update ready** appears, select **Update now**.
 
-To check for a release immediately on your own copy, open that repository on GitHub and choose **Actions → Update GradeViewer → Run workflow**. Leave the version blank for the current stable release, or enter a specific stable version. When the Cloudflare build finishes, open **Settings → Check for updates → Update now** in the app.
+### Start updates from Settings
+
+Connect GitHub once if you want **Settings → Check for updates** to start an update immediately. You can do this as soon as you unlock GradeViewer.
+
+1. In **Settings → App updates**, select **Connect GitHub → Install on GitHub**.
+2. On GitHub, choose **Only select repositories**, select your private `gradeviewer` copy, then select **Install**.
+3. Back in GradeViewer, select **Continue after installing → Copy code and open GitHub**. Paste the code on GitHub, approve **GradeViewer Updates**, and return to GradeViewer.
+
+Select **Check** whenever you want to update. If you connected GitHub during a check, GradeViewer picks up where it left off. It shows **Updating** while GitHub runs and **Deploying** while Cloudflare builds. Select **Update now** when it’s ready. Your app keeps the same address and settings.
+
+If **Connect GitHub** is missing on an older copy, let the nightly update run or open **Actions → Update GradeViewer → Run workflow** in your private repository. Once it deploys, reload GradeViewer and open Settings. [How automatic updates work](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/AUTOMATIC_UPDATES.md).
 
 Already installed through the old Cloudflare button? The one-time updater repair keeps your Worker, address, and password. [Automatic updates and existing installations](https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/AUTOMATIC_UPDATES.md#existing-installations).
 

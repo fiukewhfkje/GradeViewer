@@ -27,6 +27,7 @@ import {
   readUpdateWorkflowStatus,
   updateDispatchConfig,
 } from "./updates";
+import { GitHubUpdateAuth, githubUpdateApp } from "./github-update-auth";
 import { pooledFetcher } from "./request-pool";
 import {
   githubOwnerVerifier,
@@ -1144,8 +1145,8 @@ export class CredentialVault {
       updateDispatchConfig(this.env);
     const respond = (result: UpdateDispatchResult) => json(result);
     if (officialRepo) return respond({ status: "officialRepo" });
-    const token = this.env.GITHUB_UPDATE_TOKEN;
-    if (!configured || !repository || !token)
+    const github = configured ? undefined : this.githubUpdateAuth(repository);
+    if (!repository || (!configured && !(await github?.info())?.connected))
       return respond({ status: "notConfigured", workflowUrl });
     if (this.updateDispatchRunning)
       return respond({ status: "alreadyRunning", workflowUrl });
@@ -1167,6 +1168,10 @@ export class CredentialVault {
             version: official.version,
             workflowUrl,
           });
+        const token = github
+          ? await this.enqueue(() => github.token())
+          : this.env.GITHUB_UPDATE_TOKEN;
+        if (!token) return respond({ status: "notConfigured", workflowUrl });
         const result = await dispatchUpdateWorkflow({
           repository,
           branch,
@@ -1175,12 +1180,39 @@ export class CredentialVault {
         });
         if (result.status === "dispatched")
           await this.ctx.storage.put("updateDispatchAt", Date.now());
+        if (result.status === "unauthorized" && github) {
+          await this.enqueue(() => github.disconnect());
+          return respond({ status: "notConfigured", workflowUrl });
+        }
         return respond(result);
       } catch {
         return json({ error: "requestFailed" }, 500);
       } finally {
         this.updateDispatchRunning = false;
       }
+    };
+  }
+  private githubUpdateAuth(repository: string | undefined) {
+    if (repository)
+      return new GitHubUpdateAuth(
+        this.ctx.storage,
+        this.vaultKey(),
+        repository,
+        githubUpdateApp,
+        this.upstream,
+      );
+  }
+  private async updateInfo() {
+    const { configured, repository, workflowUrl } = updateDispatchConfig(
+      this.env,
+    );
+    const github = configured
+      ? undefined
+      : await this.githubUpdateAuth(repository)?.info();
+    return {
+      configured: configured || github?.connected === true,
+      workflowUrl,
+      github,
     };
   }
   private async visibilityStore(vault: Vault): Promise<VisibilityStore> {
@@ -1471,10 +1503,9 @@ export class CredentialVault {
       } else if (route === "status" && !post) {
         const status = await this.status(vault, authenticated, session);
         if (authenticated) {
-          const { configured, workflowUrl } = updateDispatchConfig(this.env);
           result = json({
             ...status,
-            updateDispatch: { configured, workflowUrl },
+            updateDispatch: await this.updateInfo(),
           });
         } else result = json(status);
       } else if (route === "refresh/start" && post) {
@@ -1485,19 +1516,43 @@ export class CredentialVault {
         if (!authenticated) throw new ApiError(401, "unlockRequired");
         if (route === "updates/dispatch" && post) {
           result = await this.prepareUpdateDispatch(body());
+        } else if (
+          post &&
+          ["updates/connect", "updates/authorize", "updates/disconnect"].includes(route)
+        ) {
+          const github = this.githubUpdateAuth(
+            updateDispatchConfig(this.env).repository,
+          );
+          if (!github) throw new ApiError(404, "githubAuthorizationUnavailable");
+          if (route === "updates/disconnect") {
+            await github.disconnect();
+            result = json(await this.updateInfo());
+          } else {
+            result = json(
+              await (route === "updates/connect"
+                ? github.begin(session)
+                : github.complete(session)),
+            );
+          }
         } else if (route === "updates/status") {
           const { configured, repository } = updateDispatchConfig(this.env);
-          const token = this.env.GITHUB_UPDATE_TOKEN;
+          const github = configured ? undefined : this.githubUpdateAuth(repository);
           result =
-            configured && repository && token
-              ? async () =>
-                  json(
-                    await readUpdateWorkflowStatus({
-                      repository,
-                      token,
-                      fetchFn: this.upstream,
-                    }),
-                  )
+            repository && (configured || (await github?.info())?.connected)
+              ? async () => {
+                  const token = github
+                    ? await this.enqueue(() => github.token())
+                    : this.env.GITHUB_UPDATE_TOKEN;
+                  return json(
+                    token
+                      ? await readUpdateWorkflowStatus({
+                          repository,
+                          token,
+                          fetchFn: this.upstream,
+                        })
+                      : { state: "idle" },
+                  );
+                }
               : json({ state: "idle" });
         } else if (route === "course-visibility" && post) {
           result = json(await this.changeVisibility(vault, body()));

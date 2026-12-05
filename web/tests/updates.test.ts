@@ -15,11 +15,105 @@ import {
   readUpdateWorkflowStatus,
   updateDispatchConfig,
 } from "../worker/updates";
+import { GitHubUpdateAuth } from "../worker/github-update-auth";
 
 const repository = "synthetic-owner/private-copy";
 const token = "synthetic-dispatch-token";
 const workflowUrl = `https://github.com/${repository}/actions/workflows/gradeviewer-update.yml`;
 const workflowApi = `https://api.github.com/repos/${repository}/actions/workflows/gradeviewer-update.yml`;
+
+it("connects only the copy owner after device approval and rotates the stored GitHub grant", async () => {
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    const records = new Map<string, unknown>();
+    const storage = {
+      get: async (key: string) => records.get(key),
+      put: async (key: string, value: unknown) => records.set(key, value),
+      delete: async (keys: string | string[]) =>
+        [keys].flat().forEach((key) => records.delete(key)),
+    } as unknown as DurableObjectStorage;
+    const app = {
+      clientId: "syntheticClientIdentifier",
+      installUrl: "https://github.com/apps/synthetic-updater/installations/new",
+    };
+    const device = {
+      user_code: "TEST-CODE",
+      device_code: "syntheticDeviceAuthorization",
+      expires_in: 900,
+      interval: 5,
+    };
+    const grant = {
+      access_token: "ghu_syntheticFirstAccess",
+      refresh_token: "ghr_syntheticFirstRefresh",
+      expires_in: 28_800,
+      refresh_token_expires_in: 15_897_600,
+    };
+    const fetcher = vi
+      .fn<(request: Request) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(device))
+      .mockResolvedValueOnce(Response.json({ error: "authorization_pending" }))
+      .mockResolvedValueOnce(Response.json(grant))
+      .mockResolvedValueOnce(Response.json({ login: "another-user" }))
+      .mockResolvedValueOnce(Response.json(device))
+      .mockResolvedValueOnce(Response.json(grant))
+      .mockResolvedValueOnce(Response.json({ login: "synthetic-owner" }))
+      .mockResolvedValueOnce(Response.json({ state: "active" }))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...grant,
+          access_token: "ghu_syntheticSecondAccess",
+          refresh_token: "ghr_syntheticSecondRefresh",
+        }),
+      );
+    const connection = new GitHubUpdateAuth(
+      storage,
+      "synthetic-vault-root",
+      repository,
+      app,
+      fetcher,
+    );
+    expect(await connection.begin("own-session")).toMatchObject({
+      state: "pending",
+      code: device.user_code,
+    });
+    expect(await connection.complete("other-session")).toEqual({
+      state: "expired",
+    });
+    expect(await connection.complete("own-session")).toMatchObject({
+      state: "pending",
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    now += 5000;
+    expect(await connection.complete("own-session")).toMatchObject({
+      state: "pending",
+    });
+    now += 5000;
+    expect(await connection.complete("own-session")).toEqual({
+      state: "wrongAccount",
+    });
+    expect((await connection.info()).connected).toBe(false);
+    await connection.begin("own-session");
+    now += 5000;
+    expect(await connection.complete("own-session")).toEqual({
+      state: "connected",
+    });
+    expect(fetcher.mock.calls[7][0].url).toBe(workflowApi);
+    expect(await connection.token()).toBe(grant.access_token);
+    expect(JSON.stringify([...records.values()])).not.toContain(
+      "ghr_synthetic",
+    );
+    now += 28_800_000;
+    expect(await connection.token()).toBe("ghu_syntheticSecondAccess");
+    expect(
+      (await fetcher.mock.calls[8][0].formData()).get("refresh_token"),
+    ).toBe(grant.refresh_token);
+    await connection.disconnect();
+    expect(await connection.token()).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 it.each([
   ["dispatched", "Update requested for 0.2.11"],
