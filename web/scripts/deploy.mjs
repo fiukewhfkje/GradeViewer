@@ -10,7 +10,9 @@ const wrangler = fileURLToPath(
   new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url),
 );
 const buildSettings = "https://github.com/fiukewhfkje/GradeViewer#fix-a-failed-build";
-const deployFields = "Settings → Build: leave Build command blank, set Deploy command to npm run build && npm run deploy, and set Path to web.";
+export const deployFields = "In Settings → Build, set Build command to npm run build:cloudflare, Deploy command to npm run deploy, and Path to web.";
+export const buildReceipt = ".wrangler/gradeviewer-build-id";
+export const cloudflareBuildReceipt = (id) => `${id}\nbuild:cloudflare`;
 const wrongBuildVariables = [
   [
     /^APP[_-]?PAS{1,3}(?:WORD|WROD)(?:[_-]RESET)?$/i,
@@ -21,7 +23,7 @@ const wrongBuildVariables = [
     "Remove the Schoology variables from Build variables and secrets. Connect Schoology inside GradeViewer after deployment.",
   ],
 ];
-function setupError(message) {
+export function setupError(message) {
   return new Error(`GradeViewer setup stopped before upload.\n${message}\nBuild settings and recovery: ${buildSettings}`);
 }
 async function buildConfiguration(environment) {
@@ -32,6 +34,8 @@ async function buildConfiguration(environment) {
       .filter(([matches]) => variables.some((name) => matches.test(name)))
       .map(([, correction]) => correction);
     if (corrections.length) throw setupError(corrections.join("\n"));
+    if (!environment.WORKERS_CI_BUILD_UUID)
+      throw setupError("Cloudflare’s build ID is missing. Remove overrides for WORKERS_CI_BUILD_UUID in Build variables and secrets, then retry the Git-connected build.");
     const config = await readFile("wrangler.jsonc", "utf8")
       .then(parseJsonc).catch(() => undefined);
     if (!config || config.main !== "worker/index.ts")
@@ -96,8 +100,8 @@ export async function deploy(
     const installation = await readFile("dist/installation.json", "utf8")
       .then(JSON.parse).catch(() => undefined);
     const buildId = environment.WORKERS_CI_BUILD_UUID;
-    const builtInThisRun = !buildId || buildId ===
-      await readFile(".wrangler/gradeviewer-build-id", "utf8").catch(() => undefined);
+    const receipt = await readFile(buildReceipt, "utf8").catch(() => undefined);
+    const builtInThisRun = receipt === buildId || receipt === cloudflareBuildReceipt(buildId);
     if (installation?.version !== version || !builtInThisRun)
       throw setupError(
         `The app files were not built in this Cloudflare build. ${deployFields}`,

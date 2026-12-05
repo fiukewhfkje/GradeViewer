@@ -487,6 +487,28 @@ describe("no-terminal password setup", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+  it("requires the dedicated Cloudflare build and deploy to share a build ID", async () => {
+    const oldDir = process.cwd();
+    const cwd = await mkdtemp(join(tmpdir(), "gradeviewer-build-command-"));
+    try {
+      for (const name of [".wrangler", "dist"]) await mkdir(join(cwd, name));
+      await writeFile(join(cwd, ".wrangler/gradeviewer-build-id"), "current-build\nbuild:cloudflare");
+      await writeFile(join(cwd, "package.json"), '{"version":"0.2.15"}');
+      await writeFile(join(cwd, "dist/installation.json"), '{"version":"0.2.15"}');
+      await writeFile(join(cwd, "wrangler.jsonc"), await readFile("wrangler.jsonc", "utf8"));
+      process.chdir(cwd);
+      const run = vi.fn();
+      installationInfo.mockResolvedValueOnce({ repository: "synthetic/gradeviewer" });
+      await expect(deploy({ WORKERS_CI: "1", WORKERS_CI_BUILD_UUID: "other-build" }, run)).rejects.toThrow("The app files were not built in this Cloudflare build.");
+      expect(run).not.toHaveBeenCalled();
+      installationInfo.mockResolvedValueOnce({ repository: "synthetic/gradeviewer" });
+      await deploy({ WORKERS_CI: "1", WORKERS_CI_BUILD_UUID: "current-build" }, run, ["--dry-run"]);
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      process.chdir(oldDir);
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
   it("defines the detected repository and branch only for the Worker bundle", async () => {
     const environment = {
       WORKERS_CI_BRANCH: "release/stable",

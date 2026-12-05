@@ -10,7 +10,9 @@ Your Schoology grades, what-if scores, and semester GPA in a personal web app. I
 
 To keep this guide open, Command-click a link on Mac or Ctrl-click it on Windows or Linux.
 
-You’ll need free GitHub and Cloudflare accounts and a school that allows personal Schoology API keys. **You’ll choose your password in GradeViewer after deployment.**
+You’ll need free GitHub and Cloudflare accounts and a school that allows personal Schoology API keys. If you’re signing up, create your [GitHub account](https://github.com/signup) and [Cloudflare account](https://dash.cloudflare.com/sign-up) and verify your email with each service.
+
+**You’ll choose your password in GradeViewer after deployment.**
 
 ### 1. Create your private copy
 
@@ -18,8 +20,8 @@ Use your personal GitHub account as the **Owner**, name the repository `gradevie
 
 ### 2. Deploy your copy
 
-1. In Cloudflare, go to **Workers & Pages → Create application → From Git repository → Connect GitHub**. The setup link may take you straight to GitHub. [Open Cloudflare Workers setup](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create).
-2. If GitHub asks you to **Authorize**, use the account that owns your copy. If asked to install the Cloudflare app, choose **Only select repositories** and select `gradeviewer`.
+1. In Cloudflare, go to **Workers & Pages → Create application → From Git repository → Connect GitHub**. The link opens the creation flow directly. Build settings appear after you select your repository. [Open Cloudflare Workers setup](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create).
+2. If GitHub asks you to authorize **Cloudflare Workers & Pages**, use the account that owns your copy. If GitHub asks which repositories Cloudflare can access, choose **Only select repositories**, select `gradeviewer`, and confirm the installation.
 3. Back in Cloudflare, select your private `gradeviewer` repository. If the account or repository is missing, choose **Add GitHub account**.
 
 #### Fill in the build form
@@ -30,10 +32,16 @@ Use your personal GitHub account as the **Owner**, name the repository `gradevie
    gradeviewer
    ```
 
-2. **Build command** — **leave blank**. The gray `npm run build` is placeholder text. Paste the full command into **Deploy command**.
+2. **Build command**
 
    ```bash
-   npm run build && npm run deploy
+   npm run build:cloudflare
+   ```
+
+   **Deploy command**
+
+   ```bash
+   npm run deploy
    ```
 
 3. **Preview command** — leave the default `npx wrangler preview`. Turn **Enable Preview builds** and **Protect with Cloudflare Access** off.
@@ -49,7 +57,7 @@ Use your personal GitHub account as the **Owner**, name the repository `gradevie
 
 #### Find your GradeViewer URL
 
-Wait for the deployment to succeed. In Cloudflare, open **Workers & Pages → gradeviewer → Domains** and look for the `workers.dev` address. If your dashboard groups domains under Settings, open **Settings → Domains & Routes**.
+Wait for the deployment to succeed. The build log should show **Deployed** and a **Current Version ID**. In Cloudflare, open **Workers & Pages → gradeviewer → Domains** and look for the `workers.dev` address. If your dashboard groups domains under Settings, open **Settings → Domains & Routes**.
 
 Open the address that starts with `https://gradeviewer.` and ends with `.workers.dev`. Set your password right after deployment, then bookmark your address.
 
