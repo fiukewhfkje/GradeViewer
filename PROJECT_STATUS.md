@@ -1,5 +1,7 @@
 # Project status
 
+Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
+
 ## Release-time auto-updates
 
 A separate publisher workflow starts after the official stable release workflow succeeds. It checks the published tag, then dispatches the existing signed updater on private copies where the owner selected GradeViewer Updates. Each copy uses its own GitHub repository and Cloudflare account. The nightly workflow still runs for everyone. The one-time maintainer key is stored in GitHub Actions, and the installation walkthrough distinguishes app installation from the optional manual update code.

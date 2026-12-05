@@ -3273,7 +3273,7 @@ try {
         .getByRole("button", { name: "Check for updates", exact: true })
         .click();
       await page
-        .getByText("Offline right now — check again when you’re connected.", {
+        .getByText("Couldn’t check for updates. Try again later.", {
           exact: true,
         })
         .waitFor();
@@ -3911,11 +3911,11 @@ try {
         "none",
       );
       await settings.click();
-      await page.locator('.notice.offline[role="status"]').waitFor();
       await schoology
         .locator('[data-health="neutral"]')
         .getByText("Offline", { exact: true })
         .waitFor();
+      assert.equal(await page.locator(".notice.offline").count(), 0);
       await schoology.click();
       await page.getByText(/Your Schoology connection is saved/).waitFor();
       assert.equal(
@@ -3949,6 +3949,7 @@ try {
         .getByText("Offline", { exact: true })
         .waitFor();
       assert.equal(await page.evaluate(() => navigator.onLine), true);
+      assert.equal(await page.locator(".notice.offline").count(), 0);
       await grades.click();
       await strip.waitFor();
       assert.equal(await page.getByRole("alert").count(), 0);
@@ -4069,6 +4070,7 @@ try {
         await freshPage
           .getByRole("button", { name: "Update now", exact: true })
           .waitFor();
+        await firstVisit.setOffline(true);
         await Promise.all([
           freshPage.waitForNavigation({ waitUntil: "load" }),
           freshPage
@@ -4086,6 +4088,7 @@ try {
           .getByRole("button", { name: /AP Biology/ })
           .waitFor();
         assert.equal(freshPage.url(), homeScreenURL);
+        await firstVisit.setOffline(false);
         assert.equal(
           await freshPage
             .getByRole("complementary", { name: "App update" })

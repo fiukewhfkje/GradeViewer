@@ -61,7 +61,6 @@ import {
 import {
   api,
   isOffline,
-  offlineMessage,
   requestFeedback,
   RequestError,
   type RequestFeedback,
@@ -2294,7 +2293,7 @@ export default function App() {
         deadline.aborted
           ? "The update check timed out. Try again."
           : isOffline(error)
-            ? "Offline right now — check again when you’re connected."
+            ? "Couldn’t check for updates. Try again later."
             : "Couldn’t check official releases or your deployment. Try again; your saved data is retained.",
       );
     } finally {
@@ -2816,12 +2815,6 @@ export default function App() {
                     {error.message}
                   </p>
                 )}
-              {offline && !offlineGrades && (
-                <p role="status" className="notice offline">
-                  <WifiOff size={16} aria-hidden="true" />
-                  {offlineMessage}
-                </p>
-              )}
               {visibilityError && (
                 <p role="status" className="notice">
                   {visibilityError}
