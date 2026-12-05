@@ -34,7 +34,7 @@ Use **Connect GitHub** during the optional **App updates** step in onboarding or
 
 The GitHub App requests Actions access for the repository you select. Your Worker encrypts its expiring GitHub authorization in its own vault and renews it as needed. **Disconnect GitHub** removes the saved authorization for manual requests. Remove GradeViewer Updates from your repository in GitHub to stop release-time deployments. Existing `GITHUB_UPDATE_TOKEN` configurations still work and serve as a fallback after you connect GitHub. [GitHub App device authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app).
 
-**Check** uses a three-second deadline for release metadata. Caching the new app and asking GitHub to start a deployment can continue after the check. Settings shows **Preparing** while GitHub Actions and Cloudflare Builds work. You can keep using GradeViewer during that time. Settings checks GitHub progress every 15 seconds and checks for the deployed version every three seconds once the Cloudflare build is underway. These checks pause when the app is hidden or offline and stop after four minutes. The update can finish after that window. **Update ready** appears once the new app is cached. Choose **Update now** to reload. Older copies can run **Actions → Update GradeViewer → Run workflow** in their own GitHub repository to get the new Settings flow.
+**Check** stays disabled during an active check and allows up to twelve seconds for release metadata. Caching the new app and asking GitHub to start a deployment can continue after the check. Settings shows **Preparing** while GitHub Actions and Cloudflare Builds work. You can keep using GradeViewer during that time. Settings checks GitHub progress every 15 seconds and checks for the deployed version every three seconds once the Cloudflare build is underway. These checks pause when the app is hidden or offline and stop after four minutes. The update can finish after that window. **Update ready** appears once the new app is cached. Choose **Update now** to reload. Older copies can run **Actions → Update GradeViewer → Run workflow** in their own GitHub repository to get the new Settings flow.
 
 The workflow verifies official release provenance and SHA-256 hashes before updating the copy. Your nightly midnight Eastern updates require no extra setup.
 
@@ -63,6 +63,12 @@ npm run update:copy -- OWNER/REPOSITORY --version 0.2.9
 ```
 
 A rollback changes app source while preserving your existing URL, vault, secrets and browser database. Releases declare a `passwordSchema` so the updater can block rollback to a build that cannot read the existing password verifier or encryption key.
+
+### Recover from a bad stable release
+
+Mark the previous good release as **Latest** on GitHub to steer new stable checks back to it. Cancel the publisher rollout if it is still running. Copies that already installed the bad release stay on it until they receive a higher signed version or their owner explicitly selects an earlier compatible release. Check for any downstream runs that already fetched the bad release.
+
+For the maintainer's Worker, choose a compatible deployment under **Workers & Pages → gradeviewer → Deployments** if immediate recovery is needed. Then revert or fix the change on `main` so the next build includes the correction. Publish the corrected source under a new patch version, even when it restores earlier behavior. [Cloudflare Worker rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
 
 ### Optional preview channel
 
