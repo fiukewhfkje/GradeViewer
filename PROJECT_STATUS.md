@@ -8,6 +8,8 @@ Personal copies can connect a repository-scoped GitHub App through Settings. Aft
 
 Both READMEs now document the optional connection step by step, including the path for older copies. On the alternate Worker, headless Chromium verified that **Continue after installing** opens a real GitHub approval code. Local Chromium and WebKit covered authorization, progress states, and one-reload activation. The live update benchmark still needs the alternate GitHub owner’s approval.
 
+The owner Worker is serving v0.2.12 from `c68a9d4`. Its HTML and service worker match the tested local build `e714320ad0829e2c`. GitHub’s release check exposed a fixture dependency on Git discovery in the test directory. When Git discovery fails, the generated installation metadata marks automatic updates as missing and Settings correctly explains how to repair them. The one-reload test now sets up an installed updater explicitly before checking its success message.
+
 ## Letter first on My grades — December 4, 2026
 
 My grades cards, the desktop course sidebar and course details now follow the same grade order. In Letter first mode, Schoology and Infinite Campus courses with only a percentage use the same Dublin scale as the detail view. A reported letter takes precedence. Synthetic browser checks cover a percentage-only course, verify both values in the sidebar and detail, then switch back to Percentage first.

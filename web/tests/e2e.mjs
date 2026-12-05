@@ -3914,6 +3914,8 @@ try {
     async () => {
       const indexPath = resolve(assets, "index.html");
       const originalIndex = await readFile(indexPath, "utf8");
+      const installationPath = resolve(assets, "installation.json");
+      const originalInstallation = await readFile(installationPath, "utf8");
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await openConnection(page, "Schoology");
       await page
@@ -3956,6 +3958,10 @@ try {
         execFileSync(process.execPath, [resolve("scripts/service-worker.mjs")], {
           cwd: directory,
         });
+        await writeFile(
+          installationPath,
+          JSON.stringify({ ...JSON.parse(originalInstallation), automation: "installed" }),
+        );
         await page.waitForTimeout(500);
         await freshPage
           .getByRole("button", { name: "Settings", exact: true })
@@ -4106,6 +4112,7 @@ try {
         assert.match(await page.locator(".rows").first().innerText(), /102.25/);
         await page.getByLabel("Close course", { exact: true }).click();
       } finally {
+        await writeFile(installationPath, originalInstallation);
         await context.request.post(staleEndpoint, { data: {} });
         await otherTab.close();
         await firstVisit.close();
