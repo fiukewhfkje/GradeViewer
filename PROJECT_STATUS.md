@@ -10,7 +10,11 @@ On a disposable Git-connected Worker, the documented build settings deployed in 
 
 The setup guides give **Build command** and **Deploy command** separate commands. The deploy script requires an artifact receipt from the current Cloudflare run, so a deploy before the build stops. A repeated compile after the dedicated Cloudflare build stops with instructions to fix both fields. Earlier working build commands are accepted for existing copies. Cloudflare can still mark a single compile command successful without creating a Worker version when the Build field is blank. The earlier hosted probe found no phase indicator, so the legacy combined command can still publish prematurely if pasted into Build. The README asks users to check the log for a deployed version ID.
 
+A disposable Worker in the alternate account deployed v0.3.0 with **Path** `web`, **Build command** `npm run build:cloudflare`, and **Deploy command** `npm run deploy`. Cloudflare recorded success after 207.6 seconds, including 58.8 seconds waiting to initialize. The Worker served v0.3.0 at its public URL. The existing combined command also deployed the v0.2.15 baseline with a blank Build field.
+
 The HTML includes a responsive loading shell before JavaScript starts. First-password setup uses a vertically and horizontally centered card. Each first-run step stays in a dedicated setup view until completion, including the install step, and a browser reload resumes an unfinished setup.
+
+The final onboarding screen and the install dialog in Settings remind the owner to bookmark their personal website and explain where to copy the address later. The reminder uses the same colors, typography and icon treatment as Settings.
 
 ## Update and setup recovery after v0.2.15
 
