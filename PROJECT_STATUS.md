@@ -8,6 +8,12 @@ My grades, the desktop sidebar and Schoology course, period and exam summaries d
 
 The production build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and release packaging passed. A focused browser check seeded conflicting cached data and verified that 92.5% displays as A on both the Grades card and the course summary.
 
+## Stable v0.3.1
+
+v0.3.1 ships the Schoology letter display fix. Chromium and WebKit use the same version-pinned Playwright CI image, which includes the browsers and their libraries. Both release browser jobs passed on the first run. The Chromium release job took 155 seconds on both v0.3.0 and v0.3.1, so the first comparison shows no end-to-end speed gain. The signed archive and its checksum verified.
+
+The publisher dispatched the alternate account's signed updater 22 seconds after publication. Cloudflare reported a successful build on the updater's commit 15 minutes 38 seconds after publication. The live alternate Worker served the release's verified HTML, CSS and JavaScript. The original browser observation ended before deployment. A fresh headless browser measured **Check** reporting **You’re up to date** in 0.824 seconds. A separate replay loaded the archived v0.3.0 page with the live v0.3.1 service worker already installed. **Update now** reloaded the same URL once into v0.3.1. The live check verified that the existing password and GitHub connection still worked.
+
 ## Stable v0.3.0
 
 GitHub published v0.3.0 with verified provenance and archive checksum. Both hosted browsers passed after rerunning a WebKit timeout in the GitHub fallback-link test. The local build, 477 unit tests, 48 Chromium checks, 39 WebKit checks, Wrangler dry-run and prebuilt release packaging also passed.
