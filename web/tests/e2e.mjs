@@ -548,6 +548,7 @@ try {
       const installLater = view.getByRole("dialog", { name: "Add to Home Screen" });
       await view.reload();
       await installLater.waitFor();
+      await installLater.getByText("Bookmark this page", { exact: true }).waitFor();
       await view.keyboard.press("Escape");
       assert.equal(await installLater.isVisible(), true);
       assert.equal(await installLater.getByRole("button", { name: "Close dialog" }).count(), 0);
@@ -6082,6 +6083,7 @@ try {
         assert.equal(await newSetup.isVisible(), true);
         await newSetup.getByRole("button", { name: "Skip grades", exact: true }).click();
         const installGuide = returning.getByRole("dialog", { name: "Add to Home Screen" });
+        await installGuide.getByText("Bookmark this page", { exact: true }).waitFor();
         await installGuide.getByRole("heading", { name: "On your computer" }).waitFor();
         assert.equal(await returning.evaluate(() => {
           window.onboardingObserver.disconnect();

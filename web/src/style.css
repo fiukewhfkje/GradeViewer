@@ -1316,6 +1316,24 @@ dialog[open]:has(.final-shell) {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.bookmark-reminder {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--row);
+}
+.bookmark-reminder strong {
+  font-size: 14px;
+}
+.bookmark-reminder p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
 .install-shell > button {
   margin-top: 14px;
 }

@@ -39,6 +39,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Bookmark,
   Copy,
   ExternalLink,
   Download,
@@ -3857,14 +3858,22 @@ export default function App() {
         >
           <div className="install-shell">
             <div className="install-body" tabIndex={0}>
-              <p>
-                GradeViewer works in your web browser, or as an app on your
-                phone. Your personal address is always in Settings.
-              </p>
+              <div className="bookmark-reminder">
+                <span className="settings-icon" aria-hidden="true">
+                  <Bookmark size={18} />
+                </span>
+                <div>
+                  <strong>Bookmark this page</strong>
+                  <p className="muted">
+                    Save your personal address so you can find GradeViewer again.
+                    You can also copy it from Settings.
+                  </p>
+                </div>
+              </div>
               {desktopInstall ? (
                 <>
                   <h3>On your computer</h3>
-                  <p>Bookmark this site to come back to it. In Chrome or Edge, use your browser’s install option if available. On macOS Safari, choose <strong>File → Add to Dock</strong>.</p>
+                  <p>In Chrome or Edge, use your browser’s install option if available. On macOS Safari, choose <strong>File → Add to Dock</strong>.</p>
                 </>
               ) : (
                 <>
