@@ -1,6 +1,6 @@
 {
   "name": "gradeviewer-pwa",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "passwordSchema": 2,
   "type": "module",
