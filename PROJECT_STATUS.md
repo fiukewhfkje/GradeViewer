@@ -2,6 +2,12 @@
 
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
+## Course What-if projections and extra credit
+
+Schoology What-if can use straight points when they match the posted grade and category math cannot explain it. Semester projections accept a matching rounded Schoology total and can account for a quarter that has no grades yet when the other periods reconcile to the posted semester grade. When a projection still lacks data, the course view explains what is needed. New hypothetical assignments accept zero possible points and use **What-if assignment** when the name is blank.
+
+Synthetic checks exercise populated quarters, cached category mismatches, and the Add Grade flow. The originally reported populated-quarter case still needs confirmation on the owner’s account. This is a main-branch Worker update without a stable release.
+
 ## Schoology onboarding and installation help
 
 The Schoology connection form explains school single sign-on and how to return to the API key page after a homepage redirect. The GitHub dialog keeps repository selection instructions visible while the installation tab is open. It requests approval only after the user selects **Get approval code**. Desktop install help includes Safari and Chrome instructions for phones and tablets. **Install GradeViewer** appears when the browser provides an install prompt, above the phone instructions.

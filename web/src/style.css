@@ -1364,6 +1364,10 @@ dialog::backdrop {
   display: grid;
   gap: 14px;
 }
+.score-form input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
 .score-form :is(label, p),
 .score-form > p + button,
 .dialog-form :is(label, p),

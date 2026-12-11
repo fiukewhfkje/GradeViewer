@@ -5,6 +5,7 @@ import {
   graded,
   hasTitle,
   courseOrder,
+  isSchoology,
 } from "./model";
 export type PeriodKind = "quarter" | "semester" | "exam" | "year" | "other";
 export function titleDates(s: string): [number?, number?] {
@@ -199,9 +200,8 @@ export function exams<T extends SourceCourse>(c: T, all: T[]): T[] {
     }),
   );
 }
-function blankExam(c: SourceCourse) {
+function ungradedPeriod(c: SourceCourse) {
   return (
-    descriptor(c).kind === "exam" &&
     c.grade.percent === undefined &&
     !c.grade.letter &&
     c.fields.unsupported_overall_scale !== "true" &&
@@ -209,6 +209,8 @@ function blankExam(c: SourceCourse) {
     !c.assignments.some((a) => graded(a) && !a.excluded && !a.score.excused)
   );
 }
+const blankExam = (c: SourceCourse) =>
+  descriptor(c).kind === "exam" && ungradedPeriod(c);
 export function semesterComponents<T extends SourceCourse>(s: T, all: T[]) {
   const siblings = related(s, all);
   return siblings.filter(
@@ -222,33 +224,60 @@ export function semesterComponents<T extends SourceCourse>(s: T, all: T[]) {
 function validPeriodWeight(weight: number | undefined): weight is number {
   return weight !== undefined && Number.isFinite(weight) && weight >= 0;
 }
-export function semesterScale(
-  c: SourceCourse,
+export function projectSemester(
   s: SourceCourse,
   all: SourceCourse[],
+  edits: ReadonlyMap<string, { percent: number; delta?: number } | undefined>,
 ) {
-  if (!Number.isFinite(s.grade.percent)) return;
+  const reported = s.grade.percent;
+  if (reported === undefined || !Number.isFinite(reported)) return;
   const overridden = s.fields.overall_override === "true";
-  const children = semesterComponents(s, all);
+  let baselineWeight = 0;
+  let baselinePoints = 0;
+  let addedWeight = 0;
+  let changedPoints = 0;
+  let changed = false;
+  for (const period of semesterComponents(s, all)) {
+    const { weight } = period.term;
+    const actual = period.grade.percent;
+    const edited = edits.has(period.id);
+    const projection = edits.get(period.id);
+    if (edited && !projection) return;
+    changed ||= edited;
+    if (actual === undefined) {
+      if (overridden || !ungradedPeriod(period)) return;
+      if (!projection) continue;
+      if (!validPeriodWeight(weight)) return;
+      addedWeight += weight;
+      changedPoints += weight * projection.percent;
+    } else {
+      if (
+        !Number.isFinite(actual) ||
+        !validPeriodWeight(weight) ||
+        (!overridden && period.fields.overall_override === "true") ||
+        (projection && projection.delta === undefined)
+      )
+        return;
+      baselineWeight += weight;
+      baselinePoints += weight * actual;
+      changedPoints += weight * (projection?.delta ?? 0);
+    }
+  }
+  if (!changed || baselineWeight <= 0) return;
+  const baseline = baselinePoints / baselineWeight;
   if (
-    children.some(
-      (x) =>
-        !validPeriodWeight(x.term.weight) ||
-        !Number.isFinite(x.grade.percent) ||
-        (!overridden && x.fields.overall_override === "true"),
+    !overridden &&
+    Math.abs(baseline - reported) > 0.15 + 1e-9 &&
+    !(
+      isSchoology(s) &&
+      Number.isInteger(reported) &&
+      Math.round(baseline) === reported
     )
   )
     return;
-  const own = children.find((x) => x.id === c.id)?.term.weight;
-  const total = children.reduce((n, x) => n + x.term.weight!, 0);
-  if (own === undefined || total <= 0) return;
-  if (overridden) return own / total;
-  const weighted = children.reduce(
-    (n, x) => n + x.term.weight! * x.grade.percent!,
-    0,
-  );
-  if (Math.abs(weighted / total - s.grade.percent!) <= 0.15 + 1e-9)
-    return own / total;
+  const delta =
+    (changedPoints - baseline * addedWeight) / (baselineWeight + addedWeight);
+  return { percent: reported + delta, delta };
 }
 export function estimateQuarter(c: SourceCourse, all: SourceCourse[]) {
   if (

@@ -2069,6 +2069,7 @@ export default function App() {
       separateSemester,
       hasChanges,
       periodProjection,
+      periodProblem,
       overallProjection,
     }: ReturnType<typeof projectCourse>,
   ) {
@@ -2212,10 +2213,22 @@ export default function App() {
             {quarterSummary}
           </>
         )}
-        {hasChanges && !periodProjection && !overallProjection && (
+        {periodProblem && (
           <p className="muted">
-            Changes apply to assignments only. A what-if course grade is
-            unavailable.
+            {{
+              unknownRules: "A What-if grade needs the grading rules for this period.",
+              incompleteData: "A What-if grade needs the missing numeric scores or assignment categories for this period.",
+              invalidInput: "A What-if grade needs valid point totals and grading rules for this period.",
+              noGradedAssignments: "A What-if grade needs at least one counted assignment worth points.",
+              zeroPointPercentage: "This category averages assignment percentages. Try adding extra credit to an existing score.",
+            }[periodProblem]}
+          </p>
+        )}
+        {hasChanges && separateSemester && !overallProjection && !periodProblem && (
+          <p className="muted">
+            {periodProjection
+              ? "The period What-if grade is shown above. The semester total needs matching period grades and weights."
+              : "Open the edited period to see its What-if result. The posted semester grade is shown here."}
           </p>
         )}
       </>

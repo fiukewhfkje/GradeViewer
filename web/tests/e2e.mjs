@@ -3113,6 +3113,29 @@ try {
       await page.getByText("Synthetic extra credit", { exact: true }).count(),
       0,
     );
+    await openAddGrade(page, "Assessments");
+    const name = page.getByLabel("Name", { exact: true });
+    assert.equal(await name.getAttribute("placeholder"), "What-if assignment");
+    assert.equal(await name.inputValue(), "");
+    const score = page.getByLabel("Score", { exact: true });
+    assert.equal(await score.evaluate((input) => document.activeElement === input), true);
+    await score.fill("5");
+    const total = page.getByLabel("Total points", { exact: true });
+    const add = page.getByRole("button", { name: "Add", exact: true });
+    await total.fill("-1");
+    assert.equal(await add.isDisabled(), true);
+    await total.fill("0");
+    await page.screenshot({ path: directory + "/what-if-extra-credit.png" });
+    await add.click();
+    const extraCredit = assessments.locator(".assignment").filter({
+      hasText: "What-if assignment",
+    });
+    await extraCredit.waitFor();
+    assert.match(await extraCredit.locator(".score").innerText(), /5\s*\/\s*0/);
+    assert.equal(await quarter.locator(".scenario-delta").innerText(), "+1.75%");
+    await extraCredit.getByLabel("Options for What-if assignment").click();
+    await page.getByRole("button", { name: "Remove Grade", exact: true }).click();
+    await extraCredit.waitFor({ state: "detached" });
   });
   await check("period scopes and named ungraded rows", async () => {
     await page.getByRole("button", { name: "Q1", exact: true }).click();

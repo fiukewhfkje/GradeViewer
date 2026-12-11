@@ -7,15 +7,16 @@ import {
   calculationSource,
   emptyScenario,
   graded,
+  isSchoology,
   scenarioScore,
   scorePercent,
 } from "./model";
 import {
   descriptor,
   overall,
+  projectSemester,
   related,
   semesterComponents,
-  semesterScale,
 } from "./periods";
 export class CalculationError extends Error {
   constructor(
@@ -23,7 +24,8 @@ export class CalculationError extends Error {
       | "unknownRules"
       | "incompleteData"
       | "invalidInput"
-      | "noGradedAssignments",
+      | "noGradedAssignments"
+      | "zeroPointPercentage",
   ) {
     super(code);
   }
@@ -33,6 +35,8 @@ function accumulator(method: "points" | "percent") {
     possible = 0;
   return {
     add(a: Assignment) {
+      if (method === "percent" && a.score.possible === 0)
+        throw new CalculationError("zeroPointPercentage");
       const value = method === "percent" ? scorePercent(a) : a.score.earned;
       if (value === undefined) throw new CalculationError("incompleteData");
       earned += value * a.multiplier;
@@ -137,7 +141,11 @@ function calculationRows(c: SourceCourse, h: Scenario) {
   });
   if (included.some((a) => graded(a) && a.score.earned === undefined))
     throw new CalculationError("incompleteData");
-  const rows = included.filter((a) => a.score.earned !== undefined);
+  const rows = included.filter(
+    (a) =>
+      a.score.earned !== undefined &&
+      (a.score.earned !== 0 || a.score.possible !== 0),
+  );
   if (
     rows.some(
       (a) =>
@@ -274,7 +282,9 @@ export function calculatePrefixes(c: SourceCourse, ordered: Assignment[]) {
         group.total.add(row);
       } catch (error) {
         if (!(
-          error instanceof CalculationError && error.code === "incompleteData"
+          error instanceof CalculationError &&
+          (error.code === "incompleteData" ||
+            error.code === "zeroPointPercentage")
         ))
           throw error;
         invalid = true;
@@ -307,6 +317,7 @@ export function reportedGradeSupportsTotalPoints(c: SourceCourse) {
   if (
     c.method !== "equalCategories" ||
     reported === undefined ||
+    c.fields.grade_basis === "calculated" ||
     c.fields.overall_override === "true" ||
     c.fields.grade_rules_inferred === "true" ||
     c.categories.some(
@@ -318,12 +329,13 @@ export function reportedGradeSupportsTotalPoints(c: SourceCourse) {
     return false;
   const categoryGrade = safelyCalculate(c);
   const pointsGrade = safelyCalculate({ ...c, method: "points" });
-  if (categoryGrade === undefined || pointsGrade === undefined) return false;
+  if (pointsGrade === undefined) return false;
   const atHundredths = (percent: number) => Math.round(percent * 100);
   return (
     atHundredths(pointsGrade) === atHundredths(reported) &&
-    atHundredths(categoryGrade) !== atHundredths(reported) &&
-    (!Number.isInteger(reported) || Math.round(categoryGrade) !== reported)
+    (categoryGrade === undefined ||
+      (atHundredths(categoryGrade) !== atHundredths(reported) &&
+        (!Number.isInteger(reported) || Math.round(categoryGrade) !== reported)))
   );
 }
 export function reliable(c: SourceCourse) {
@@ -334,9 +346,14 @@ export function reliable(c: SourceCourse) {
     Math.abs(n - c.grade.percent) <= 0.15
   );
 }
-export function hypothetical(c: SourceCourse, h: Scenario) {
-  const edited = safelyCalculate(c, normalizeScenario(c, h));
-  if (edited === undefined) return;
+function projectAssignments(c: SourceCourse, h: Scenario) {
+  let edited: number;
+  try {
+    edited = calculate(c, normalizeScenario(c, h));
+  } catch (error) {
+    if (error instanceof CalculationError) return { reason: error.code };
+    throw error;
+  }
   const original = safelyCalculate(c);
   const delta = original === undefined ? undefined : edited - original;
   return {
@@ -346,6 +363,10 @@ export function hypothetical(c: SourceCourse, h: Scenario) {
         : edited,
     delta,
   };
+}
+export function hypothetical(c: SourceCourse, h: Scenario) {
+  const projection = projectAssignments(c, h);
+  if (!projection.reason) return projection;
 }
 export function scenarioPeriods(base: Course, courses: Course[]) {
   if (descriptor(base).kind !== "semester") return [base];
@@ -361,43 +382,41 @@ export function projectCourse(
   const edits = new Map(
     scenarioPeriods(base, courses).flatMap((period) => {
       const edit = scenarios[period.id];
-      return edit &&
-        (edit.added.length ||
+      if (
+        !edit ||
+        !(
+          edit.added.length ||
           edit.ignored.length ||
           Object.keys(edit.scores).length ||
-          Object.keys(edit.possiblePoints ?? {}).length)
-        ? [[period.id, hypothetical(calculationSource(period), edit)] as const]
-        : [];
+          Object.keys(edit.possiblePoints ?? {}).length
+        )
+      )
+        return [];
+      const source = calculationSource(period);
+      if (isSchoology(period) && reportedGradeSupportsTotalPoints(period))
+        source.method = "points";
+      return [[period.id, projectAssignments(source, edit)] as const];
     }),
   );
-  const periodProjection = edits.get(course.id);
-  let overallProjection = edits.get(base.id);
-  const editedComponents = edits.size
-    ? semesterComponents(base, courses).filter((period) => edits.has(period.id))
-    : [];
-  if (editedComponents.length) {
-    const deltas = editedComponents.map((period) => {
-      const delta = edits.get(period.id)?.delta;
-      const weight = semesterScale(period, base, courses);
-      return delta !== undefined && weight !== undefined
-        ? delta * weight
-        : undefined;
-    });
-    // A direct semester edit may describe the same work as a component edit.
-    if (
-      !edits.has(base.id) &&
-      base.grade.percent !== undefined &&
-      deltas.every((delta) => delta !== undefined)
-    ) {
-      const delta = deltas.reduce((sum, value) => sum + value, 0);
-      overallProjection = { percent: base.grade.percent + delta, delta };
-    } else overallProjection = undefined;
-  }
+  const projections = new Map(
+    [...edits].map(([id, projection]) =>
+      [id, projection.reason ? undefined : projection] as const,
+    ),
+  );
+  const hasComponentEdits =
+    edits.size > 0 &&
+    semesterComponents(base, courses).some((period) => edits.has(period.id));
+  let overallProjection = projections.get(base.id);
+  if (hasComponentEdits)
+    overallProjection = edits.has(base.id)
+      ? undefined
+      : projectSemester(base, courses, projections);
   return {
     base,
     separateSemester: base.id !== course.id,
     hasChanges: edits.size > 0,
-    periodProjection,
+    periodProjection: projections.get(course.id),
+    periodProblem: edits.get(course.id)?.reason,
     overallProjection,
   };
 }

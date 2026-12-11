@@ -4,7 +4,7 @@ import {
   type SourceCourse,
   hasTitle,
 } from "./model";
-import { descriptor, titleDates } from "./periods";
+import { titleDates } from "./periods";
 import { reportedGradeSupportsTotalPoints } from "./calculator";
 import { deduplicateAssignments } from "./reconcile";
 export type Row = Record<string, unknown>;
@@ -513,10 +513,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
       fetched: p.fetched ?? Date.now(),
       fields,
     };
-    if (
-      descriptor(course).kind === "quarter" &&
-      reportedGradeSupportsTotalPoints(course)
-    ) {
+    if (reportedGradeSupportsTotalPoints(course)) {
       course.method = "points";
     }
     return course;

@@ -4,6 +4,7 @@ import {
   calculatePrefixes,
   configuredCategoryWeights,
   hypothetical,
+  projectCourse,
   requiredFinal,
 } from "../src/core/calculator";
 import {
@@ -33,7 +34,7 @@ import {
   latestGradeUpdate,
   contains,
   overall,
-  semesterScale,
+  projectSemester,
   exams,
   visibleCourses,
   descriptor,
@@ -116,6 +117,13 @@ function periods(exam?: number, q1Weight = 40, q2Weight = 35, examWeight = 25) {
     term("e", "Exam", "2026-12-18", "2026-12-20", examWeight, exam),
   ];
 }
+function semesterDelta(period: SourceCourse, semester: SourceCourse, all: SourceCourse[]) {
+  return projectSemester(
+    semester,
+    all,
+    new Map([[period.id, { percent: (period.grade.percent ?? 0) + 1, delta: 1 }]]),
+  )?.delta;
+}
 describe("native calculator rules", () => {
   it("matches numeric prefixes with exclusions, multipliers and zero-point starts without mutating inputs", () => {
     for (const method of ["points", "percent"] as const) {
@@ -188,6 +196,14 @@ describe("native calculator rules", () => {
   });
   it("includes zero-point extra credit in points mode", () =>
     expect(calculate(source([score(80), score(5, 0, "b")]))).toBe(85));
+  it("ignores a zero out of zero in a percentage average", () => {
+    const c = source([score(80), score(0, 0, "b")]);
+    c.method = "percent";
+    expect(calculate(c)).toBe(80);
+    expect(calculatePrefixes(c, c.assignments)).toEqual([80, 80]);
+    expect(() => calculate(c, { ...emptyScenario(), scores: { b: 5 } }))
+      .toThrow("zeroPointPercentage");
+  });
   it("rejects zero denominators and letter-only contributions", () => {
     expect(() => calculate(source([score(5, 0)]))).toThrow();
     const a = score(undefined);
@@ -330,6 +346,46 @@ describe("unavailable scenarios", () => {
     expect(
       hypothetical(source(), { ...emptyScenario(), ignored: ["a"] }),
     ).toBeUndefined();
+  });
+  it("recovers a total-points projection from a populated cached scope with a missing category", () => {
+    const c = course(source([score(80, 100, "a"), score(10, 10, "b")]));
+    c.grade.percent = 81.82;
+    c.method = "equalCategories";
+    c.categories = [{ id: "tests", name: "Tests", method: "points", dropLowest: 0, excluded: false }];
+    c.assignments[0].categoryID = "tests";
+    const edits = { [c.id]: { ...emptyScenario(), scores: { a: 90 } } };
+    expect(projectCourse(c, edits, [c]).overallProjection?.percent)
+      .toBeCloseTo(90.91);
+    c.grade.percent = 86;
+    expect(projectCourse(c, edits, [c]).periodProblem).toBe("incompleteData");
+  });
+  it("projects populated quarters when Schoology rounded the reported semester grade", () => {
+    const all = periods().map(course);
+    const [q1, q2, semester] = all;
+    q1.assignments = [score(90)];
+    q2.grade.percent = 70;
+    q2.assignments = [score(70)];
+    semester.grade.percent = 81;
+    const edits = { [q2.id]: { ...emptyScenario(), added: [score(5, 0, "ec")] } };
+    const result = projectCourse(q1, edits, all);
+    expect(result.periodProjection).toBeUndefined();
+    expect(result.overallProjection?.percent).toBeCloseTo(81 + (5 * 35) / 75);
+    expect(projectCourse(q2, edits, all).periodProjection?.percent).toBe(75);
+    semester.grade.percent = 99;
+    expect(projectCourse(q2, edits, all).overallProjection).toBeUndefined();
+  });
+  it("keeps the semester projection available before and after the first grade in a blank quarter", () => {
+    const all = periods().map(course);
+    const [q1, q2, semester] = all;
+    q1.assignments = [score(90)];
+    semester.grade.percent = 90;
+    const edits = { [q1.id]: { ...emptyScenario(), scores: { a: 95 } } };
+    expect(projectCourse(q1, edits, all).overallProjection?.percent).toBe(95);
+    const first = { ...edits, [q2.id]: { ...emptyScenario(), scores: { a: 80 } } };
+    expect(projectCourse(q2, first, all).overallProjection?.percent)
+      .toBeCloseTo((95 * 40 + 80 * 35) / 75);
+    q2.assignments[0].score.letter = "P";
+    expect(projectCourse(q1, edits, all).overallProjection).toBeUndefined();
   });
 });
 describe("Schoology parsing and replacement", () => {
@@ -586,7 +642,7 @@ describe("native periods and estimates", () => {
     const p = periods(64);
     p[1].grade.percent = 70;
     expect(overall(p[1], p).id).toBe("s");
-    expect(semesterScale(p[1], p[2], p)).toBeCloseTo(0.35);
+    expect(semesterDelta(p[1], p[2], p)).toBeCloseTo(0.35);
     expect(exams(p[1], p).map((c) => c.id)).toEqual(["e"]);
   });
   it("includes the final local date-only school day", () => {
@@ -1014,18 +1070,18 @@ it("requires a consistent semester baseline and distinguishes blank exams from r
   p[3].term.weight = undefined;
   expect(estimateQuarter(p[1], p)).toMatchObject({ blankExam: true });
   p[1].grade.percent = 70;
-  expect(semesterScale(p[1], p[2], p)).toBeCloseTo(35 / 75);
+  expect(semesterDelta(p[1], p[2], p)).toBeCloseTo(35 / 75);
   p[2].grade.percent! += 0.151;
-  expect(semesterScale(p[1], p[2], p)).toBeUndefined();
+  expect(semesterDelta(p[1], p[2], p)).toBeUndefined();
   p[2].grade.percent! -= 0.151;
   p[0].fields.overall_override = "true";
-  expect(semesterScale(p[1], p[2], p)).toBeUndefined();
+  expect(semesterDelta(p[1], p[2], p)).toBeUndefined();
   delete p[0].fields.overall_override;
   p[2].fields.overall_override = "true";
-  expect(semesterScale(p[1], p[2], p)).toBeCloseTo(35 / 75);
+  expect(semesterDelta(p[1], p[2], p)).toBeCloseTo(35 / 75);
   delete p[2].fields.overall_override;
   p[3].grade.percent = 0;
-  expect(semesterScale(p[1], p[2], p)).toBeUndefined();
+  expect(semesterDelta(p[1], p[2], p)).toBeUndefined();
   delete p[1].grade.percent;
   expect(estimateQuarter(p[1], p)).toBeUndefined();
 });
@@ -1082,7 +1138,7 @@ it("calculates a semester without zero-weight letter grades and keeps teacher ov
   p[3].grade = { percent: 100 };
   p[2].grade = { percent: 97 };
   p[2].fields.overall_override = "true";
-  expect(semesterScale(p[1], p[2], p)).toBeCloseTo(0.35);
+  expect(semesterDelta(p[1], p[2], p)).toBeCloseTo(0.35);
 });
 
 it("omits newly parsed and previously supplied assignment catalogs", () => {

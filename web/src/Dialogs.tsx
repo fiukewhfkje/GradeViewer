@@ -27,6 +27,8 @@ export type ScenarioEdit = (
   course: Course,
 ) => Scenario | undefined;
 
+const defaultAssignmentTitle = "What-if assignment";
+
 function isOutside(x: number, y: number, rect: DOMRect) {
   return x < rect.left || x > rect.right || y < rect.top || y > rect.bottom;
 }
@@ -225,18 +227,13 @@ export function ScoreDialog({
     ? possibleDirty &&
       !(p !== undefined && p >= 0) &&
       !(a.score.possible === undefined && !possible.trim())
-    : p === undefined || p <= 0;
-  const nameError = !a && !title.trim() ? "Enter a grade name." : "";
+    : p === undefined || p < 0;
   const scoreError =
     n === undefined && (!a || earnedDirty || !possibleDirty)
       ? "Enter a numeric score."
       : "";
-  const totalError = invalidTotal
-    ? a
-      ? "Enter total points of 0 or higher."
-      : "Enter total points greater than 0."
-    : "";
-  const valid = !nameError && !scoreError && !totalError;
+  const totalError = invalidTotal ? "Enter total points of 0 or higher." : "";
+  const valid = !scoreError && !totalError;
   return (
     <Dialog
       title={
@@ -248,7 +245,7 @@ export function ScoreDialog({
       }
       close={close}
       closeRef={closeDialog}
-      initialInput={a ? scoreField : undefined}
+      initialInput={scoreField}
       dismissible={!saving}
     >
       <form
@@ -297,7 +294,7 @@ export function ScoreDialog({
                   ...current.added.filter((row) => row.id !== id),
                   {
                     id,
-                    title: title.trim(),
+                    title: title.trim() || defaultAssignmentTitle,
                     categoryID: category?.id,
                     score: { earned: n, possible: p, excused: false },
                     multiplier: 1,
@@ -324,21 +321,15 @@ export function ScoreDialog({
           <label>
             <span id={nameId}>Name</span>
             <input
+              name="assignmentName"
+              autoComplete="off"
+              placeholder={defaultAssignmentTitle}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               aria-labelledby={nameId}
-              aria-invalid={!!nameError || undefined}
-              aria-describedby={nameError ? nameId + "-error" : undefined}
-              autoFocus
               maxLength={200}
-              required
               disabled={saving}
             />
-            {nameError && (
-              <span id={nameId + "-error"} className="score-error">
-                {nameError}
-              </span>
-            )}
           </label>
         )}
         <div className="score-fields">
@@ -385,7 +376,7 @@ export function ScoreDialog({
           </label>
         </div>
         <p className="sr-only" aria-live="polite" aria-atomic="true">
-          {[nameError, scoreError, totalError].filter(Boolean).join(" ")}
+          {[scoreError, totalError].filter(Boolean).join(" ")}
         </p>
         {error && (
           <p role="alert" className="notice error">
