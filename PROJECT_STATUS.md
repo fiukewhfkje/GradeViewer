@@ -6,7 +6,9 @@ Settings omits the global connectivity banner on open. Individual provider statu
 
 Schoology What-if can use straight points when they match the posted grade and category math cannot explain it. Semester projections accept a matching rounded Schoology total and can account for a quarter that has no grades yet when the other periods reconcile to the posted semester grade. When a projection still lacks data, the course view explains what is needed. New hypothetical assignments accept zero possible points and use **What-if assignment** when the name is blank.
 
-Synthetic checks exercise populated quarters, cached category mismatches, and the Add Grade flow. The originally reported populated-quarter case still needs confirmation on the owner’s account. This is a main-branch Worker update without a stable release.
+Stable v0.3.3 ships these fixes from `7335a0b`. Chromium and WebKit passed on the release tag. The release workflow published on the fourth attempt after three signing failures during the [Sigstore Rekor incident](https://status.sigstore.dev/incident/1152605). The manifest provenance, archive checksum and source hashes verified. Both the main and alternate Workers served HTML, JavaScript and CSS matching the attested archive. Their service workers reported build `4158718d596bc85d`, and unauthenticated status stayed locked.
+
+The alternate Worker's v0.3.2 frontend reproduced a missing semester projection with populated synthetic quarters and a rounded semester total. The original Chromium tab timed out near deployment. A replay of its v0.3.2 frontend against the live alternate Worker verified **Update ready**, reload, and retention of the synthetic session and saved scenario. Chromium and WebKit saved an unnamed 5/0 assignment and verified the quarter projection and the same semester projection across both quarter tabs. These browser tests used a local fixture for sign-in and grades. The originally reported populated-quarter case still needs confirmation on the owner’s account.
 
 ## Schoology onboarding and installation help
 
