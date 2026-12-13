@@ -755,6 +755,7 @@ export default function App({
         const snapshotModulePromise = !portalOnly
           ? import("./refresh")
           : undefined;
+        void snapshotModulePromise?.catch(() => {});
         const verified = await verification;
         if (!current() || (verified && verified.generation !== generation))
           return;
@@ -1304,7 +1305,10 @@ export default function App({
       void import("./PortalConnection").catch(() => {});
       void import("./SettingsAuth").catch(() => {});
     };
-    void (flight.current ?? Promise.resolve()).finally(runPostStartup);
+    void (flight.current ?? Promise.resolve()).then(
+      runPostStartup,
+      runPostStartup,
+    );
     deferredTimer = window.setTimeout(runPostStartup, 250);
     let onUpdateFound: (() => void) | undefined;
     let onControllerChange: (() => void) | undefined;

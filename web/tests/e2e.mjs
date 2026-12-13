@@ -5585,6 +5585,7 @@ try {
         await blank.getByLabel("Score", { exact: true }).fill("17.25");
         await blank.getByRole("button", { name: "Save", exact: true }).click();
         await blank.getByLabel("What-If grade", { exact: true }).waitFor();
+        await blank.locator(".menu[open]").waitFor({ state: "detached" });
         const savedRows = await blank.locator(".rows").first().innerText();
         await blank.getByLabel("Course options", { exact: true }).click();
         assert.equal(
