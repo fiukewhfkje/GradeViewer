@@ -809,11 +809,15 @@ body,
   display: grid;
   flex: 0 0 auto;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
+  gap: 4px 10px;
   background: var(--surface-subtle);
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 12px;
+}
+.final-result .final-note {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
 }
 .final-grade-value {
   text-align: right;

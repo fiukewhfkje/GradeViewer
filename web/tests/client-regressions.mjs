@@ -146,6 +146,16 @@ try {
     assert.equal(await needed.innerText(), "84.34%");
     await current.fill("90");
     assert.equal(await needed.innerText(), "90%");
+    const target = dialog.getByLabel("Target grade (%)", { exact: true });
+    await dialog.getByLabel("Final weight (%)", { exact: true }).fill("20.0");
+    assert.equal(await dialog.getByRole("button", { name: "20%", exact: true }).getAttribute("aria-pressed"), "true");
+    await current.fill("80");
+    assert.equal(await needed.innerText(), "130%");
+    assert.match(await dialog.locator(".final-note").innerText(), /84%/);
+    await current.fill("95");
+    await target.fill("75");
+    assert.equal(await needed.innerText(), "0%");
+    assert.match(await dialog.locator(".final-note").innerText(), /76%/);
   });
 
   await check(

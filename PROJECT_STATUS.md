@@ -1,5 +1,11 @@
 # Project status
 
+## Local correctness review · December 13, 2026
+
+An open course now locks when its verified session expires. The final calculator rounds minimum scores up, shows zero when that suffices and explains the course grade attainable with a perfect final when extra credit is needed. In a synthetic 88-case sweep, insufficient displayed minima fell from 18 to zero.
+
+Mixed schedules retain active graded courses on different calendars. Date-only assignment events stay on the local calendar day after the next successful refresh. Conflicting Schoology category or period IDs, duplicate Campus task identities and mismatched Campus or Carmen course references now fail validation. These results use synthetic data only. No deployment or publication.
+
 Settings omits the global connectivity banner on open. Individual provider status and feedback from manual actions are still shown where they apply. A manual update check that cannot reach the network uses a short retry message.
 
 ## Course What-if projections and extra credit

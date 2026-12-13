@@ -1,5 +1,7 @@
 # Open acceptance and follow-up work
 
+- [ ] **Session expiry and mixed schedules on phones** — Verify that an open course locks on return after session expiry, that semester-only classes appear alongside quarters, and that date-only Campus chart events match the portal after refresh. Local synthetic checks cover these cases without district access.
+
 - [ ] **Faster updates and app data reset:** measure prebuilt rollout across more personal Cloudflare build environments. For unusually slow rollouts, compare the update commit, Worker version creation, and activation times, then check build logs and Cloudflare incident history. Headless Chromium verified reset and first-password onboarding on a disposable alternate Worker before and after the v0.3.0 rollback. The reported issues on an independent copy still need verification on that copy.
 - [ ] **First-time setup and appearance:** the maintainer reported following the full [setup walkthrough](docs/SETUP_WALKTHROUGH.md) on a separate family account. One iPhone simulator verified Safari installation and standalone launch. Physical-phone acceptance and recorded independent Schoology SSO and GitHub consent results remain open.
 - [ ] **Cloudflare build form:** the documented separate Build and Deploy commands worked on a disposable hosted trigger. Confirm active deployment IDs across the full wrong-field matrix using the separate fields. Cloudflare can report success for a compile-only run and exposes no phase indicator for the legacy combined command.

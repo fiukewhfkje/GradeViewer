@@ -10,7 +10,7 @@ const gradeInputFormat = new Intl.NumberFormat("en-US", {
 
 function minimumPercent(value: number, digits: number) {
   const scale = 10 ** digits;
-  const rounded = Math.ceil((value - 1e-9) * scale) / scale;
+  const rounded = Math.ceil(Math.max(0, value - 1e-9) * scale) / scale;
   return percentText(rounded, digits);
 }
 
@@ -65,12 +65,13 @@ export function FinalCalculator({
   let overflowError = false;
   try {
     if (!invalidCurrent && !invalidTarget && !invalidWeight)
-      value = requiredFinal(c, t, w / 100);
+      value = Math.max(0, requiredFinal(c, t, w / 100));
   } catch {
     overflowError = true;
   }
   const context = descriptor(course);
   const needsExtraCredit = value !== undefined && value > 100;
+  const baseline = !invalidCurrent && !invalidWeight ? c * (1 - w / 100) : 0;
   const needed =
     value === undefined
       ? "—"
@@ -166,7 +167,7 @@ export function FinalCalculator({
               <button
                 key={preset}
                 type="button"
-                aria-pressed={weight === String(preset)}
+                aria-pressed={w === preset}
                 onClick={() => setWeight(String(preset))}
               >
                 {preset}%
@@ -189,18 +190,21 @@ export function FinalCalculator({
         aria-live="polite"
         aria-atomic="true"
       >
-        <div className="row-text">
-          <strong>Needed on final</strong>
-          {needsExtraCredit && (
-            <p className="final-note">Requires extra credit.</p>
-          )}
-          {value !== undefined && value < 0 && (
-            <p className="final-note">
-              A zero on the final still meets this target.
-            </p>
-          )}
-        </div>
+        <strong>Needed on final</strong>
         <span className="grade final-grade-value">{needed}</span>
+        {needsExtraCredit && w !== undefined && t !== undefined && (
+          <p className="final-note">
+            Requires extra credit. A 100% final would bring your course grade to{" "}
+            {percentText(baseline + w) === percentText(t)
+              ? "just below your target"
+              : percentText(baseline + w)}.
+          </p>
+        )}
+        {value === 0 && (
+          <p className="final-note">
+            Even with a zero on the final, your course grade would be {percentText(baseline)}.
+          </p>
+        )}
       </div>
       {overflowError && (
         <p className="final-note" role="status">
