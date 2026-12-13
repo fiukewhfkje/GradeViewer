@@ -81,6 +81,9 @@ export function boundary(c: SourceCourse, end: boolean) {
   const v = explicit ?? titleDates(c.term.name)[end ? 1 : 0];
   if (v === undefined) return undefined;
   if (!dateOnly(c, end)) return v;
+  return localDay(v, end);
+}
+export function localDay(v: number, end = false) {
   const d = new Date(v);
   return new Date(
     d.getUTCFullYear(),
@@ -403,6 +406,12 @@ function visibleProviderCourses(all: Course[], now = Date.now()) {
   if (!anchor) return [];
   const selected = terms.get(anchor.id)!;
   const groups = new Map<string, Course[]>();
+  function add(c: Course) {
+    const key = physicalKey(c);
+    const group = groups.get(key);
+    if (group) group.push(c);
+    else groups.set(key, [c]);
+  }
   for (const c of all) {
     if (c.hidden) continue;
     const d = terms.get(c.id)!;
@@ -421,10 +430,18 @@ function visibleProviderCourses(all: Course[], now = Date.now()) {
         d.kind === "other")
     )
       continue;
-    const key = physicalKey(c);
-    const group = groups.get(key);
-    if (group) group.push(c);
-    else groups.set(key, [c]);
+    add(c);
+  }
+  const matchingScopes = new Set(groups.keys());
+  for (const c of active) {
+    if (
+      matchingScopes.has(physicalKey(c)) ||
+      c.hidden ||
+      terms.get(c.id)!.kind === "exam" ||
+      ungradedPeriod(c)
+    )
+      continue;
+    add(c);
   }
   const rank = (c: Course) =>
     (["exam", "year", "semester"].includes(terms.get(c.id)!.kind) ? 0 : 8) +

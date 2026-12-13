@@ -7,6 +7,8 @@ import {
   number,
   flag,
   date,
+  calendarDay,
+  eventDateFields,
   ProviderError,
   type Row,
 } from "./parser";
@@ -162,8 +164,8 @@ function compositeSemester(
       start,
       end,
       term: termID,
-      startDateOnly: /^\d{4}-\d{2}-\d{2}$/.test(String(target.term.startDate)),
-      endDateOnly: /^\d{4}-\d{2}-\d{2}$/.test(String(target.term.endDate)),
+      startDateOnly: calendarDay(target.term.startDate),
+      endDateOnly: calendarDay(target.term.endDate),
     });
   }
   quarters.sort((a, b) => a.ordinal - b.ordinal);
@@ -198,6 +200,7 @@ export function parseCampus(
   if (selected.length > 32 || new Set(selected).size !== selected.length)
     return bad();
   const selectedIDs = new Set(selected);
+  const taskIDs = new Set<string>();
   const output: SourceCourse[] = [],
     rows = campusRows(summary);
   const composites = new Map<
@@ -212,6 +215,8 @@ export function parseCampus(
       taskID = id(task.taskID ?? task.gradingTaskID ?? task._id);
     const namespace =
       "campus:" + account + ":" + physical + ":" + tid + ":" + taskID;
+    if (taskIDs.has(namespace)) return bad();
+    taskIDs.add(namespace);
     const detail = object(details[id(course.sectionID)]),
       entries = list(detail.details);
     const categories: Category[] = [],
@@ -234,6 +239,8 @@ export function parseCampus(
         id(scope.taskID ?? scope.gradingTaskID) !== taskID
       )
         continue;
+      if (scope.sectionID != null && id(scope.sectionID) !== id(course.sectionID))
+        return bad();
       if (unsupported(scope)) unknownRules = true;
       for (const cat of list(entry.categories)) {
         const cid =
@@ -298,6 +305,7 @@ export function parseCampus(
             id(a.objectSectionID ?? a.assignmentID ?? a._id);
           if (assignmentIDs.has(aid)) return bad();
           assignmentIDs.add(aid);
+          const modified = a.scoreModifiedDate ?? a.modifiedDate ?? a.scoreDate;
           const earned = number(a.scorePoints),
             possible = number(a.totalPoints),
             multiplier = number(a.multiplier) ?? 1;
@@ -308,7 +316,7 @@ export function parseCampus(
             title: nonempty(a.assignmentName) ?? "Untitled assignment",
             categoryID: cid,
             due: date(a.dueDate),
-            updated: date(a.scoreModifiedDate ?? a.modifiedDate ?? a.scoreDate),
+            updated: date(modified),
             score: {
               earned,
               possible,
@@ -321,6 +329,7 @@ export function parseCampus(
             multiplier,
             excluded: flag(a.excluded) || flag(a.dropped),
             fields: {
+              ...eventDateFields(modified, a.dueDate),
               provider: "campus",
               assignment_id: id(a.objectSectionID ?? a.assignmentID ?? a._id),
               missing: String(flag(a.missing)),
@@ -399,18 +408,12 @@ export function parseCampus(
         period_start_date_only: String(
           ownStart === undefined && composite
             ? composite.startDateOnly
-            : !!start &&
-                /^\d{4}-\d{2}-\d{2}$/.test(
-                  String(task.startDate ?? term.startDate),
-                ),
+            : calendarDay(ownStart !== undefined ? task.startDate : term.startDate),
         ),
         period_end_date_only: String(
           ownEnd === undefined && composite
             ? composite.endDateOnly
-            : !!end &&
-                /^\d{4}-\d{2}-\d{2}$/.test(
-                  String(task.endDate ?? term.endDate),
-                ),
+            : calendarDay(ownEnd !== undefined ? task.endDate : term.endDate),
         ),
         ...(kind ? { period_kind: kind } : {}),
       },

@@ -18,7 +18,7 @@ import {
   semesterComponents,
   ordered,
   contains,
-  boundary,
+  localDay,
 } from "./periods";
 export interface GraphPoint {
   id: string;
@@ -44,7 +44,15 @@ export function calculatedPoints(
           },
         ]
       : [];
-  const rows = contributingRows(c).filter((a) => a.score.earned !== undefined);
+  const rows = contributingRows(c)
+    .filter((a) => a.score.earned !== undefined)
+    .map((a) => {
+      const event = a.updated ?? a.due;
+      if (event === undefined || a.fields.event_date_only !== "true") return a;
+      return a.updated === undefined
+        ? { ...a, due: localDay(event) }
+        : { ...a, updated: localDay(event) };
+    });
   if (
     !rows.length ||
     rows.some(
@@ -198,7 +206,7 @@ export function progression(c: Course, all: Course[]): GraphPoint[] {
       weight = 0;
     for (const p of children) {
       const percent =
-        (boundary(p, true) ?? Infinity) < point.date
+        descriptor(p).end !== undefined && !includesHistory(p, point.date)
           ? p.grade.percent
           : values.get(p.id);
       if (percent !== undefined) {

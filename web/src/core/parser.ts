@@ -39,6 +39,11 @@ export function number(v: unknown): number | undefined {
 }
 export const flag = (v: unknown) =>
   v === true || text(v) === "1" || text(v)?.toLowerCase() === "true";
+export function calendarDay(v: unknown) {
+  return /^\d{4}-\d{2}-\d{2}(?:[ T]00:00(?::00(?:\.0+)?)?)?$/.test(
+    nonempty(v) ?? "",
+  );
+}
 export function date(v: unknown): number | undefined {
   const s = nonempty(v);
   if (!s) return;
@@ -67,6 +72,12 @@ export function date(v: unknown): number | undefined {
       : normalized,
   );
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+export function eventDateFields(updated: unknown, due: unknown): Record<string, string> {
+  if (!calendarDay(updated) && !calendarDay(due)) return {};
+  return calendarDay(date(updated) === undefined ? due : updated)
+    ? { event_date_only: "true" }
+    : {};
 }
 export function itemID(r: Row) {
   const node = nonempty(r.grade_item_id);
@@ -157,9 +168,12 @@ export function assignmentMetadata(
     return;
   const result = {
     ...row,
-    fields: row.fields.matched_item
-      ? row.fields
-      : { ...row.fields, ...matchedItemFields(item, id !== itemID(item)) },
+    fields: {
+      ...row.fields,
+      ...(!row.fields.matched_item && matchedItemFields(item, id !== itemID(item))),
+      ...(row.updated === undefined && row.due === undefined &&
+        eventDateFields(undefined, item.due)),
+    },
     title,
     due: row.due ?? date(item.due),
     multiplier: number(item.factor) ?? row.multiplier,
@@ -192,6 +206,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
     throw new ProviderError("malformed");
   if (
     p.items.some((x) => !itemID(x)) ||
+    new Set(p.categories.map((x) => nonempty(x.id))).size !== p.categories.length ||
     p.categories.some(
       (x) =>
         !nonempty(x.id) ||
@@ -332,6 +347,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
       grades.final_grade == null ? [] : collection(grades.final_grade),
     periods = [...collection(grades.period)],
     ids = new Set(periods.map((r) => nonempty(r.period_id)));
+  if (ids.size !== periods.length) throw new ProviderError("malformed");
   for (const final of finals) {
     const id = nonempty(final.period_id);
     if (id && !ids.has(id)) {
@@ -401,9 +417,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
     for (const key of ["start", "end"]) {
       const v = nonempty(meta[key] ?? period[key]);
       if (v)
-        fields[`period_${key}_date_only`] = String(
-          /^\d{4}-\d{2}-\d{2}(?:[ T]00:00:00(?:\.0+)?)?$/.test(v),
-        );
+        fields[`period_${key}_date_only`] = String(calendarDay(v));
     }
     if (
       p.categories.some(
@@ -448,6 +462,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
         multiplier: number(item.factor) ?? 1,
         excluded: item.count_in_grade != null && !flag(item.count_in_grade),
         fields: {
+          ...eventDateFields(r.timestamp, item.due),
           ...raw(r, [
             "assignment_id",
             "type",

@@ -133,6 +133,16 @@ function semesterFixture() {
   return { q1, q2, s, all: [q1, q2, s] };
 }
 describe("semester progression", () => {
+  it("includes the completed quarter at the next local midnight", () => {
+    const { q1, q2, all } = semesterFixture();
+    q1.term.end = Date.parse("2026-09-30");
+    q1.fields.period_end_date_only = "true";
+    q1.assignments = [];
+    q2.fields.period_start_date_only = "true";
+    const midnight = new Date(2026, 9, 1).getTime();
+    q2.assignments[0].updated = midnight;
+    expect(progression(q2, all).find((p) => p.date === midnight)?.percent).toBe(90);
+  });
   it("displays only the last 60 days without pruning stored history or adding a boundary point", () => {
     const { s } = semesterFixture(),
       now = s.fetched,

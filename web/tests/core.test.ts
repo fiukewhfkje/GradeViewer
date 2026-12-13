@@ -650,6 +650,22 @@ describe("native periods and estimates", () => {
     expect(contains(p, new Date(2026, 9, 15, 23, 59).getTime())).toBe(true);
     expect(contains(p, new Date(2026, 9, 16, 0, 0).getTime())).toBe(false);
   });
+  it("keeps a graded semester-only course alongside active quarters", () => {
+    const courses = reconcile(periods(90));
+    const other = (id: string, key: string) => {
+      const c = structuredClone(courses.find((row) => row.id === id)!);
+      c.id = key;
+      c.fields.section_id = key;
+      return c;
+    };
+    const blank = other("s", "blank");
+    blank.grade = {};
+    const roster = visibleCourses(
+      [...courses, other("s", "semester"), other("e", "exam"), blank],
+      new Date(2026, 11, 19).getTime(),
+    );
+    expect(roster.map((c) => c.id).sort()).toEqual(["q2", "semester"]);
+  });
   it("selects one current quarter per physical course", () => {
     const p = reconcile(periods());
     expect(
@@ -1190,4 +1206,37 @@ it("limits grade update dates to assignments in the related physical course", ()
     fields: { section_id: "other" },
   };
   expect(latestGradeUpdate(c, [unrelated, c])).toBe(1000);
+});
+
+it("rejects duplicate Schoology category weights and period scopes", () => {
+  const payload = { ...syntheticPayload(), owner: "100" };
+  payload.categories.push({ ...payload.categories[0] });
+  expect(() => parseSection(payload)).toThrow("malformed");
+  payload.categories.pop();
+  const periods = (payload.grades.section as { period: unknown[] }[])[0].period;
+  periods.push(structuredClone(periods[0]));
+  expect(() => parseSection(payload)).toThrow("malformed");
+});
+
+it("rejects duplicate selected Campus tasks and conflicting detail sections", () => {
+  const summary = structuredClone(campusSummary);
+  const tasks = summary[0].terms[0].courses[0].gradingTasks;
+  const details = structuredClone(campusDetail);
+  const parse = () => parseCampus(summary, { 100: details }, ["1:100"], "student");
+  tasks.push({ ...tasks[0], progressPercent: 25 });
+  expect(parse).toThrow("malformedCampus");
+  tasks.pop();
+  Object.assign(details.details[0].task, { sectionID: 101 });
+  expect(parse).toThrow("malformedCampus");
+});
+
+it("rejects Canvas groups and assignments from another course", () => {
+  for (const nested of [false, true]) {
+    const details = canvasDetails();
+    const group = details["101:groups"][0];
+    Object.assign(nested ? group.assignments[0] : group, { course_id: 102 });
+    expect(() => parseCanvas(canvasCourses, details, "student", "77")).toThrow(
+      "malformedCanvas",
+    );
+  }
 });

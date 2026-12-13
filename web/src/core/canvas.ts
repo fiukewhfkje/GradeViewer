@@ -1,6 +1,8 @@
 import type { Assignment, Category, SourceCourse } from "./model";
 import {
   date,
+  calendarDay,
+  eventDateFields,
   nonempty,
   number,
   object,
@@ -142,6 +144,7 @@ export function parseCanvas(
       const gid = canvasID(g.id),
         groupID = ns + ":group:" + gid,
         rules = object(g.rules ?? {});
+      if (g.course_id != null && canvasID(g.course_id) !== cid) return bad();
       if (categoryIDs.has(groupID) || !nonempty(g.name)) return bad();
       categoryIDs.add(groupID);
       unknown ||=
@@ -163,6 +166,7 @@ export function parseCanvas(
           id = ns + ":assignment:" + aid;
         if (
           assignmentIDs.has(id) ||
+          (a.course_id != null && canvasID(a.course_id) !== cid) ||
           canvasID(a.assignment_group_id) !== gid ||
           !nonempty(a.name)
         )
@@ -206,6 +210,7 @@ export function parseCanvas(
             a.published === false ||
             a.grading_type === "not_graded",
           fields: {
+            ...eventDateFields(hidden ? undefined : s.graded_at, a.due_at),
             provider: "carmen",
             assignment_id: aid,
             missing: String(s.missing === true),
@@ -251,6 +256,8 @@ export function parseCanvas(
         physical_key: ns,
         canvas_course_id: cid,
         enrollment_term_id: termID,
+        period_start_date_only: String(calendarDay(term.start_at)),
+        period_end_date_only: String(calendarDay(term.end_at)),
         grade_basis: overridden
           ? "reportedOverride"
           : concluded

@@ -44,6 +44,23 @@ const parsed = () =>
     now,
   );
 describe("selected IC normalization", () => {
+  it("keeps calendar days local and preserves explicitly zoned score times", () => {
+    const details = structuredClone(campusDetail);
+    const assignment = details.details[0].categories[0].assignments[0];
+    for (const [modified, expected] of [
+      ["2026-10-21T00:00", new Date(2026, 9, 21).getTime()],
+      ["2026-10-21T00:00:00Z", Date.parse("2026-10-21T00:00:00Z")],
+      ["", new Date(2026, 9, 20).getTime()],
+    ] as const) {
+      assignment.scoreModifiedDate = modified;
+      const courses = reconcile(
+        parseCampus(campusSummary, { 100: details }, ["1:100"], "account", now),
+        [],
+        now,
+      );
+      expect(recentProgression(courses[0], courses, now)[0].date).toBe(expected);
+    }
+  });
   it("backfills dated semester events using task category options and explicit composite child weights", () => {
     const { summary, detail } = campusBackfillFixture();
     const before = JSON.stringify({ summary, detail });
@@ -71,7 +88,7 @@ describe("selected IC normalization", () => {
     const points = recentProgression(q2, courses, now);
     expect(points.map((p) => p.date)).toEqual(
       ["2026-09-10", "2026-09-20", "2026-09-25", "2026-10-05", "2026-10-20"]
-        .map(Date.parse)
+        .map((day) => Date.parse(day + "T00:00:00"))
         .concat(now),
     );
     const expected = [50, 70, 82, (82 * 3 + 100 * 4) / 7, 90, 90];
