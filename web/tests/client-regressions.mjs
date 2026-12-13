@@ -127,6 +127,27 @@ try {
     executablePath: process.env.CHROMIUM_PATH,
   });
 
+  await check("verified access expires while a course is open", async (page) => {
+    await openBiology(page);
+    await page.clock.fastForward(3_601_000);
+    await page.getByRole("button", { name: "Unlock app" }).waitFor();
+    assert.equal(await page.getByText("AP Biology").count(), 0);
+  });
+
+  await check("a displayed minimum final score meets the target", async (page) => {
+    await openBiology(page);
+    await page.locator(".detail-actions")
+      .getByRole("button", { name: "Final Grade Calculator" }).click();
+    const dialog = page.getByRole("dialog");
+    const current = dialog.getByLabel("Current grade (%)", { exact: true });
+    await current.fill("91");
+    await dialog.getByRole("button", { name: "15%", exact: true }).click();
+    const needed = dialog.locator(".final-grade-value");
+    assert.equal(await needed.innerText(), "84.34%");
+    await current.fill("90");
+    assert.equal(await needed.innerText(), "90%");
+  });
+
   await check(
     "assignment grade Save returns keyboard focus to the menu trigger",
     async (page) => {

@@ -521,27 +521,20 @@ export default function App() {
       throw error;
     }
   }
-  const cacheExpired =
-    !status?.authenticated &&
-    cachedUntil !== undefined &&
-    Date.now() >= cachedUntil;
-  const cachedUnlocked = cachedUntil !== undefined && !cacheExpired;
+  const accessUntil = status?.authenticated ? status.sessionExpires : cachedUntil;
+  const accessExpired = accessUntil !== undefined && Date.now() >= accessUntil;
+  const cachedUnlocked = cachedUntil !== undefined && !accessExpired;
   const expireCache = useEffectEvent(() => {
-    if (
-      !status?.authenticated &&
-      cachedUntil !== undefined &&
-      Date.now() >= cachedUntil
-    )
-      hideCache();
+    if (accessUntil !== undefined && Date.now() >= accessUntil) hideCache();
   });
   useLayoutEffect(() => {
-    if (cacheExpired) expireCache();
-  }, [cacheExpired]);
+    if (accessExpired) expireCache();
+  }, [accessExpired]);
   useEffect(() => {
-    if (cachedUntil === undefined || status?.authenticated) return;
+    if (accessUntil === undefined) return;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => {
-      const remaining = cachedUntil - Date.now();
+      const remaining = accessUntil - Date.now();
       if (remaining <= 0) expireCache();
       else timer = setTimeout(schedule, Math.min(remaining, 2_147_000_000));
     };
@@ -552,7 +545,7 @@ export default function App() {
       clearTimeout(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, [cachedUntil, status?.authenticated]);
+  }, [accessUntil]);
   async function publishVerified(
     remote: Status,
     generation: number,
@@ -2536,7 +2529,7 @@ export default function App() {
     );
     return () => animation.cancel();
   }, [period, selected, view]);
-  const locked = !status?.authenticated && !cachedUnlocked;
+  const locked = accessExpired || (!status?.authenticated && !cachedUnlocked);
   const setupStage = !status?.authenticated || setup === "seen"
     ? undefined
     : setup === "pending" && !status.connected

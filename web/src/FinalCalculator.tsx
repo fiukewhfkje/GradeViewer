@@ -7,6 +7,13 @@ const gradeInputFormat = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,
   useGrouping: false,
 });
+
+function minimumPercent(value: number, digits: number) {
+  const scale = 10 ** digits;
+  const rounded = Math.ceil((value - 1e-9) * scale) / scale;
+  return percentText(rounded, digits);
+}
+
 const initialTarget = "90";
 const initialWeight = "20";
 
@@ -72,8 +79,8 @@ export function FinalCalculator({
         : needsExtraCredit && value < 100.005
           ? value < 100.000005
             ? `>${percentText(100)}`
-            : percentText(value, 5)
-          : percentText(value);
+            : minimumPercent(value, 5)
+          : minimumPercent(value, 2);
   return (
     <section
       className="final-calc final-shell"
