@@ -8,7 +8,7 @@ import {
   calculate,
   calculatePrefixes,
   contributingRows,
-  reliable,
+  safelyCalculate,
 } from "./calculator";
 import {
   assignmentPeriods,
@@ -19,6 +19,7 @@ import {
   ordered,
   contains,
   localDay,
+  lastHistoryMillisecond,
 } from "./periods";
 export interface GraphPoint {
   id: string;
@@ -30,9 +31,14 @@ export function calculatedPoints(
   c: SourceCourse,
   includeCurrent = true,
 ): GraphPoint[] {
-  if (!reliable(c)) return [];
-  const baseline = calculate(c),
-    reported = c.grade.percent!;
+  const baseline = safelyCalculate(c);
+  const reported = c.grade.percent;
+  if (
+    baseline === undefined ||
+    reported === undefined ||
+    Math.abs(baseline - reported) > 0.15
+  )
+    return [];
   const current: GraphPoint[] =
     includeCurrent && c.fields.grade_basis === "calculated"
       ? [
@@ -199,16 +205,16 @@ export function progression(c: Course, all: Course[]): GraphPoint[] {
         a.point.date - b.point.date || a.point.id.localeCompare(b.point.id),
     );
   const values = new Map<string, number>();
+  const childBoundaries = children.map((p) => lastHistoryMillisecond(p) ?? Infinity);
   const reconstructed: GraphPoint[] = [];
   for (const { period, point } of events) {
     values.set(period.id, point.percent);
     let sum = 0,
       weight = 0;
-    for (const p of children) {
+    for (let i = 0; i < children.length; i++) {
+      const p = children[i];
       const percent =
-        descriptor(p).end !== undefined && !includesHistory(p, point.date)
-          ? p.grade.percent
-          : values.get(p.id);
+        childBoundaries[i] < point.date ? p.grade.percent : values.get(p.id);
       if (percent !== undefined) {
         sum += percent * p.term.weight!;
         weight += p.term.weight!;

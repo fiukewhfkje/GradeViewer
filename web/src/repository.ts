@@ -18,13 +18,33 @@ export interface Pending {
   scan: string;
   generation?: number;
   schoologyAccount?: string;
+  metadataUnchanged?: boolean;
 }
 interface ActivationOptions {
   expectedGeneration?: number;
   provider?: "schoology";
   schoologyAccount?: string | null;
   scan?: string;
+  metadataUnchanged?: boolean;
 }
+export type MetadataSummary = Record<
+  string,
+  { account: string; fetched: number }
+>;
+export type WorkspaceData = {
+  saved: SavedState;
+  receipt: BrowserAccess | undefined;
+  cachedUntil: number | undefined;
+  generation: number;
+};
+export type RefreshContextData = WorkspaceData & {
+  pending: Pending | undefined;
+  refreshRetry: RefreshRetry | undefined;
+  metadataSummary: MetadataSummary | undefined;
+};
+const metadataKey = "schoology-metadata";
+const metadataIndexKey = "schoology-metadata-index";
+const pendingMetadataKey = "pending-metadata";
 let connection: ReturnType<typeof openDB> | undefined;
 let memoryGeneration = 0;
 const browserStorage = () =>
@@ -72,7 +92,12 @@ const db = () =>
   }));
 function restoreCourseList(s: SavedState): SavedState {
   if (s.schema !== 1) throw new Error("unsupportedLocalSchema");
-
+  if (
+    !s.courses.some(
+      (c) => c.hidden || (isSchoology(c) && c.fields.metadata_only === "true"),
+    )
+  )
+    return s;
   return {
     ...s,
     courses: s.courses
@@ -80,15 +105,54 @@ function restoreCourseList(s: SavedState): SavedState {
       .map((c) => (c.hidden ? { ...c, hidden: false } : c)),
   };
 }
+function stripMetadata(s: SavedState): {
+  lean: SavedState;
+  metadata: SavedState["metadata"];
+} {
+  if (s.metadata === undefined) return { lean: s, metadata: undefined };
+  const { metadata, ...lean } = s;
+  return { lean, metadata };
+}
+function buildMetadataIndex(
+  metadata: SavedState["metadata"],
+): MetadataSummary | undefined {
+  if (!metadata) return undefined;
+  const index: MetadataSummary = {};
+  for (const [id, entry] of Object.entries(metadata))
+    index[id] = { account: entry.account, fetched: entry.fetched };
+  return index;
+}
 export async function load(): Promise<SavedState> {
-  const d = await db(),
-    s = await d.get("state", "active");
+  const tx = (await db()).transaction("state");
+  const [rawSaved, storedMetadata]: [
+    SavedState | undefined,
+    SavedState["metadata"] | undefined,
+  ] = await Promise.all([tx.store.get("active"), tx.store.get(metadataKey)]);
+  await tx.done;
+  const base = rawSaved ?? emptyState();
+  const metadata = storedMetadata ?? base.metadata;
+  return restoreCourseList(metadata !== undefined ? { ...base, metadata } : base);
+}
+export async function loadActive(): Promise<SavedState> {
+  const s: SavedState | undefined = await (await db()).get("state", "active");
   return restoreCourseList(s ?? emptyState());
+}
+export async function loadMetadata(): Promise<SavedState["metadata"]> {
+  const tx = (await db()).transaction("state");
+  const stored: SavedState["metadata"] | undefined =
+    await tx.store.get(metadataKey);
+  if (stored !== undefined) {
+    await tx.done;
+    return stored;
+  }
+  const active: SavedState | undefined = await tx.store.get("active");
+  await tx.done;
+  return active?.metadata;
 }
 export async function generation(): Promise<number> {
   return currentGeneration(await (await db()).get("state", "generation"));
 }
-export async function workspace() {
+export async function workspace(): Promise<WorkspaceData> {
   const tx = (await db()).transaction("state");
   const [saved, rawReceipt, stored] = await Promise.all([
     tx.store.get("active"),
@@ -102,6 +166,52 @@ export async function workspace() {
     receipt,
     cachedUntil: receipt?.locked ? undefined : receipt?.expires,
     generation: currentGeneration(stored),
+  };
+}
+export async function refreshContext(): Promise<RefreshContextData> {
+  const tx = (await db()).transaction("state");
+  const [
+    rawSaved,
+    rawReceipt,
+    stored,
+    rawPending,
+    rawRetry,
+    storedIndex,
+  ] = await Promise.all([
+    tx.store.get("active") as Promise<SavedState | undefined>,
+    tx.store.get("access") as Promise<BrowserAccess | undefined>,
+    tx.store.get("generation"),
+    tx.store.get("pending") as Promise<Pending | undefined>,
+    tx.store.get("refresh-retry") as Promise<RefreshRetry | undefined>,
+    tx.store.get(metadataIndexKey) as Promise<MetadataSummary | undefined>,
+  ]);
+  let resolvedPending: Pending | undefined;
+  if (rawPending) {
+    let pendingMeta = rawPending.state.metadata;
+    if (pendingMeta === undefined) {
+      pendingMeta = rawPending.metadataUnchanged
+        ? ((await tx.store.get(metadataKey)) ?? rawSaved?.metadata)
+        : await tx.store.get(pendingMetadataKey);
+    }
+    const pendingState = restoreCourseList(
+      pendingMeta !== undefined
+        ? { ...rawPending.state, metadata: pendingMeta }
+        : rawPending.state,
+    );
+    resolvedPending = { ...rawPending, state: pendingState };
+  }
+  await tx.done;
+  const base = rawSaved ?? emptyState();
+  const metadataSummary = storedIndex ?? buildMetadataIndex(base.metadata);
+  const saved = restoreCourseList(base);
+  return {
+    saved,
+    receipt: rawReceipt,
+    cachedUntil: rawReceipt?.locked ? undefined : rawReceipt?.expires,
+    generation: currentGeneration(stored),
+    pending: resolvedPending,
+    refreshRetry: rawRetry,
+    metadataSummary,
   };
 }
 export async function save(
@@ -123,6 +233,7 @@ export async function save(
         tx.store,
         s,
         options?.clearVisibility ? undefined : current,
+        { writeMetadata: true },
       );
     await tx.done;
   } catch {
@@ -133,10 +244,16 @@ export async function save(
 }
 async function writeSnapshot(
   store: {
-    put(value: SavedState, key: string): Promise<unknown>;
+    put(value: unknown, key: string): Promise<unknown>;
+    delete(key: string): Promise<unknown>;
   },
   next: SavedState,
   current?: SavedState,
+  options?: {
+    writeMetadata?: boolean;
+    metadataUnchanged?: boolean;
+    hasSplitIndex?: boolean;
+  },
 ) {
   if (
     current &&
@@ -154,7 +271,30 @@ async function writeSnapshot(
     current?.campusSelected !== undefined
   )
     next = { ...next, campusSelected: current.campusSelected };
-  await store.put(next, "active");
+  const { lean, metadata } = stripMetadata(next);
+  const writes: Promise<unknown>[] = [store.put(lean, "active")];
+  if (options?.writeMetadata) {
+    const skipMetaWrite =
+      options.metadataUnchanged &&
+      metadata !== undefined &&
+      options.hasSplitIndex &&
+      current?.metadata === undefined;
+    if (!skipMetaWrite) {
+      if (metadata !== undefined) {
+        writes.push(store.put(metadata, metadataKey));
+        writes.push(store.put(buildMetadataIndex(metadata), metadataIndexKey));
+      } else {
+        writes.push(store.delete(metadataKey));
+        writes.push(store.delete(metadataIndexKey));
+      }
+    }
+  } else if (current?.metadata !== undefined) {
+    writes.push(store.put(current.metadata, metadataKey));
+    writes.push(
+      store.put(buildMetadataIndex(current.metadata), metadataIndexKey),
+    );
+  }
+  await Promise.all(writes);
   return next;
 }
 
@@ -165,9 +305,16 @@ export async function update(
 ): Promise<SavedState | undefined> {
   const expected = expectedGeneration ?? (await generation());
   const tx = (await db()).transaction("state", "readwrite");
-  const saved: SavedState | undefined = await tx.store.get("active");
-  const access: BrowserAccess | undefined = await tx.store.get("access");
-  const gen = currentGeneration(await tx.store.get("generation"));
+  const [saved, access, storedGen]: [
+    SavedState | undefined,
+    BrowserAccess | undefined,
+    unknown,
+  ] = await Promise.all([
+    tx.store.get("active"),
+    tx.store.get("access"),
+    tx.store.get("generation"),
+  ]);
+  const gen = currentGeneration(storedGen);
   if (access?.locked || gen !== expected || saved?.account !== account) {
     await tx.done;
     return;
@@ -177,15 +324,23 @@ export async function update(
     await tx.done;
     return;
   }
-  const next: SavedState = {
+  const { lean, metadata: proposedMeta } = stripMetadata({
     ...proposed,
     account,
     hiddenSchoology: saved?.hiddenSchoology,
     schoologyVisibility: saved?.schoologyVisibility,
-  };
-  await tx.store.put(next, "active");
+  });
+  const legacyMeta = saved?.metadata ?? proposedMeta;
+  const writes: Promise<unknown>[] = [tx.store.put(lean, "active")];
+  if (saved?.metadata !== undefined && legacyMeta !== undefined) {
+    writes.push(tx.store.put(legacyMeta, metadataKey));
+    writes.push(
+      tx.store.put(buildMetadataIndex(legacyMeta), metadataIndexKey),
+    );
+  }
+  await Promise.all(writes);
   await tx.done;
-  return restoreCourseList(next);
+  return restoreCourseList(lean);
 }
 
 export function schoologyState(
@@ -233,9 +388,16 @@ export async function mergeProvider(
   },
 ): Promise<SavedState | undefined> {
   const tx = (await db()).transaction("state", "readwrite");
-  const saved: SavedState | undefined = await tx.store.get("active");
-  const access: BrowserAccess | undefined = await tx.store.get("access");
-  const gen = currentGeneration(await tx.store.get("generation"));
+  const [saved, access, storedGen]: [
+    SavedState | undefined,
+    BrowserAccess | undefined,
+    unknown,
+  ] = await Promise.all([
+    tx.store.get("active"),
+    tx.store.get("access"),
+    tx.store.get("generation"),
+  ]);
+  const gen = currentGeneration(storedGen);
   const base = saved ?? options.fallbackBase;
   if (
     access?.locked ||
@@ -261,6 +423,25 @@ export async function mergeProvider(
     return;
   }
   const own = (id: string) => id.startsWith(provider + ":");
+  const ownGpaKey = (key: string) => {
+    try {
+      return own(String(JSON.parse(key)[1]));
+    } catch {
+      return false;
+    }
+  };
+  if (
+    !options.connected &&
+    existing.length === 0 &&
+    saved?.metadata === undefined &&
+    saved?.account === account &&
+    !(provider === "carmen" && current.carmenGpa !== undefined) &&
+    !Object.keys(current.scenarios).some(own) &&
+    (!current.gpa || !Object.keys(current.gpa.courses).some(ownGpaKey))
+  ) {
+    await tx.done;
+    return current;
+  }
   const selection = options.selected && new Set(options.selected);
   const reconciled = reconcile(options.connected ? incoming : [], existing);
   const refreshed = new Set(reconciled.map((c) => c.id));
@@ -285,17 +466,15 @@ export async function mergeProvider(
       next.gpa = {
         ...current.gpa,
         courses: Object.fromEntries(
-          Object.entries(current.gpa.courses).filter(([key]) => {
-            try {
-              return !own(String(JSON.parse(key)[1]));
-            } catch {
-              return true;
-            }
-          }),
+          Object.entries(current.gpa.courses).filter(
+            ([key]) => !ownGpaKey(key),
+          ),
         ),
       };
   }
-  const updated = await writeSnapshot(tx.store, next, saved);
+  const updated = await writeSnapshot(tx.store, next, saved, {
+    writeMetadata: false,
+  });
   await tx.done;
   return updated;
 }
@@ -306,8 +485,10 @@ export async function mergeVisibility(
   expectedSource?: string,
 ) {
   const tx = (await db()).transaction("state", "readwrite");
-  const saved: SavedState | undefined = await tx.store.get("active");
-  const access: BrowserAccess | undefined = await tx.store.get("access");
+  const [saved, access]: [
+    SavedState | undefined,
+    BrowserAccess | undefined,
+  ] = await Promise.all([tx.store.get("active"), tx.store.get("access")]);
   const source = saved?.schoologyVisibility?.scope;
   if (
     access?.locked ||
@@ -319,18 +500,54 @@ export async function mergeVisibility(
     return undefined;
   }
   const next = withVisibility(saved, remote);
-  if (next !== saved) await tx.store.put(next, "active");
+  if (next !== saved) {
+    const { lean } = stripMetadata(next);
+    const writes: Promise<unknown>[] = [tx.store.put(lean, "active")];
+    if (saved.metadata !== undefined) {
+      writes.push(tx.store.put(saved.metadata, metadataKey));
+      writes.push(
+        tx.store.put(buildMetadataIndex(saved.metadata), metadataIndexKey),
+      );
+    }
+    await Promise.all(writes);
+  }
   await tx.done;
   return restoreCourseList(next);
 }
 export async function prepare(p: Pending) {
   try {
     const tx = (await db()).transaction("state", "readwrite");
-    const access: BrowserAccess | undefined = await tx.store.get("access");
-    const gen = currentGeneration(await tx.store.get("generation"));
+    const [access, storedGen, storedIndex]: [
+      BrowserAccess | undefined,
+      unknown,
+      MetadataSummary | undefined,
+    ] = await Promise.all([
+      tx.store.get("access"),
+      tx.store.get("generation"),
+      p.metadataUnchanged
+        ? tx.store.get(metadataIndexKey)
+        : Promise.resolve(undefined),
+    ]);
+    const gen = currentGeneration(storedGen);
     const allowed =
       !access?.locked && (p.generation === undefined || p.generation === gen);
-    if (allowed) await tx.store.put(p, "pending");
+    if (allowed) {
+      const { lean, metadata } = stripMetadata(p.state);
+      const skipPendingMeta =
+        p.metadataUnchanged &&
+        metadata !== undefined &&
+        storedIndex !== undefined;
+      const pendingValue: Pending = {
+        ...p,
+        state: lean,
+        metadataUnchanged: skipPendingMeta ? true : undefined,
+      };
+      const writes: Promise<unknown>[] = [tx.store.put(pendingValue, "pending")];
+      if (!skipPendingMeta && metadata !== undefined)
+        writes.push(tx.store.put(metadata, pendingMetadataKey));
+      else writes.push(tx.store.delete(pendingMetadataKey));
+      await Promise.all(writes);
+    }
     await tx.done;
     if (allowed) return;
   } catch {
@@ -339,8 +556,32 @@ export async function prepare(p: Pending) {
   throw new Error("accountChanged");
 }
 export async function pending(): Promise<Pending | undefined> {
-  const p: Pending | undefined = await (await db()).get("state", "pending");
-  return p ? { ...p, state: restoreCourseList(p.state) } : undefined;
+  const tx = (await db()).transaction("state");
+  const p: Pending | undefined = await tx.store.get("pending");
+  if (!p) {
+    await tx.done;
+    return undefined;
+  }
+  let metadata = p.state.metadata;
+  if (metadata === undefined) {
+    if (p.metadataUnchanged) {
+      const [storedMeta, active]: [
+        SavedState["metadata"] | undefined,
+        SavedState | undefined,
+      ] = await Promise.all([
+        tx.store.get(metadataKey),
+        tx.store.get("active"),
+      ]);
+      metadata = storedMeta ?? active?.metadata;
+    } else {
+      metadata = await tx.store.get(pendingMetadataKey);
+    }
+  }
+  await tx.done;
+  const state = restoreCourseList(
+    metadata !== undefined ? { ...p.state, metadata } : p.state,
+  );
+  return { ...p, state };
 }
 function remapScores(
   scores: Record<string, number>,
@@ -361,10 +602,22 @@ export async function activate(s: SavedState, options?: ActivationOptions) {
       options?.expectedGeneration ?? (await generation());
     const d = await db(),
       tx = d.transaction("state", "readwrite");
-    const current: SavedState | undefined = await tx.store.get("active");
-    const access: BrowserAccess | undefined = await tx.store.get("access");
-    const gen = currentGeneration(await tx.store.get("generation"));
-    const prepared: Pending | undefined = await tx.store.get("pending");
+    const [current, access, storedGen, prepared, storedIndex]: [
+      SavedState | undefined,
+      BrowserAccess | undefined,
+      unknown,
+      Pending | undefined,
+      MetadataSummary | undefined,
+    ] = await Promise.all([
+      tx.store.get("active"),
+      tx.store.get("access"),
+      tx.store.get("generation"),
+      tx.store.get("pending"),
+      options?.metadataUnchanged
+        ? tx.store.get(metadataIndexKey)
+        : Promise.resolve(undefined),
+    ]);
+    const gen = currentGeneration(storedGen);
     const scan = options?.scan ?? (!options ? prepared?.scan : undefined);
     const ownPending =
       scan !== undefined &&
@@ -433,9 +686,17 @@ export async function activate(s: SavedState, options?: ActivationOptions) {
         };
         preserve = local;
       }
-      activated = await writeSnapshot(tx.store, next, preserve);
+      activated = await writeSnapshot(tx.store, next, preserve, {
+        writeMetadata: true,
+        metadataUnchanged: options?.metadataUnchanged,
+        hasSplitIndex: storedIndex !== undefined,
+      });
     }
-    if (ownPending) await tx.store.delete("pending");
+    if (ownPending)
+      await Promise.all([
+        tx.store.delete("pending"),
+        tx.store.delete(pendingMetadataKey),
+      ]);
     await tx.done;
   } catch {
     throw new Error("storageFailed");
@@ -447,7 +708,10 @@ export async function cancel(scan?: string) {
   const tx = (await db()).transaction("state", "readwrite");
   const prepared: Pending | undefined = await tx.store.get("pending");
   if (scan === undefined || prepared?.scan === scan)
-    await tx.store.delete("pending");
+    await Promise.all([
+      tx.store.delete("pending"),
+      tx.store.delete(pendingMetadataKey),
+    ]);
   await tx.done;
 }
 export async function clear(resetId?: string) {
@@ -456,8 +720,11 @@ export async function clear(resetId?: string) {
     await tx.done;
     return false;
   }
-  const next = currentGeneration(await tx.store.get("generation")) + 1;
-  const keys = await tx.store.getAllKeys();
+  const [storedGen, keys] = await Promise.all([
+    tx.store.get("generation"),
+    tx.store.getAllKeys(),
+  ]);
+  const next = currentGeneration(storedGen) + 1;
   await Promise.all([
     ...keys
       .filter((key) => key !== "generation" && key !== "reset-id")
@@ -488,20 +755,23 @@ export async function planRetry(
   expectedGeneration?: number,
 ) {
   const tx = (await db()).transaction("state", "readwrite");
+  const [storedGen, access, currentRetry] = await Promise.all([
+    expectedGeneration !== undefined
+      ? tx.store.get("generation")
+      : Promise.resolve(undefined),
+    expectedGeneration !== undefined
+      ? tx.store.get("access")
+      : Promise.resolve(undefined),
+    tx.store.get("refresh-retry") as Promise<RefreshRetry | undefined>,
+  ]);
   if (
     expectedGeneration !== undefined &&
-    (currentGeneration(await tx.store.get("generation")) !==
-      expectedGeneration ||
-      (await tx.store.get("access"))?.locked)
+    (currentGeneration(storedGen) !== expectedGeneration || access?.locked)
   ) {
     await tx.done;
     return;
   }
-  const next = planRefreshRetry(
-    await tx.store.get("refresh-retry"),
-    account,
-    retryAfter,
-  );
+  const next = planRefreshRetry(currentRetry, account, retryAfter);
   await tx.store.put(next, "refresh-retry");
   await tx.done;
   return next;
@@ -512,10 +782,18 @@ export async function claimRetry(
   options?: { eligible: () => boolean; generation: number; due: number },
 ) {
   const tx = (await db()).transaction("state", "readwrite");
-  const retry: RefreshRetry | undefined = await tx.store.get("refresh-retry");
-  const access: BrowserAccess | undefined = await tx.store.get("access");
-  const saved: SavedState | undefined = await tx.store.get("active");
-  const gen = currentGeneration(await tx.store.get("generation"));
+  const [retry, access, saved, storedGen]: [
+    RefreshRetry | undefined,
+    BrowserAccess | undefined,
+    SavedState | undefined,
+    unknown,
+  ] = await Promise.all([
+    tx.store.get("refresh-retry"),
+    tx.store.get("access"),
+    tx.store.get("active"),
+    tx.store.get("generation"),
+  ]);
+  const gen = currentGeneration(storedGen);
   const allowed =
     retry?.account === account &&
     retry.phase === "waiting" &&
@@ -540,12 +818,17 @@ export async function finishRetry(
   expectedGeneration?: number,
 ) {
   const tx = (await db()).transaction("state", "readwrite");
-  const retry: RefreshRetry | undefined = await tx.store.get("refresh-retry");
+  const [retry, storedGen]: [RefreshRetry | undefined, unknown] =
+    await Promise.all([
+      tx.store.get("refresh-retry"),
+      expectedGeneration !== undefined
+        ? tx.store.get("generation")
+        : Promise.resolve(undefined),
+    ]);
   if (
     retry?.account === account &&
     (expectedGeneration === undefined ||
-      currentGeneration(await tx.store.get("generation")) ===
-        expectedGeneration)
+      currentGeneration(storedGen) === expectedGeneration)
   ) {
     if (succeeded) await tx.store.delete("refresh-retry");
     else await tx.store.put({ ...retry, phase: "failed" }, "refresh-retry");
@@ -558,8 +841,12 @@ export async function releaseRetry(
   expectedGeneration: number,
 ) {
   const tx = (await db()).transaction("state", "readwrite");
-  const retry: RefreshRetry | undefined = await tx.store.get("refresh-retry");
-  const gen = currentGeneration(await tx.store.get("generation"));
+  const [retry, storedGen]: [RefreshRetry | undefined, unknown] =
+    await Promise.all([
+      tx.store.get("refresh-retry"),
+      tx.store.get("generation"),
+    ]);
+  const gen = currentGeneration(storedGen);
   if (
     gen === expectedGeneration &&
     retry?.account === account &&
@@ -585,7 +872,8 @@ export async function rememberAccess(account?: string, expires?: number) {
   const previous: BrowserAccess | undefined = await tx.store.get("access");
   if (
     !previous?.locked &&
-    (!previous?.account || previous.account === account)
+    (!previous?.account || previous.account === account) &&
+    (previous?.account !== account || previous?.expires !== expires)
   )
     await tx.store.put({ locked: false, account, expires }, "access");
   await tx.done;
@@ -598,8 +886,45 @@ export async function confirmAccess(
   requireSavedAccount = true,
   selected?: string[],
 ) {
+  const ro = (await db()).transaction("state");
+  const [roReceipt, roStored, roSaved]: [
+    BrowserAccess | undefined,
+    unknown,
+    SavedState | undefined,
+  ] = await Promise.all([
+    ro.store.get("access"),
+    ro.store.get("generation"),
+    ro.store.get("active"),
+  ]);
+  await ro.done;
+  const roConfirmed =
+    currentGeneration(roStored) === expectedGeneration &&
+    !roReceipt?.locked &&
+    (!roReceipt?.account || roReceipt.account === account) &&
+    (!requireSavedAccount || (!!account && roSaved?.account === account)) &&
+    (expires === undefined || expires > Date.now()) &&
+    eligible();
+  if (!roConfirmed || !eligible()) return undefined;
+  const needsAccessWrite =
+    !!account &&
+    !!expires &&
+    (roReceipt?.locked !== false ||
+      roReceipt.account !== account ||
+      roReceipt.expires !== expires);
+  const needsCampusWrite =
+    !!account &&
+    roSaved?.account === account &&
+    selected !== undefined &&
+    (roSaved.campusSelected?.length !== selected.length ||
+      selected.some((id, index) => id !== roSaved.campusSelected?.[index]));
+  if (!needsAccessWrite && !needsCampusWrite)
+    return restoreCourseList(roSaved ?? emptyState());
   const tx = (await db()).transaction("state", "readwrite");
-  const [receipt, stored, saved] = await Promise.all([
+  const [receipt, stored, saved]: [
+    BrowserAccess | undefined,
+    unknown,
+    SavedState | undefined,
+  ] = await Promise.all([
     tx.store.get("access"),
     tx.store.get("generation"),
     tx.store.get("active"),
@@ -611,8 +936,16 @@ export async function confirmAccess(
     (!requireSavedAccount || (!!account && saved?.account === account)) &&
     (expires === undefined || expires > Date.now()) &&
     eligible();
-  if (confirmed && account && expires)
-    await tx.store.put({ locked: false, account, expires }, "access");
+  const writes: Promise<unknown>[] = [];
+  if (
+    confirmed &&
+    account &&
+    expires &&
+    (receipt?.locked !== false ||
+      receipt.account !== account ||
+      receipt.expires !== expires)
+  )
+    writes.push(tx.store.put({ locked: false, account, expires }, "access"));
   let next: SavedState = saved ?? emptyState();
   if (
     confirmed &&
@@ -622,9 +955,17 @@ export async function confirmAccess(
     (next.campusSelected?.length !== selected.length ||
       selected.some((id, index) => id !== next.campusSelected?.[index]))
   ) {
-    next = { ...next, campusSelected: selected };
-    await tx.store.put(next, "active");
+    const { lean } = stripMetadata({ ...next, campusSelected: selected });
+    next = lean;
+    writes.push(tx.store.put(lean, "active"));
+    if (saved?.metadata !== undefined) {
+      writes.push(tx.store.put(saved.metadata, metadataKey));
+      writes.push(
+        tx.store.put(buildMetadataIndex(saved.metadata), metadataIndexKey),
+      );
+    }
   }
+  if (writes.length) await Promise.all(writes);
   await tx.done;
   return confirmed && eligible() ? restoreCourseList(next) : undefined;
 }

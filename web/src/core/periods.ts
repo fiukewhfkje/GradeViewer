@@ -6,29 +6,86 @@ import {
   hasTitle,
   courseOrder,
   isSchoology,
+  validCalendarDate,
 } from "./model";
 export type PeriodKind = "quarter" | "semester" | "exam" | "year" | "other";
-export function titleDates(s: string): [number?, number?] {
-  const dates = s.match(/\d{4}-\d{2}-\d{2}/g)?.map((x) => {
-    const date = new Date(x + "T00:00:00Z");
-    return Number.isFinite(date.getTime()) &&
-      date.toISOString().slice(0, 10) === x
-      ? date.getTime()
-      : NaN;
-  });
-  return dates?.length === 2 &&
-    dates.every(Number.isFinite) &&
-    dates[0] <= dates[1]
-    ? [dates[0], dates[1]]
-    : [];
+
+const TERM_CACHE_LIMIT = 512;
+const TITLE_DATE_RE = /\d{4}-\d{2}-\d{2}/g;
+const TERM_QUARTER = /^(?:q|quarter)\s*([1-9]\d*)\b/;
+const TERM_SEMESTER = /^(?:s|semester)\s*([1-9]\d*)\b/;
+const TERM_EXAM = /^(exam|midterm)/;
+const VALID_PERIOD_KINDS = new Set<string>([
+  "quarter",
+  "semester",
+  "exam",
+  "year",
+  "other",
+]);
+const titleDatesCache = new Map<string, readonly [number?, number?]>();
+type ParsedTermName = {
+  kind: PeriodKind;
+  ordinal?: number;
+  defaultLabel: string;
+  dates: readonly [number?, number?];
+};
+const termNameCache = new Map<string, ParsedTermName>();
+
+function setBounded<K, V>(cache: Map<K, V>, key: K, value: V) {
+  if (cache.size >= TERM_CACHE_LIMIT) cache.clear();
+  cache.set(key, value);
 }
-export function descriptor(c: SourceCourse) {
-  const n = normalize(c.term.name),
-    q = n.match(/^(?:q|quarter)\s*([1-9]\d*)\b/),
-    s = n.match(/^(?:s|semester)\s*([1-9]\d*)\b/);
+
+function parseYmdMs(ymd: string): number {
+  const year = +ymd.slice(0, 4),
+    month = +ymd.slice(5, 7),
+    day = +ymd.slice(8, 10);
+  if (!validCalendarDate(year, month, day)) return NaN;
+  return year >= 100
+    ? Date.UTC(year, month - 1, day)
+    : Date.parse(ymd + "T00:00:00Z");
+}
+
+function periodLabel(kind: PeriodKind, ordinal: number | undefined, raw: string) {
+  return kind === "quarter"
+    ? ordinal === undefined
+      ? "Quarter"
+      : `Q${ordinal}`
+    : kind === "semester"
+      ? ordinal === undefined
+        ? "Semester"
+        : `S${ordinal}`
+      : kind === "exam"
+        ? "Exam"
+        : kind === "year"
+          ? "Overall"
+          : raw;
+}
+
+export function titleDates(s: string): [number?, number?] {
+  if (s.length < 21 || !s.includes("-")) return [];
+  const cached = titleDatesCache.get(s);
+  if (cached) return cached.length ? [cached[0], cached[1]] : [];
+  const matches = s.match(TITLE_DATE_RE);
+  let value: readonly [number?, number?] = [];
+  if (matches?.length === 2) {
+    const a = parseYmdMs(matches[0]),
+      b = parseYmdMs(matches[1]);
+    if (Number.isFinite(a) && Number.isFinite(b) && a <= b) value = [a, b];
+  }
+  setBounded(titleDatesCache, s, value);
+  return value.length ? [value[0], value[1]] : [];
+}
+
+function parseTermName(name: string): ParsedTermName {
+  let cached = termNameCache.get(name);
+  if (cached) return cached;
+  const n = normalize(name),
+    q = n.match(TERM_QUARTER),
+    s = n.match(TERM_SEMESTER);
   let kind: PeriodKind = "other",
     ordinal: number | undefined;
-  if (/^(exam|midterm)/.test(n)) kind = "exam";
+  if (TERM_EXAM.test(n)) kind = "exam";
   else if (s) {
     kind = "semester";
     ordinal = +s[1];
@@ -36,32 +93,32 @@ export function descriptor(c: SourceCourse) {
     kind = "quarter";
     ordinal = +q[1];
   } else if (n === "final" || n.includes("year")) kind = "year";
-  if (
-    ["quarter", "semester", "exam", "year", "other"].includes(
-      c.fields.period_kind,
-    )
-  )
-    kind = c.fields.period_kind as PeriodKind;
-  const dates = titleDates(c.term.name);
-  return {
+  const dates = titleDates(name);
+  cached = {
     kind,
     ordinal,
+    defaultLabel: periodLabel(kind, ordinal, name),
+    dates: dates.length ? [dates[0], dates[1]] : [],
+  };
+  setBounded(termNameCache, name, cached);
+  return cached;
+}
+
+export function descriptor(c: SourceCourse) {
+  const parsed = parseTermName(c.term.name);
+  const override = c.fields.period_kind;
+  const kind = VALID_PERIOD_KINDS.has(override)
+    ? (override as PeriodKind)
+    : parsed.kind;
+  return {
+    kind,
+    ordinal: parsed.ordinal,
     label:
-      kind === "quarter"
-        ? ordinal === undefined
-          ? "Quarter"
-          : `Q${ordinal}`
-        : kind === "semester"
-          ? ordinal === undefined
-            ? "Semester"
-            : `S${ordinal}`
-          : kind === "exam"
-            ? "Exam"
-            : kind === "year"
-              ? "Overall"
-              : c.term.name,
-    start: c.term.start ?? dates[0],
-    end: c.term.end ?? dates[1],
+      kind === parsed.kind
+        ? parsed.defaultLabel
+        : periodLabel(kind, parsed.ordinal, c.term.name),
+    start: c.term.start ?? parsed.dates[0],
+    end: c.term.end ?? parsed.dates[1],
   };
 }
 export const day = (n: number) => Math.floor(n / 86400000);
@@ -101,9 +158,13 @@ export function contains(c: SourceCourse, now = Date.now()) {
     (dateOnly(c, true) ? now < b : now <= b)
   );
 }
-export function includesHistory(c: SourceCourse, date: number) {
+export function lastHistoryMillisecond(c: SourceCourse) {
   const end = boundary(c, true);
-  return end !== undefined && (dateOnly(c, true) ? date < end : date <= end);
+  if (end !== undefined) return dateOnly(c, true) ? end - 1 : end;
+}
+export function includesHistory(c: SourceCourse, date: number) {
+  const end = lastHistoryMillisecond(c);
+  return end !== undefined && date <= end;
 }
 export const physicalKey = (c: SourceCourse) =>
   c.fields.physical_key ??
@@ -114,9 +175,10 @@ export function related<T extends SourceCourse>(c: T, all: T[]): T[] {
   return all.filter((x) => physicalKey(x) === physicalKey(c));
 }
 export function ordered<T extends SourceCourse>(all: T[]): T[] {
+  const terms = new Map(all.map((c) => [c, descriptor(c)]));
   return [...all].sort((a, b) => {
-    const x = descriptor(a),
-      y = descriptor(b);
+    const x = terms.get(a)!,
+      y = terms.get(b)!;
     return (
       (x.start ?? -Infinity) - (y.start ?? -Infinity) ||
       x.kind.localeCompare(y.kind) ||
@@ -160,10 +222,14 @@ export const overall = <T extends SourceCourse>(c: T, all: T[]) =>
   semester(c, all) ?? c;
 export function latestGradeUpdate(c: SourceCourse, all: SourceCourse[]) {
   const summary = overall(c, all);
+  const semesterSummary = descriptor(summary).kind === "semester";
   let latest: number | undefined;
-  const siblings = related(summary, all);
+  const siblings = semesterSummary ? related(summary, all) : [summary];
   for (const period of siblings)
-    if (overall(period, siblings).id === summary.id)
+    if (
+      period.id === summary.id ||
+      (semesterSummary && overall(period, siblings).id === summary.id)
+    )
       for (const assignment of period.assignments) {
         if (
           graded(assignment) &&
@@ -393,7 +459,14 @@ function visibleProviderCourses(all: Course[], now = Date.now()) {
       b.term.name.localeCompare(a.term.name) ||
       courseOrder(a, b),
   );
-  const active = rows.filter((c) => contains(c, now));
+  const activeSet = new Set<string>();
+  const active: Course[] = [];
+  for (const c of rows) {
+    if (contains(c, now)) {
+      activeSet.add(c.id);
+      active.push(c);
+    }
+  }
   const anchor =
     active.find((c) => terms.get(c.id)?.kind === "quarter") ??
     active[0] ??
@@ -449,7 +522,7 @@ function visibleProviderCourses(all: Course[], now = Date.now()) {
     (c.assignments.some(graded) ? 2 : 0);
   return [...groups.values()]
     .map((group) => {
-      const dated = group.filter((c) => contains(c, now));
+      const dated = group.filter((c) => activeSet.has(c.id));
       const matching = (dated.length ? dated : group).filter(
         (c) => c.term.id === anchor.term.id,
       );

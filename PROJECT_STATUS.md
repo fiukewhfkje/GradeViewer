@@ -1,5 +1,15 @@
 # Project status
 
+## Local performance and Infinite Campus review · December 13, 2026
+
+Cached startup reads grades separately from Schoology metadata. The browser rechecks state after acquiring the refresh lock. Parsing, reconciliation, local edits and Worker session processing do less repeated work. Graphs and dialogs stay in the initial bundle because a deferred graph prototype added about 300 ms to the first course open. Compressed entry JavaScript decreased from 143.2 to 140.3 kB. Total compressed JavaScript across all chunks grew to 147.9 kB.
+
+Compared with `218af9f`, the median time from navigation to a populated, laid-out grade card with the provider held and 1.32 MB of synthetic metadata fell from 17.8 to 12.9 ms in headless Chrome and 20 to 15 ms in WebKit (15 reloads each after two warmups). These are local DOM measurements. In five alternating synthetic runs, median parsing and reconciliation fell from 3.78 to 1.95 ms and local what-if persistence from 4.74 to 3.04 ms (40 samples per run). With 15 ms per simulated upstream request, combined refresh changed from 55.1 to 53.4 ms (15 samples per run). Live provider latency remains unknown.
+
+IC can recover a missed district sign-in URL, recognize an expired session during assignment reads, retry transient recovery failures within limits and resume maintenance after delayed browser cleanup. Providers retain the earliest shared alarm. The cause of a particular district logout remains unverified.
+
+Local production build, strict unused-code check, 502 tests, 47 full browser checks each in Chromium and WebKit, 14 client regressions and Wrangler dry-run passed. No live provider, physical device, deployment or publication.
+
 ## Local correctness review · December 13, 2026
 
 An open course now locks when its verified session expires. The final calculator rounds minimum scores up, shows zero when that suffices and explains the course grade attainable with a perfect final when extra credit is needed. In a synthetic 88-case sweep, insufficient displayed minima fell from 18 to zero.

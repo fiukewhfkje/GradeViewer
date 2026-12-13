@@ -16,10 +16,8 @@ import {
 import { LoadingIndicator, RefreshIcon } from "./LoadingIndicator";
 import {
   portalDisconnected,
-  refreshCampus,
   validPortalStatus,
-} from "./portal-refresh";
-import { synchronizeVisibility } from "./course-visibility";
+} from "./portal-status";
 import {
   useCallback,
   useEffect,
@@ -71,10 +69,9 @@ import * as repository from "./repository";
 import type { RefreshRetry } from "./refresh-retry";
 import {
   beginRefresh,
-  readSnapshotWithCooldown,
   type RefreshScope,
   type RefreshStart,
-} from "./refresh";
+} from "./refresh-start";
 import {
   type Course,
   type Assignment,
@@ -113,7 +110,6 @@ import {
   scenarioPeriods,
 } from "./core/calculator";
 import { AssignmentScore } from "./AssignmentScore";
-import { GradeGraph } from "./GradeGraph";
 import { GpaSummary, type GpaEdit } from "./GpaSummary";
 import { version } from "../package.json";
 import { compareVersions } from "./release";
@@ -133,8 +129,10 @@ import {
   type UpdateDispatchResult,
   type UpdateWorkflowStatus,
 } from "./updates";
-import { PullRefresh } from "./PullRefresh";
+import { GradeGraph } from "./GradeGraph";
 import { GitHubUpdateDialog } from "./GitHubUpdateDialog";
+import { synchronizeVisibility } from "./course-visibility";
+import { PullRefresh } from "./PullRefresh";
 import {
   CountdownSeconds,
   Grade,
@@ -171,6 +169,18 @@ function schoologyFailure(error: unknown): SchoologyCheck {
     ? "reconnect"
     : "failed";
 }
+function hasProviderData(state: SavedState, provider: "campus" | "carmen") {
+  if (provider === "campus" && state.campusSelected !== undefined) return true;
+  if (provider === "carmen" && state.carmenGpa !== undefined) return true;
+  if (state.courses.some((c) => c.fields.provider === provider)) return true;
+  const prefix = provider + ":";
+  if (Object.keys(state.scenarios).some((id) => id.startsWith(prefix)))
+    return true;
+  const token = '"' + prefix;
+  return Object.keys(state.gpa?.courses ?? {}).some((key) =>
+    key.includes(token),
+  );
+}
 function resetAssignment(s: Scenario, id: string): Scenario {
   const scores = { ...s.scores };
   const possiblePoints = { ...s.possiblePoints };
@@ -202,17 +212,30 @@ function UpdatedAge({
   );
 }
 
-export default function App() {
-  const [state, setState] = useState<SavedState>(emptyState),
+export default function App({
+  initial,
+}: {
+  initial?: repository.WorkspaceData;
+} = {}) {
+  const initialLocked = !!initial?.receipt?.locked;
+  const initialReadable =
+    !initialLocked &&
+    !!initial &&
+    repository.canReadCache(initial.saved, initial.receipt);
+  const [state, setState] = useState<SavedState>(() =>
+      initialReadable ? initial!.saved : emptyState(),
+    ),
     stateRef = useRef(state),
-    [status, setStatus] = useState<Status>(),
+    [status, setStatus] = useState<Status | undefined>(() =>
+      initialLocked ? { authenticated: false, connected: false } : undefined,
+    ),
     [schoologyCheck, setSchoologyCheck] = useState<{
       account?: string;
       result: SchoologyCheck;
     }>(),
-    [tab, setActiveTab] = useState("grades"),
+    [tab, setActiveTab] = useState(() => (initialLocked ? "profile" : "grades")),
     [busy, setBusy] = useState(true),
-    [fresh, setFresh] = useState(false),
+    [fresh, setFresh] = useState(initialReadable),
     [setup, setSetup] = useState<"pending" | "seen" | SetupStage>(() => {
       try {
         const saved = localStorage.getItem(setupPreference);
@@ -226,7 +249,9 @@ export default function App() {
       } catch {}
       return "pending";
     }),
-    [cachedUntil, setCachedUntil] = useState<number>(),
+    [cachedUntil, setCachedUntil] = useState<number | undefined>(() =>
+      initialReadable ? initial!.cachedUntil : undefined,
+    ),
     [error, setError] = useState<AppFeedback>(),
     [online, setOnline] = useState(() => navigator.onLine),
     [visibilitySaving, setVisibilitySaving] = useState(false),
@@ -637,12 +662,10 @@ export default function App() {
         document.activeElement === desktopRefresh.current
           ? desktopRefresh.current
           : null;
-      setBusy(true);
+      if (!busy) setBusy(true);
       try {
-        const [before, recovered] = await Promise.all([
-          repository.workspace(),
-          repository.pending(),
-        ]);
+        const before = await repository.refreshContext();
+        const recovered = before.pending;
         let { saved: latest } = before;
         const { generation, receipt } = before;
         storageGeneration = generation;
@@ -674,7 +697,7 @@ export default function App() {
         const portalOnly = target === "campus" || target === "carmen";
         const pendingRetry =
           !credentials && !manual && !portalOnly
-            ? await repository.refreshRetry()
+            ? before.refreshRetry
             : undefined;
         const waitingRetry =
           pendingRetry?.account === latest.account &&
@@ -684,6 +707,17 @@ export default function App() {
         const dueRetry = !!waitingRetry && waitingRetry.due <= Date.now();
         const claimSchoology = automaticRetry || dueRetry;
         let deferSchoology = !!waitingRetry && !dueRetry;
+        const hasSavedMetadata =
+          !!before.metadataSummary &&
+          Object.keys(before.metadataSummary).length > 0;
+        const metadataPromise =
+          !portalOnly && !credentials && hasSavedMetadata
+            ? repository.loadMetadata().catch(() => undefined)
+            : Promise.resolve(undefined);
+        const snapshotModulePromise = !portalOnly
+          ? import("./refresh")
+          : undefined;
+        void snapshotModulePromise?.catch(() => {});
         const verified = await verification;
         if (!current() || (verified && verified.generation !== generation))
           return;
@@ -701,11 +735,12 @@ export default function App() {
                 manual,
                 scope,
                 generation,
+                before.metadataSummary,
               ));
         const s = startup.status;
         statusChecked = true;
         if (!current() || await observeReset(s)) return;
-        const checked = await repository.workspace();
+        const checked = await repository.refreshContext();
         if (
           !current() ||
           checked.generation !== generation ||
@@ -735,7 +770,7 @@ export default function App() {
           setPeriod(undefined);
           dismissScoreDialog();
         }
-        const retry = await repository.refreshRetry();
+        const retry = checked.refreshRetry;
         if (!current()) return;
         setRefreshRetry(retry?.account === s.account ? retry : undefined);
         if (claimSchoology) {
@@ -761,7 +796,12 @@ export default function App() {
             deferSchoology = true;
           }
           if (automaticRetry && deferSchoology) return;
-        } else if (manual && !portalOnly && s.account) {
+        } else if (
+          manual &&
+          !portalOnly &&
+          s.account &&
+          retry?.account === s.account
+        ) {
           await repository.finishRetry(s.account, true, generation);
           setRefreshRetry(undefined);
         }
@@ -769,7 +809,11 @@ export default function App() {
         if (!s.connected && !credentials) {
           if (s.account && latest.account === s.account)
             for (const provider of ["campus", "carmen"] as const)
-              if (portalDisconnected(s.portals?.[provider]))
+              if (
+                portalDisconnected(s.portals?.[provider]) &&
+                hasProviderData(latest, provider)
+              ) {
+                const { refreshCampus } = await import("./portal-refresh");
                 latest = await refreshCampus(
                   latest,
                   s.portals?.[provider],
@@ -777,6 +821,7 @@ export default function App() {
                   undefined,
                   generation,
                 );
+              }
           if (await publishVerified(s, generation, current, false)) {
             setError(undefined);
             setSelected(undefined);
@@ -832,7 +877,10 @@ export default function App() {
                 ...emptyState(),
                 primaryLms: !latest.account ? primaryLms : undefined,
               };
-        if (portalOnly && latest.account !== s.account)
+        if (portalOnly && latest.account !== s.account) {
+          const { readSnapshotWithCooldown } = await (
+            snapshotModulePromise ?? import("./refresh")
+          );
           ({ state: next } = await readSnapshotWithCooldown(
             next,
             { ...s, schoologyConnected: false },
@@ -841,6 +889,7 @@ export default function App() {
             undefined,
             generation,
           ));
+        }
         try {
           if (claimSchoology && !deferSchoology) {
             if (
@@ -876,6 +925,9 @@ export default function App() {
                 Math.ceil((s.cooldown - Date.now()) / 1000),
               );
             if (!current()) return;
+            const { readSnapshotWithCooldown } = await (
+              snapshotModulePromise ?? import("./refresh")
+            );
             ({ state: next, cooldown: schoologyCooldown } =
               await readSnapshotWithCooldown(
                 next,
@@ -884,6 +936,7 @@ export default function App() {
                 manual,
                 startup.schoology,
                 generation,
+                next.account === s.account ? metadataPromise : undefined,
               ));
             if (!current()) return;
             if (credentials || (s.schoologyConnected ?? s.connected))
@@ -891,7 +944,7 @@ export default function App() {
                 account: next.account,
                 result: "verified",
               });
-            if (s.account)
+            if (s.account && (retry?.account === s.account || retryClaimed))
               await repository.finishRetry(s.account, true, generation);
             setRefreshRetry(undefined);
           }
@@ -920,12 +973,14 @@ export default function App() {
           )
             continue;
           const portalStatus = s.portals?.[provider];
-          if (
-            portalStatus?.connected !== true &&
-            (!portalDisconnected(portalStatus) || !next.account)
-          )
+          const shouldClearDisconnected =
+            portalDisconnected(portalStatus) &&
+            !!next.account &&
+            hasProviderData(next, provider);
+          if (portalStatus?.connected !== true && !shouldClearDisconnected)
             continue;
           try {
+            const { refreshCampus } = await import("./portal-refresh");
             next = await refreshCampus(
               next,
               portalStatus,
@@ -1064,6 +1119,8 @@ export default function App() {
     let active = true;
     let registration: ServiceWorkerRegistration | undefined;
     let checkingShell = false;
+    let maintenanceStarted = false;
+    let deferredTimer: number | undefined;
     const offer = (worker: ServiceWorker) => {
       void isNewAppShell(worker)
         .then((changed) => {
@@ -1087,7 +1144,7 @@ export default function App() {
         });
     };
     const shellTimer = window.setInterval(checkInstalledShell, 60_000);
-    void restoreCache().catch(() => {});
+    if (!initial) void restoreCache().catch(() => {});
     void refresh().catch(() => {});
     const onMessage = (event: MessageEvent) => {
       if (!active) return;
@@ -1192,11 +1249,23 @@ export default function App() {
     window.addEventListener("online", connectivity);
     window.addEventListener("offline", connectivity);
     document.addEventListener("visibilitychange", visibility);
-    void readInstallation()
-      .then((value) => {
-        if (active) setInstallation(value);
-      })
-      .catch(() => {});
+    const runPostStartup = () => {
+      if (!active || maintenanceStarted) return;
+      maintenanceStarted = true;
+      window.clearTimeout(deferredTimer);
+      void readInstallation()
+        .then((value) => {
+          if (active) setInstallation(value);
+        })
+        .catch(() => {});
+      if ("serviceWorker" in navigator) {
+        void cleanupAppCaches(navigator.serviceWorker).catch(() => {});
+        if (registration?.active && !registration.waiting)
+          checkInstalledShell();
+      }
+    };
+    void (flight.current ?? Promise.resolve()).then(runPostStartup, runPostStartup);
+    deferredTimer = window.setTimeout(runPostStartup, 250);
     let onUpdateFound: (() => void) | undefined;
     let onControllerChange: (() => void) | undefined;
     if ("serviceWorker" in navigator) {
@@ -1205,14 +1274,13 @@ export default function App() {
       const cleanCaches = () => {
         void cleanupAppCaches(serviceWorker).catch(() => {});
       };
-      cleanCaches();
       void navigator.serviceWorker
         .register("/sw.js", { updateViaCache: "none" })
         .then((reg) => {
           if (!active) return;
           registration = reg;
           if (reg.waiting) offer(reg.waiting);
-          else if (reg.active) checkInstalledShell();
+          else if (reg.active && maintenanceStarted) checkInstalledShell();
           const observe = () => {
             const worker = reg.installing;
             worker?.addEventListener("statechange", () => {
@@ -1241,6 +1309,7 @@ export default function App() {
     }
     return () => {
       active = false;
+      window.clearTimeout(deferredTimer);
       window.clearInterval(shellTimer);
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("beforeinstallprompt", installer);
@@ -1476,16 +1545,10 @@ export default function App() {
       if (operation !== cacheGeneration.current) return false;
       const saved = await repository.update(account, mutate, generation);
       if (!saved) return false;
-      const latest = await repository.workspace();
-      if (
-        operation !== cacheGeneration.current ||
-        latest.generation !== generation ||
-        latest.receipt?.locked ||
-        latest.saved.account !== account
-      )
+      if (operation !== cacheGeneration.current || saved.account !== account)
         return false;
       beforeApply?.();
-      apply(latest.saved);
+      apply(saved);
       broadcast("local");
       saveFailed.current = false;
       return true;
@@ -1610,18 +1673,31 @@ export default function App() {
       ].sort((a, b) => a.title.localeCompare(b.title)),
     [state.courses, state.hiddenSchoology],
   );
+  const coursesByPhysical = useMemo(() => {
+    const map = new Map<string, Course[]>();
+    for (const c of state.courses) {
+      const key = physicalKey(c);
+      const list = map.get(key);
+      if (list) list.push(c);
+      else map.set(key, [c]);
+    }
+    return map;
+  }, [state.courses]);
   const courseMeta = useMemo(
     () =>
       new Map(
-        displayedCourses.map((c) => [
-          c.id,
-          {
-            overall: overall(c, state.courses),
-            age: updateAge(latestGradeUpdate(c, state.courses)),
-          },
-        ]),
+        displayedCourses.map((c) => {
+          const siblings = coursesByPhysical.get(physicalKey(c)) ?? [c];
+          return [
+            c.id,
+            {
+              overall: overall(c, siblings),
+              age: updateAge(latestGradeUpdate(c, siblings)),
+            },
+          ];
+        }),
       ),
-    [displayedCourses, state.courses],
+    [displayedCourses, coursesByPhysical],
   );
   async function setSchoologyHidden(
     c: Course,
@@ -1692,8 +1768,29 @@ export default function App() {
         )
       : undefined;
   const course = view === "detail" ? original : selectedPeriod;
-  const courseGrades =
-    course && projectCourse(course, state.scenarios, state.courses);
+  const activeSiblings = useMemo(
+    () =>
+      course
+        ? (coursesByPhysical.get(physicalKey(course)) ?? state.courses)
+        : state.courses,
+    [course, coursesByPhysical, state.courses],
+  );
+  const courseGrades = useMemo(
+    () =>
+      course && projectCourse(course, state.scenarios, activeSiblings),
+    [course, state.scenarios, activeSiblings],
+  );
+  const activeCourseSummary = useMemo(
+    () =>
+      course
+        ? {
+            scope: descriptor(course),
+            est: estimateQuarter(course, activeSiblings),
+            age: updateAge(latestGradeUpdate(course, activeSiblings)),
+          }
+        : undefined,
+    [course, activeSiblings],
+  );
   const modalCourse =
     modal &&
     workspaceCourses.find(
@@ -2066,9 +2163,14 @@ export default function App() {
       overallProjection,
     }: ReturnType<typeof projectCourse>,
   ) {
-    const scope = descriptor(c),
-      est = estimateQuarter(c, state.courses);
-    const age = updateAge(latestGradeUpdate(c, state.courses));
+    const { scope, est, age } =
+      c === course && activeCourseSummary
+        ? activeCourseSummary
+        : {
+            scope: descriptor(c),
+            est: estimateQuarter(c, coursesByPhysical.get(physicalKey(c)) ?? state.courses),
+            age: updateAge(latestGradeUpdate(c, coursesByPhysical.get(physicalKey(c)) ?? state.courses)),
+          };
     const dublinLetter = isSchoology(c)
       ? "derived"
       : usingCarmen ? undefined : "fallback";
@@ -2543,7 +2645,8 @@ export default function App() {
   useEffect(() => {
     if (setup === "seen") {
       try {
-        localStorage.setItem(setupPreference, "1");
+        if (localStorage.getItem(setupPreference) !== "1")
+          localStorage.setItem(setupPreference, "1");
       } catch {}
     }
   }, [setup]);
@@ -3648,7 +3751,7 @@ export default function App() {
                     <PeriodPills
                       periods={assignmentPeriods(
                         original ?? course,
-                        state.courses,
+                        activeSiblings,
                       )}
                       active={course.id}
                       select={(id) => {
@@ -3660,7 +3763,7 @@ export default function App() {
                     <div className="quarter-body" ref={quarterBody}>
                       {summary(course, true, courseGrades)}
                       {groupedAssignments(course)}
-                      {exams(course, state.courses).map((exam) => (
+                      {exams(course, activeSiblings).map((exam) => (
                         <section key={exam.id}>
                           <div className="section-heading">
                             <h2>Exam</h2>
@@ -3685,7 +3788,7 @@ export default function App() {
                       <GradeGraph
                         key={course.id}
                         course={course}
-                        all={state.courses}
+                        all={activeSiblings}
                       />
                     </div>
                     <section className="recent-assignments">

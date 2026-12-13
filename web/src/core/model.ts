@@ -126,9 +126,26 @@ export const isPortalCourseID = (id: string) =>
   id.startsWith("campus:") || id.startsWith("carmen:");
 export const courseOrder = (a: Course, b: Course) =>
   a.order - b.order || a.id.localeCompare(b.id);
-export const hasTitle = (a: Assignment) =>
-  !!a.title.trim() &&
-  !/^(untitled assignment|assignment(?: \d+)?)$/i.test(a.title.trim());
+const UNTITLED_ASSIGNMENT = /^(untitled assignment|assignment(?: \d+)?)$/i;
+const ASCII_NON_ALNUM = /[^a-z0-9]+/g;
+const COMBINING_MARKS = /\p{M}/gu;
+const UNICODE_NON_ALNUM = /[^\p{L}\p{N}]+/gu;
+
+export function validCalendarDate(year: number, month: number, day: number) {
+  if (month < 1 || month > 12 || day < 1) return false;
+  if (month === 2) {
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    return day <= (leap ? 29 : 28);
+  }
+  if (month === 4 || month === 6 || month === 9 || month === 11)
+    return day <= 30;
+  return day <= 31;
+}
+
+export const hasTitle = (a: Assignment) => {
+  const trimmed = a.title.trim();
+  return !!trimmed && !UNTITLED_ASSIGNMENT.test(trimmed);
+};
 export const graded = (a: Assignment) =>
   a.score.earned !== undefined || !!a.score.letter;
 export function scenarioScore(
@@ -146,17 +163,27 @@ export const scorePercent = (a: Assignment) =>
   (a.score.possible ?? 0) > 0
     ? (a.score.earned / a.score.possible!) * 100
     : undefined;
-export const calculationSource = (c: Course): SourceCourse => ({
-  ...c,
-  assignments: c.assignments.filter((a) => !c.removed.includes(a.id)),
-});
-export const normalize = (s: string) =>
-  s
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
+export const calculationSource = (c: Course): SourceCourse => {
+  if (!c.removed.length) return { ...c };
+  const removed = new Set(c.removed);
+  return {
+    ...c,
+    assignments: c.assignments.filter((a) => !removed.has(a.id)),
+  };
+};
+export const normalize = (s: string) => {
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) >= 128) {
+      return s
+        .normalize("NFD")
+        .replace(COMBINING_MARKS, "")
+        .toLowerCase()
+        .replace(UNICODE_NON_ALNUM, " ")
+        .trim();
+    }
+  }
+  return s.toLowerCase().replace(ASCII_NON_ALNUM, " ").trim();
+};
 const numberFormats = new Map<number, Intl.NumberFormat>();
 function numberFormat(digits: number) {
   if (digits !== 0 && digits !== 1 && digits !== 2)
@@ -184,13 +211,22 @@ export function scoreInput(s: string): number | undefined {
     : undefined;
 }
 export function recent(rows: Assignment[]) {
+  const titles = new Map<string, string>();
+  const normalizedTitle = (title: string) => {
+    let value = titles.get(title);
+    if (value === undefined) {
+      value = normalize(title);
+      titles.set(title, value);
+    }
+    return value;
+  };
   return rows
     .filter(graded)
     .sort(
       (a, b) =>
         (b.updated ?? -Infinity) - (a.updated ?? -Infinity) ||
         (b.due ?? -Infinity) - (a.due ?? -Infinity) ||
-        normalize(a.title).localeCompare(normalize(b.title)) ||
+        normalizedTitle(a.title).localeCompare(normalizedTitle(b.title)) ||
         a.id.localeCompare(b.id),
     );
 }

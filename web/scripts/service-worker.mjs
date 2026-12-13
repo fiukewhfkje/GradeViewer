@@ -36,6 +36,14 @@ await writeFile(
   `const BUILD='${build}';
 const CACHE='gradeviewer-'+BUILD;
 const ASSETS=${JSON.stringify(assets)};
+const ASSET_SET=new Set(ASSETS);
+let cachePromise;
+function openAppCache() {
+  return (cachePromise ??= caches.open(CACHE).catch(err => {
+    cachePromise = undefined;
+    throw err;
+  }));
+}
 const clientBuilds = new Map();
 async function cleanupCaches(build) {
   const clients = await self.clients.matchAll({type:'window',includeUncontrolled:true});
@@ -64,7 +72,7 @@ async function cacheAssets() {
       throw new Error('Invalid GradeViewer asset: ' + path);
     return response;
   }));
-  const cache = await caches.open(CACHE);
+  const cache = await openAppCache();
   await Promise.all(ASSETS.map((path, index) => cache.put(path, responses[index])));
 }
 self.addEventListener('install',event=>event.waitUntil(cacheAssets()));
@@ -85,16 +93,16 @@ self.addEventListener('fetch', event => {
       url.pathname.startsWith('/api/') ||
       (url.search && request.mode !== 'navigate')) return;
   if (url.pathname.startsWith('/assets/')) {
-    event.respondWith(caches.open(CACHE)
+    event.respondWith(openAppCache()
       .then(cache => cache.match(request))
       .then(saved => saved || caches.match(request))
       .then(saved => saved || fetch(request)));
   } else if (request.mode === 'navigate') {
-    event.respondWith(caches.open(CACHE)
+    event.respondWith(openAppCache()
       .then(cache => cache.match('/'))
       .then(saved => saved || fetch(request)));
-  } else if (ASSETS.includes(url.pathname)) {
-    event.respondWith(caches.open(CACHE)
+  } else if (ASSET_SET.has(url.pathname)) {
+    event.respondWith(openAppCache()
       .then(cache => cache.match(request))
       .then(saved => saved || fetch(request)));
   }

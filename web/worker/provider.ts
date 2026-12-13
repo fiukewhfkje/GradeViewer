@@ -1,4 +1,5 @@
 import { authorization, type Credentials } from "./crypto";
+const decoder = new TextDecoder();
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -192,13 +193,18 @@ export async function readProvider(
       chunks.push(value);
     }
     try {
-      const b = new Uint8Array(size);
-      let n = 0;
-      for (const chunk of chunks) {
-        b.set(chunk, n);
-        n += chunk.length;
+      let bytes: Uint8Array;
+      if (chunks.length === 1) {
+        bytes = chunks[0];
+      } else {
+        bytes = new Uint8Array(size);
+        let n = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, n);
+          n += chunk.length;
+        }
       }
-      const data = JSON.parse(new TextDecoder().decode(b));
+      const data = JSON.parse(decoder.decode(bytes));
       if (!data || typeof data !== "object" || Array.isArray(data)) throw 0;
       return data;
     } catch {

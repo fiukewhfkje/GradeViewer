@@ -79,13 +79,31 @@ export function aliasRemap(previous: Course, next: Course): Map<string, string> 
   return remap;
 }
 
+function cloneSourceCourse(
+  s: Omit<SourceCourse, "catalog">,
+  assignments: Assignment[],
+): SourceCourse {
+  return {
+    ...s,
+    term: { ...s.term },
+    grade: { ...s.grade },
+    fields: { ...s.fields },
+    categories: s.categories.map((category) => ({ ...category })),
+    assignments: assignments.map((a) => ({
+      ...a,
+      score: { ...a.score },
+      fields: { ...a.fields },
+    })),
+  };
+}
+
 export function resolveGrades(input: SourceCourse[]): SourceCourse[] {
   const rows = input.map((s) => {
     const { catalog: _catalog, ...source } = s;
-    const c = structuredClone({
-      ...source,
-      assignments: deduplicateAssignments(s.assignments, isSchoology(s)),
-    });
+    const c = cloneSourceCourse(
+      source,
+      deduplicateAssignments(s.assignments, isSchoology(s)),
+    );
     if (c.fields.grade_basis === "calculated") {
       delete c.grade.percent;
       delete c.fields.grade_basis;
@@ -181,7 +199,12 @@ export function reconcile(
           title: !hasTitle(a) && hasTitle(saved) ? saved.title : a.title,
         };
       });
-      const history = structuredClone(old?.history ?? []),
+      const history = old?.history
+          ? old.history.map((entry) => ({
+              ...entry,
+              grade: { ...entry.grade },
+            }))
+          : [],
         g = source.grade,
         last = history.at(-1);
       if (

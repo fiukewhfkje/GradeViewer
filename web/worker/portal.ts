@@ -14,9 +14,18 @@ import {
   campusLogin,
   campusHome,
   campusCaptureHome,
+  campusEntryURL,
 } from "./campus-url";
 import { Cookie, CookieJar } from "tough-cookie";
-import { seal, unseal, hash, random, type Envelope } from "./crypto";
+import {
+  seal,
+  unseal,
+  importRootKey,
+  hash,
+  random,
+  utf8ByteLength,
+  type Envelope,
+} from "./crypto";
 import {
   ApiError,
   cancelBody,
@@ -76,6 +85,8 @@ interface PortalConnection {
   lastVerified?: number;
 
   renewalAfter?: number;
+  recoveryExhausted?: boolean;
+  recoveryTransientFailures?: number;
   profileAccount?: string;
   completed?: { attempt: string; firstConnection: boolean };
   closing?: {
@@ -164,7 +175,13 @@ export function browserJar(state: BrowserState, origin: string) {
   return jar;
 }
 
-async function captureCampusSession(browser: PortalBrowser, origin: string) {
+async function captureCampusSession(
+  browser: PortalBrowser,
+  origin: string,
+  waitForProfileMs = 0,
+) {
+  if (waitForProfileMs > 0 && browser.waitForProfile)
+    await browser.waitForProfile(origin, waitForProfileMs).catch(() => {});
   const before = await browser.state();
   if (!browser.studentNumber)
     return { state: before, profileAccount: undefined };
@@ -180,7 +197,6 @@ async function captureCampusSession(browser: PortalBrowser, origin: string) {
           c.value,
           c.domain,
           c.path,
-          c.expires,
           c.httpOnly,
           c.secure,
           c.sameSite,
@@ -237,7 +253,7 @@ export class PortalService {
   }
   constructor(
     protected storage: DurableObjectStorage,
-    protected password: string,
+    protected password: string | CryptoKey,
     protected binding?: PortalBinding,
     protected upstream: Fetcher = fetch,
     protected kind: "campus" | "carmen" = "campus",
@@ -253,6 +269,11 @@ export class PortalService {
   private recordedError?: unknown;
   private lateAcquisition?: Promise<() => Promise<void>>;
   private compatibility?: CarmenCompatibilityAttempt;
+  private cachedKey?: Promise<CryptoKey>;
+  private async key(): Promise<string | CryptoKey> {
+    if (typeof this.password !== "string") return this.password;
+    return (this.cachedKey ??= importRootKey(this.password));
+  }
   private diagnostics(c: PortalConnection) {
     return (c.diagnostics ??= newCarmenDiagnostics(Date.now()));
   }
@@ -356,9 +377,7 @@ export class PortalService {
               }
             }),
     };
-    if (
-      new TextEncoder().encode(JSON.stringify(filtered)).byteLength > 1_000_000
-    )
+    if (utf8ByteLength(JSON.stringify(filtered)) > 1_000_000)
       throw new ApiError(502, "portalTooLarge");
     return filtered;
   }
@@ -419,17 +438,23 @@ export class PortalService {
       onLateSession,
     );
   }
-  private async load(): Promise<PortalStore> {
-    const encrypted = await this.storage.get<Envelope>(`portal-${this.kind}`);
+  private async load(prefetched?: Envelope): Promise<PortalStore> {
+    const hasPrefetched = arguments.length > 0;
+    const [encrypted, initialBudget] = await Promise.all([
+      hasPrefetched
+        ? Promise.resolve(prefetched)
+        : this.storage.get<Envelope>(`portal-${this.kind}`),
+      this.storage.get<BrowserBudget>("portal-browser-budget"),
+    ]);
     let local: PortalStore = { browserMs: 0 };
     if (encrypted) {
       try {
-        local = await unseal<PortalStore>(encrypted, this.password);
+        local = await unseal<PortalStore>(encrypted, await this.key());
       } catch {
         throw new ApiError(409, "portalPasswordChanged");
       }
     }
-    let budget = await this.storage.get<BrowserBudget>("portal-browser-budget");
+    let budget = initialBudget;
     this.savedBudget = budget && JSON.stringify(portalBudget(budget));
     if (!budget) {
       const legacy =
@@ -439,7 +464,7 @@ export class PortalService {
       let used = local;
       if (legacy) {
         try {
-          used = await unseal<PortalStore>(legacy, this.password);
+          used = await unseal<PortalStore>(legacy, await this.key());
         } catch {
           used = {
             browserMs: 540_000,
@@ -463,7 +488,7 @@ export class PortalService {
   }
   private async save(s: PortalStore, cleanupAt = Date.now() + 30_000) {
     const entries: Record<string, unknown> = {
-      [`portal-${this.kind}`]: await seal(s, this.password),
+      [`portal-${this.kind}`]: await seal(s, await this.key()),
     };
     const diagnosticsKey = `${this.kind}-diagnostics`;
     if (s.connection?.diagnostics) {
@@ -523,7 +548,9 @@ export class PortalService {
   }
   async status(prepareSnapshot = false): Promise<PortalStatus> {
     try {
-      const s = await this.load(),
+      const encrypted = await this.storage.get<Envelope>(`portal-${this.kind}`);
+      if (!encrypted) return this.connectionStatus(undefined);
+      const s = await this.load(encrypted),
         c = s.connection;
       const deadline = c?.keepConnected ? c.nextMaintenance : undefined;
       if (
@@ -700,13 +727,22 @@ export class PortalService {
     )
       return;
     if (this.kind === "campus") {
-      if (!c.account || !c.jar || c.renewalAfter !== undefined) return;
+      if (
+        !c.account ||
+        !c.jar ||
+        c.recoveryExhausted ||
+        (c.renewalAfter ?? 0) > Date.now()
+      )
+        return;
     } else if ((c.renewalAfter ?? 0) > Date.now()) return;
     return { entry: c.entry, state: c.state };
   }
-  private async recover(s: PortalStore, c: PortalConnection): Promise<boolean> {
+  private async recover(
+    s: PortalStore,
+    c: PortalConnection,
+  ): Promise<"recovered" | "transient" | "hard"> {
     const target = this.recoveryTarget(c);
-    if (!target) return false;
+    if (!target) return "hard";
     this.resetBudget(s);
     s.recoveryHistory ??= s.renewalMs
       ? [{ at: Date.now(), ms: s.renewalMs }]
@@ -715,7 +751,7 @@ export class PortalService {
       (x) => x.at > Date.now() - 86400000,
     );
     const began = Date.now();
-    if (this.kind === "campus") c.renewalAfter = began;
+    if (this.kind === "campus") c.renewalAfter = began + 30_000;
 
     if (
       s.recoveryHistory.reduce((n, x) => n + x.ms, 0) + 60_000 > 120_000 ||
@@ -725,7 +761,24 @@ export class PortalService {
         stage: "browser",
         ...carmenFailure("portalBrowserBudget"),
       });
-      return false;
+      if (this.kind === "campus") {
+        const nextCount = (c.recoveryTransientFailures ?? 0) + 1;
+        if (nextCount <= 2) {
+          c.recoveryTransientFailures = nextCount;
+          const history = s.recoveryHistory;
+          let waitMs = browserQuotaRetryAfter() * 1000;
+          if (s.browserMs + 60_000 <= 540_000 && history.length > 0) {
+            const oldestNeeded = history[0].at + 86400_000 - Date.now();
+            if (oldestNeeded > 0) waitMs = oldestNeeded;
+          }
+          const delay = Math.max(5 * 60_000, waitMs);
+          c.renewalAfter = Date.now() + delay;
+          c.nextMaintenance = c.renewalAfter;
+          return "transient";
+        }
+        c.recoveryExhausted = true;
+      }
+      return "hard";
     }
     s.recoveryHistory.push({ at: began, ms: 60_000 });
     s.browserMs += 60_000;
@@ -762,7 +815,7 @@ export class PortalService {
         await open.ready(origin);
         const { state, profileAccount: profile } =
           this.kind === "campus" && c.profileAccount
-            ? await captureCampusSession(open, origin)
+            ? await captureCampusSession(open, origin, 5000)
             : { state: await open.state(), profileAccount: undefined };
         const jar = browserJar(state, origin);
         const gradeJar = profile ? browserJar(state, origin) : jar;
@@ -798,6 +851,8 @@ export class PortalService {
       c.needsReconnect = false;
       c.maintenanceFailures = 0;
       delete c.recoveryBlocked;
+      delete c.recoveryExhausted;
+      delete c.recoveryTransientFailures;
       if (this.kind === "campus") delete c.renewalAfter;
       if (c.keepConnected && !c.maintenancePaused)
         c.nextMaintenance = Date.now() + this.maintenanceInterval;
@@ -806,14 +861,18 @@ export class PortalService {
         stage: "browser",
         durationMs: Date.now() - began,
       });
-      return true;
+      return "recovered";
     } catch (error) {
       stopped = true;
-      if (error instanceof PortalBrowserError) {
-        failedSession = error.sessionID;
-        if (!failedSession && !error.acquisitionPending)
-          this.recordBrowserTime(s, began, true, false);
-      }
+      if (error instanceof PortalBrowserError) failedSession = error.sessionID;
+      if (
+        !browser &&
+        !(
+          error instanceof PortalBrowserError &&
+          (error.sessionID || error.acquisitionPending)
+        )
+      )
+        this.recordBrowserTime(s, began, true, false);
       if (error instanceof ApiError && error.code === "portalRateLimited")
         c.cooldown = Math.max(
           c.cooldown ?? 0,
@@ -852,7 +911,38 @@ export class PortalService {
         httpStatus,
         durationMs: Date.now() - began,
       });
-      return false;
+      if (this.kind === "campus") {
+        const transient =
+          step === "unknown" &&
+          [
+            "browserUnavailable",
+            "recoveryTimedOut",
+            "portalUnavailable",
+            "portalTimeout",
+            "portalRateLimited",
+            "portalBrowserRateLimited",
+            "campusMaintenance",
+            "portalBrowserBudget",
+            "portalBrowserDailyLimit",
+          ].includes(code);
+        if (transient) {
+          const nextCount = (c.recoveryTransientFailures ?? 0) + 1;
+          if (nextCount <= 2) {
+            c.recoveryTransientFailures = nextCount;
+            const delay = Math.max(
+              5 * 60_000,
+              error instanceof ApiError && error.retryAfter
+                ? error.retryAfter * 1000
+                : 0,
+            );
+            c.renewalAfter = Date.now() + delay;
+            c.nextMaintenance = c.renewalAfter;
+            return "transient";
+          }
+        }
+        c.recoveryExhausted = true;
+      }
+      return "hard";
     } finally {
       stopped = true;
       clearTimeout(timer);
@@ -880,8 +970,25 @@ export class PortalService {
     const s = await this.load(),
       c = s.connection;
     if (c?.closing) {
+      const wasRecovery = !!c.closing.recovery;
       this.resetBudget(s);
       await this.close(s);
+      if (
+        this.kind === "campus" &&
+        !c.closing &&
+        wasRecovery &&
+        c.maintenancePaused &&
+        c.keepConnected &&
+        !c.needsReconnect &&
+        c.account &&
+        c.jar
+      ) {
+        delete c.maintenancePaused;
+        c.nextMaintenance = Math.max(
+          Date.now(),
+          c.renewalAfter ?? Date.now() + this.maintenanceInterval,
+        );
+      }
       await this.save(s);
       return;
     }
@@ -926,6 +1033,8 @@ export class PortalService {
         c.lastKeepalive = Date.now();
         c.maintenanceFailures = 0;
         c.needsReconnect = false;
+        delete c.recoveryExhausted;
+        delete c.recoveryTransientFailures;
         c.nextMaintenance = Date.now() + this.maintenanceInterval;
       } catch (error) {
         this.failure(c, error);
@@ -933,12 +1042,20 @@ export class PortalService {
           c.cooldown = Date.now() + (error.retryAfter ?? 60) * 1000;
         if (
           error instanceof ApiError &&
-          error.code === "portalSignInRequired" &&
-          (await this.recover(s, c))
+          error.code === "portalSignInRequired"
         ) {
-          identityVerified = false;
-          c.lastKeepalive = Date.now();
-          return;
+          const outcome = await this.recover(s, c);
+          if (outcome === "recovered") {
+            identityVerified = false;
+            c.lastKeepalive = Date.now();
+            return;
+          }
+          if (this.kind === "campus" && outcome === "transient") {
+            identityVerified = false;
+            c.needsReconnect = false;
+            if (c.closing) delete c.nextMaintenance;
+            return;
+          }
         }
         c.maintenanceFailures = Math.min((c.maintenanceFailures ?? 0) + 1, 3);
         if (
@@ -1152,7 +1269,7 @@ export class PortalService {
               /^\/(login|saml2|SAML2)(?:\/|$)/i.test(target.pathname)) ||
             target.origin === "https://webauth.service.ohio-state.edu"
           : target.origin === u.origin &&
-            /^\/campus\/(?:SSO(?:\/|$)|verify(?:[/.]|$)|portal\/(?:students\/[\w-]+\.jsp|(?:login|signin|index)(?:\.jsp)?\/?$))/.test(
+            /^\/campus\/(?:SSO(?:\/|$)|saml(?:\/|$)|verify(?:[/.]|$)|portal\/(?:students\/[\w-]+\.jsp|(?:login|signin|index)(?:\.jsp)?\/?$)|nav-wrapper\/.*\/(?:login|signin)(?:\/|$))/i.test(
               target.pathname,
             ))
       )
@@ -1666,6 +1783,15 @@ export class PortalService {
           const targets = await this.captureBrowser(c, () =>
             boundedBrowser(this.binding!.devtools.listTargets(p.id), 5000),
           );
+          const observedEntry = [...targets]
+            .reverse()
+            .filter((t) => t.type === "page")
+            .map((t) => campusEntryURL(t.url))
+            .find(Boolean);
+          if (observedEntry)
+            await this.storage
+              .put("portal-campus-entry", observedEntry)
+              .catch(() => {});
           home = [...targets]
             .reverse()
             .filter((t) => t.type === "page")
@@ -1736,7 +1862,9 @@ export class PortalService {
             await this.read(candidate, this.summaryPath, gradeJar),
           );
           const retained = this.retainState(state, portal);
-          const entry = await this.storage.get<string>("portal-campus-entry");
+          const entry =
+            (await this.storage.get<string>("portal-campus-entry")) ??
+            (await browser.ssoEntry?.(origin).catch(() => undefined));
           if (entry && new URL(entry).origin === origin) c.entry = entry;
           const firstConnection = !c.account;
           c.portal = portal;
@@ -1749,6 +1877,8 @@ export class PortalService {
           c.maintenanceFailures = 0;
           delete c.maintenancePaused;
           delete c.renewalAfter;
+          delete c.recoveryExhausted;
+          delete c.recoveryTransientFailures;
           delete c.recoveryBlocked;
           this.startMaintenance(c);
           this.event(c, "connected", {
@@ -1799,6 +1929,8 @@ export class PortalService {
       try {
         fresh = await this.fetch(c);
         c.needsReconnect = false;
+        delete c.recoveryExhausted;
+        delete c.recoveryTransientFailures;
       } catch (error) {
         if (
           !(error instanceof ApiError) ||
@@ -1807,7 +1939,11 @@ export class PortalService {
           throw error;
         c.needsReconnect = true;
         this.failure(c, error);
-        if (this.kind === "campus" || !(await this.recover(s, c))) throw error;
+        if (
+          this.kind === "campus" ||
+          (await this.recover(s, c)) !== "recovered"
+        )
+          throw error;
         fresh = await this.fetch(c);
       }
       if (this.kind === "carmen" && action !== "snapshot")
@@ -1944,7 +2080,6 @@ export class PortalService {
           const queued =
             this.kind === "campus" &&
             error.code === "portalSignInRequired" &&
-            this.failureContext(error).stage !== "assignments" &&
             this.recoveryTarget(c);
           c.needsReconnect = !queued;
           if (queued) c.nextMaintenance = Date.now();
