@@ -8,7 +8,7 @@ Compared with `218af9f`, the median time from navigation to a populated, laid-ou
 
 IC can recover a missed district sign-in URL, recognize an expired session during assignment reads, retry transient recovery failures within limits and resume maintenance after delayed browser cleanup. Providers retain the earliest shared alarm. The cause of a particular district logout remains unverified.
 
-Local production build, strict unused-code check, 502 tests, 47 full browser checks each in Chromium and WebKit, 14 client regressions and Wrangler dry-run passed. No live provider, physical device, deployment or publication.
+Local production build, strict unused-code check, 502 tests, 47 full browser checks each in Chromium and WebKit, 14 client regressions and Wrangler dry-run passed. The visibility test now waits for the assignment menu to close before opening course options. That check passed again in both browsers. No live provider, physical device, deployment or publication.
 
 ## Local correctness review · December 13, 2026
 
