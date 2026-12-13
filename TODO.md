@@ -1,5 +1,7 @@
 # Open acceptance and follow-up work
 
+- [ ] **Older Schoology classes** — If this recurs, confirm whether the section was previously hidden and whether its grading period spans the current date. Check for missing dates and changed section IDs before changing the mixed-schedule rule. Keep existing hide choices intact.
+
 - [ ] **Session expiry and mixed schedules on phones** — Verify that an open course locks on return after session expiry, that semester-only classes appear alongside quarters, and that date-only Campus chart events match the portal after refresh. Local synthetic checks cover these cases without district access.
 
 - [ ] **Faster updates and app data reset:** measure prebuilt rollout across more personal Cloudflare build environments. For unusually slow rollouts, compare the update commit, Worker version creation, and activation times, then check build logs and Cloudflare incident history. Headless Chromium verified reset and first-password onboarding on a disposable alternate Worker before and after the v0.3.0 rollback. The reported issues on an independent copy still need verification on that copy.

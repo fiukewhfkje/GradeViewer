@@ -1,5 +1,11 @@
 # Project status
 
+## Stable v0.3.4 · December 13, 2026
+
+Release `16c786f` ships the performance and correctness changes below. The signed manifest, archive checksum and file hashes verified. Both Workers served build `687b2efa0dca0c6f` with matching assets and locked anonymous status. Chromium and WebKit passed the calculator and session-expiry checks on both using synthetic data. A Chromium replay on the alternate origin loaded the v0.3.3 frontend, triggered an update check with an online event and retained the synthetic unlock and What-if edit through **Reload to update**.
+
+The owner reported seeing older Schoology classes again and hid them. In the replay, a graded semester starting in 2024 and ending in 2027 appeared alongside a current quarter after updating. A semester that ended in 2024 and an explicitly hidden active section stayed off the roster. The actual course dates and cause remain unverified.
+
 ## Local performance and Infinite Campus review · December 13, 2026
 
 Cached startup reads grades separately from Schoology metadata. The browser rechecks state after acquiring the refresh lock. Parsing, reconciliation, local edits and Worker session processing do less repeated work. Graphs and dialogs stay in the initial bundle because a deferred graph prototype added about 300 ms to the first course open. Compressed entry JavaScript decreased from 143.2 to 140.3 kB. Total compressed JavaScript across all chunks grew to 147.9 kB.
