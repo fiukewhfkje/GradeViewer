@@ -5,7 +5,6 @@ import {
   type ApiResult,
   type Status,
 } from "./api";
-import type { PortalSnapshot } from "./portal-refresh";
 import {
   type SourceCourse,
   type SavedState,
@@ -26,114 +25,21 @@ import {
 } from "./core/parser";
 import { reconcile } from "./core/reconcile";
 import * as repository from "./repository";
-type Page = { data: Row; next: boolean; owners?: Record<string, string> };
-type ReadResult = ApiResult<Page>;
-export interface SnapshotStart {
-  scan: string;
-  account: string;
-  revision?: string;
-  roots?: { sections: Page; grades: ReadResult };
-  reused?: string[];
-  prefetched?: {
-    jobs: { resource: string; section: string }[];
-    results: ReadResult[];
-  };
-}
-export type RefreshScope =
-  "active" | "all" | "campus" | "carmen" | "schoology-only";
-export interface RefreshStart {
-  status: Status;
-  schoology?: ApiResult<SnapshotStart>;
-  campus?: ApiResult<PortalSnapshot>;
-  carmen?: ApiResult<PortalSnapshot>;
-}
-function snapshotRequest(
-  previous: SavedState,
-  cacheAccount?: string,
-  credentials?: { key: string; secret: string },
-  refreshMetadata = false,
-) {
-  const reuse =
-    !credentials && !refreshMetadata
-      ? Object.entries(previous.metadata ?? {})
-          .filter(
-            ([, cached]) =>
-              cached.account === previous.account &&
-              Date.now() - cached.fetched < 5 * 60000,
-          )
-          .map(([id]) => id)
-          .slice(0, 32)
-      : [];
-  const sectionsWithScales = new Set(
-    previous.courses
-      .filter((c) => c.fields.reported_scale_id)
-      .map((c) => c.fields.section_id),
-  );
-  const metadataJobs = Object.entries(previous.metadata ?? {})
-    .filter(
-      ([, cached]) =>
-        cached.account === (cacheAccount ?? previous.account) &&
-        (refreshMetadata || Date.now() - cached.fetched >= 5 * 60000),
-    )
-    .flatMap(([section]) =>
-      [
-        "section",
-        "items",
-        "categories",
-        "periods",
-        ...(sectionsWithScales.has(section) ? ["scales"] : []),
-      ].map((resource) => ({ resource, section })),
-    );
-  return {
-    metadataJobs,
-    body: {
-      ...credentials,
-      refreshMetadata,
-      includeRoots: true,
-      reuse,
-      prefetch: metadataJobs.slice(0, 32),
-      prefetchMetadata: true,
-    },
-  };
-}
-
-export async function beginRefresh(
-  previous: SavedState,
-  manual = false,
-  scope: RefreshScope = "active",
-  expectedGeneration?: number,
-): Promise<RefreshStart> {
-  const provider =
-    scope === "campus" || scope === "carmen"
-      ? scope
-      : scope === "active" && previous.primaryLms === "carmen"
-        ? "carmen"
-        : "schoology";
-  const body =
-    provider === "schoology"
-      ? snapshotRequest(previous, previous.account, undefined, manual).body
-      : {};
-  const generation = expectedGeneration ?? (await repository.generation());
-  try {
-    const started = await api<RefreshStart>("refresh/start", {
-      ...body,
-      provider,
-      previousAccount: previous.account,
-      includeCampus: provider === "schoology" && scope !== "schoology-only",
-    });
-    for (const result of [started.schoology, started.campus, started.carmen])
-      if (result?.ok) result.generation = generation;
-    return started;
-  } catch (error) {
-    if (
-      !(error instanceof RequestError) ||
-      (![404, 405].includes(error.status ?? 0) &&
-        error.code !== "unlockRequired")
-    )
-      throw error;
-    return { status: await api<Status>("status") };
-  }
-}
+import {
+  snapshotRequest,
+  beginRefresh,
+  type Page,
+  type ReadResult,
+  type SnapshotStart,
+  type RefreshScope,
+  type RefreshStart,
+} from "./refresh-start";
+export {
+  beginRefresh,
+  type SnapshotStart,
+  type RefreshScope,
+  type RefreshStart,
+};
 
 export async function readSnapshot(
   ...args: Parameters<typeof readSnapshotWithCooldown>
@@ -148,13 +54,14 @@ export async function readSnapshotWithCooldown(
   refreshMetadata = false,
   initial?: ApiResult<SnapshotStart>,
   expectedGeneration?: number,
+  preloadedMetadata?: Promise<SavedState["metadata"]> | SavedState["metadata"],
 ): Promise<{ state: SavedState; cooldown?: number }> {
   const startGeneration =
     (initial?.ok ? initial.generation : undefined) ??
     expectedGeneration ??
     (await repository.generation());
   if (status.schoologyConnected === false && !credentials) {
-    const latest = await repository.load();
+    const latest = await repository.loadActive();
     const base =
       latest.account === status.account
         ? latest
@@ -173,6 +80,11 @@ export async function readSnapshotWithCooldown(
       },
     );
     return { state };
+  }
+  if (previous.metadata === undefined && preloadedMetadata !== undefined) {
+    const loadedMetadata = await preloadedMetadata;
+    if (loadedMetadata !== undefined)
+      previous = { ...previous, metadata: loadedMetadata };
   }
   const { metadataJobs, body } = snapshotRequest(
     previous,
@@ -212,6 +124,7 @@ export async function readSnapshotWithCooldown(
       ),
     );
   }
+  let didNetworkCall = !initial;
   let preservePending = false;
   const gradeOwners: Record<string, string> = {};
   const prefetched = new Map<string, ReadResult>();
@@ -230,6 +143,7 @@ export async function readSnapshotWithCooldown(
         Number(a.resource === "scales") - Number(b.resource === "scales"),
     );
     for (let offset = 0; offset < jobs.length; offset += 32) {
+      didNetworkCall = true;
       const chunk = jobs.slice(offset, offset + 32);
       const { results } = await api<{ results: ReadResult[] }>(
         "scan/read-batch",
@@ -262,7 +176,8 @@ export async function readSnapshotWithCooldown(
           const cached = !next && prefetched.get(key);
           if (cached) {
             prefetched.delete(key);
-            if (!cached.ok && cached.error === "batchDeferred")
+            if (!cached.ok && cached.error === "batchDeferred") {
+              didNetworkCall = true;
               response = await api("scan/read", {
                 scan,
                 resource,
@@ -270,14 +185,15 @@ export async function readSnapshotWithCooldown(
                 extra,
                 next,
               });
-            else if (!cached.ok)
+            } else if (!cached.ok)
               throw new RequestError(
                 cached.error,
                 cached.retryAfter,
                 cached.status,
               );
             else response = cached.value;
-          } else
+          } else {
+            didNetworkCall = true;
             response = await api("scan/read", {
               scan,
               resource,
@@ -285,6 +201,7 @@ export async function readSnapshotWithCooldown(
               extra,
               next,
             });
+          }
           break;
         } catch (e) {
           if (
@@ -396,26 +313,34 @@ export async function readSnapshotWithCooldown(
         Number(!previous.metadata?.[a.id]) - Number(!previous.metadata?.[b.id]),
     );
     const selectedBatches: { id: string; match: Row; owner: string }[] = [];
-    const fingerprints = new Map<string, string>();
-    const candidates: string[] = [],
-      reused = new Set<string>();
+    const candidateRows: { id: string; match: Row; owner: string }[] = [];
     for (const { id, match } of batches) {
       if (!match) continue;
       const owner = nonempty(match.section_id);
       if (!owner) throw new Error("malformed");
       if (seen.has(owner)) continue;
       seen.add(owner);
-      selectedBatches.push({ id, match, owner });
-      const fingerprint = await fingerprintGrade(match),
-        cached = previous.metadata?.[id];
-      fingerprints.set(id, fingerprint);
+      const entry = { id, match, owner };
+      selectedBatches.push(entry);
+      const cached = previous.metadata?.[id];
       if (
         !credentials &&
         !refreshMetadata &&
         cached?.account === account &&
-        cached.fingerprint === fingerprint &&
         Date.now() - cached.fetched < 5 * 60000
       )
+        candidateRows.push(entry);
+    }
+    const fingerprintPairs = await Promise.all(
+      selectedBatches.map(
+        async ({ id, match }) => [id, await fingerprintGrade(match)] as const,
+      ),
+    );
+    const fingerprints = new Map(fingerprintPairs);
+    const candidates: string[] = [],
+      reused = new Set<string>();
+    for (const { id } of candidateRows) {
+      if (previous.metadata?.[id]?.fingerprint === fingerprints.get(id))
         candidates.push(id);
     }
     for (const id of candidates) if (startedReuse.has(id)) reused.add(id);
@@ -424,6 +349,7 @@ export async function readSnapshotWithCooldown(
     for (let offset = 0; offset < remaining.length; offset += 32) {
       const sections = remaining.slice(offset, offset + 32);
       try {
+        didNetworkCall = true;
         await api("scan/reuse", { scan, sections });
         sections.forEach((id) => reused.add(id));
       } catch {}
@@ -445,7 +371,7 @@ export async function readSnapshotWithCooldown(
         metadata[id] = cached;
         payloads.push({
           p: {
-            ...structuredClone(cached.payload),
+            ...cached.payload,
             grades: { section: [match] },
             owner,
             fetched: Date.now(),
@@ -511,7 +437,10 @@ export async function readSnapshotWithCooldown(
             undefined,
             true,
           );
-          metadata[enrollment].payload.scales = p.scales;
+          metadata[enrollment] = {
+            ...metadata[enrollment],
+            payload: { ...metadata[enrollment].payload, scales: p.scales },
+          };
           parsed = parseSection(p);
         } catch {
           for (const c of parsed) {
@@ -662,11 +591,26 @@ export async function readSnapshotWithCooldown(
               old.fields.title_lookup_retry_after;
         }
     }
-    const latest = await repository.load();
+    const latest =
+      didNetworkCall || !previous.account || previous.account !== account
+        ? await repository.loadActive()
+        : previous;
     const preserved =
       latest.account === account
         ? repository.schoologyState(latest, schoologyAccount)
         : previous;
+    const prevKeys = previous.metadata ? Object.keys(previous.metadata) : [];
+    const metadataUnchanged =
+      !credentials &&
+      !refreshMetadata &&
+      latest.account === account &&
+      previous.account === account &&
+      previous.metadata !== undefined &&
+      prevKeys.length > 0 &&
+      selectedBatches.length === prevKeys.length &&
+      selectedBatches.every(
+        ({ id }) => reused.has(id) && metadata[id] === previous.metadata![id],
+      );
     const next: SavedState = {
       ...preserved,
       primaryLms:
@@ -686,6 +630,7 @@ export async function readSnapshotWithCooldown(
       scan,
       generation: startGeneration,
       schoologyAccount,
+      metadataUnchanged,
     });
     try {
       await api("scan/commit", { scan });
@@ -701,6 +646,7 @@ export async function readSnapshotWithCooldown(
       provider: "schoology",
       schoologyAccount,
       scan,
+      metadataUnchanged,
     });
     void navigator.storage?.persist?.().catch(() => {});
     return { state: active, cooldown };

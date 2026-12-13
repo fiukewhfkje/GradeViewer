@@ -7,26 +7,17 @@ import {
 } from "./api";
 import type { SavedState, SourceCourse } from "./core/model";
 import * as repository from "./repository";
+import {
+  isRecord,
+  portalDisconnected,
+  validPortalStatus,
+} from "./portal-status";
+export { portalDisconnected, validPortalStatus };
 export interface PortalSnapshot {
   account: string;
   courses: SourceCourse[];
 }
-const record = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
-export function validPortalStatus(status: unknown): status is PortalStatus {
-  return (
-    record(status) &&
-    typeof status.connected === "boolean" &&
-    typeof status.needsReconnect === "boolean" &&
-    Array.isArray(status.selected) &&
-    status.selected.every((id) => typeof id === "string" && !!id)
-  );
-}
-export function portalDisconnected(status?: PortalStatus) {
-  return (
-    validPortalStatus(status) && !status.connected && !status.needsReconnect
-  );
-}
+const record = isRecord;
 const finite = (value: unknown) =>
   value === undefined || (typeof value === "number" && Number.isFinite(value));
 const optionalString = (value: unknown) =>
@@ -149,5 +140,9 @@ export async function refreshCampus(
     },
   );
   if (!next) throw new Error("accountChanged");
-  return next;
+  return next.metadata === undefined &&
+    previous.metadata !== undefined &&
+    next.account === previous.account
+    ? { ...next, metadata: previous.metadata }
+    : next;
 }

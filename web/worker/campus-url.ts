@@ -72,3 +72,13 @@ export function campusCaptureHome(input: string) {
   if (portal && !new URL(input).pathname.startsWith("/campus/SSO/"))
     return portal;
 }
+export function campusEntryURL(input: string): string | undefined {
+  if (!observedCampusPortal(input)) return undefined;
+  const u = new URL(input);
+  if (!/^\/campus\/SSO\//.test(u.pathname)) return undefined;
+  const config = u.searchParams.get("configID");
+  u.search = "";
+  u.hash = "";
+  if (config && /^\d+$/.test(config)) u.searchParams.set("configID", config);
+  return u.href;
+}

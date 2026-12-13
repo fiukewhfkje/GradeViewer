@@ -6,6 +6,8 @@ import {
   random,
   seal,
   unseal,
+  importRootKey,
+  utf8ByteLength,
   passwordVerifier,
   type Credentials,
   type Envelope,
@@ -144,9 +146,18 @@ function validNewPassword(password: unknown): password is string {
     !!password.trim()
   );
 }
-function metadataReady(scan: Scan, section: string) {
+function metadataReady(scan: Scan, section: string, doneSet?: Set<string>) {
+  const suffix = ":" + section + ":";
+  if (doneSet) {
+    return (
+      doneSet.has("section" + suffix) &&
+      doneSet.has("items" + suffix) &&
+      doneSet.has("categories" + suffix) &&
+      doneSet.has("periods" + suffix)
+    );
+  }
   return ["section", "items", "categories", "periods"].every((r) =>
-    scan.done.includes(r + ":" + section + ":"),
+    scan.done.includes(r + suffix),
   );
 }
 function reusableMetadata(
@@ -173,22 +184,24 @@ function reuseMetadata(scan: Scan, vault: Vault, section: string) {
   scan.reused.push(section);
 }
 function snapshotReady(scan: Scan) {
-  const complete = (r: string, s = "") => scan.done.includes(r + ":" + s + ":");
-  return (
-    complete("sections") &&
-    scan.sections.every(
-      (s) =>
-        (scan.owners[s] === "empty" && complete("grades", s)) ||
-        (Object.entries(scan.owners).some(
-          ([enrollment, owner]) =>
-            owner === (scan.owners[s] ?? s) &&
-            metadataReady(scan, enrollment) &&
-            ((complete("grades") && owner === enrollment) ||
-              complete("grades", enrollment)),
-        ) &&
-          (scan.owners[s] !== undefined ||
-            scan.done.includes("gradesDenied:" + s))),
+  const doneSet = new Set(scan.done);
+  const complete = (r: string, s = "") => doneSet.has(r + ":" + s + ":");
+  if (!complete("sections")) return false;
+  const readyByOwner = new Set<string>();
+  for (const [enrollment, owner] of Object.entries(scan.owners)) {
+    if (
+      !readyByOwner.has(owner) &&
+      metadataReady(scan, enrollment, doneSet) &&
+      ((complete("grades") && owner === enrollment) ||
+        complete("grades", enrollment))
     )
+      readyByOwner.add(owner);
+  }
+  return scan.sections.every(
+    (s) =>
+      (scan.owners[s] === "empty" && complete("grades", s)) ||
+      (readyByOwner.has(scan.owners[s] ?? s) &&
+        (scan.owners[s] !== undefined || doneSet.has("gradesDenied:" + s))),
   );
 }
 type PreReadBody =
@@ -266,6 +279,8 @@ export class CredentialVault {
   private updateDispatchRunning = false;
   private portalAcquisitions = new Set<"campus" | "carmen">();
   private managedVaultKey?: string;
+  private cachedRootKey?: { secret: string; key: CryptoKey };
+  private cachedPasswordHash?: { secret: string; hash: string };
   constructor(
     private ctx: DurableObjectState,
     private env: Env,
@@ -275,6 +290,27 @@ export class CredentialVault {
     const key = this.managedVaultKey ?? this.env.APP_PASSWORD;
     if (!key) throw new ApiError(503, "deploymentPasswordRequired");
     return key;
+  }
+  private async vaultHash() {
+    const secret = this.vaultKey();
+    if (this.cachedPasswordHash?.secret === secret)
+      return this.cachedPasswordHash.hash;
+    const digest = await hash(secret);
+    this.cachedPasswordHash = { secret, hash: digest };
+    return digest;
+  }
+  private async resolveRootKey() {
+    const secret = this.vaultKey();
+    if (this.cachedRootKey?.secret === secret) return this.cachedRootKey.key;
+    const key = await importRootKey(secret);
+    this.cachedRootKey = { secret, key };
+    return key;
+  }
+  private currentRootKey(): string | CryptoKey {
+    const secret = this.vaultKey();
+    return this.cachedRootKey?.secret === secret
+      ? this.cachedRootKey.key
+      : secret;
   }
   private async loadManagedKey(method: "GET" | "POST" | "PUT" = "GET") {
     if (this.managedVaultKey && method !== "PUT") return this.managedVaultKey;
@@ -330,6 +366,8 @@ export class CredentialVault {
       await tx.put("vault", { ...initial(), ownerManaged: true, resetId, setupClaim: session });
     });
     this.managedVaultKey = undefined;
+    this.cachedRootKey = undefined;
+    this.cachedPasswordHash = undefined;
     // A retry of password setup rotates the key even if this cleanup failed.
     await this.env.VAULT.get(this.env.VAULT.idFromName(keyObjectName))
       .fetch(keyAddress, { method: "DELETE" })
@@ -351,8 +389,10 @@ export class CredentialVault {
     );
   }
   private async revokePortalSignIns() {
-    const campus = await this.portals("campus").revokeSignIn();
-    const carmen = await this.portals("carmen").revokeSignIn();
+    const [campus, carmen] = await Promise.all([
+      this.portals("campus").revokeSignIn(),
+      this.portals("carmen").revokeSignIn(),
+    ]);
     return campus.pendingCleanup || carmen.pendingCleanup;
   }
   protected portals(
@@ -362,7 +402,7 @@ export class CredentialVault {
     const waitUntil = this.ctx.waitUntil?.bind(this.ctx);
     return new PortalService(
       this.ctx.storage,
-      this.vaultKey(),
+      this.currentRootKey(),
       this.env.BROWSER,
       upstream,
       kind,
@@ -579,7 +619,7 @@ export class CredentialVault {
       );
     const credentials =
       verifiedCredentials ??
-      (await unseal<Credentials>(scan.credentials, this.vaultKey()));
+      (await unseal<Credentials>(scan.credentials, this.currentRootKey()));
     let data: Record<string, unknown>;
     try {
       data = prefetched ?? (await readProvider(path, credentials, upstream));
@@ -603,39 +643,71 @@ export class CredentialVault {
     }
     if (resource === "grades" && section && list!.length === 0)
       scan.owners[section] = "empty";
-    if (resource === "grades")
+    if (resource === "grades") {
+      const sectionSet = section ? undefined : new Set(scan.sections);
+      const fingerprintJobs: Array<{ id: string; promise: Promise<string> }> = [];
       for (const row of list!) {
         const id = String(row.section_id ?? "");
         if (!validID(id) || row.period === undefined)
           throw new ApiError(502, "malformedProvider");
         if (section) {
           scan.owners[section] = id;
-          scan.fingerprints[section] = await hash(JSON.stringify(row));
-        } else if (scan.sections.includes(id)) {
+          fingerprintJobs.push({ id: section, promise: hash(JSON.stringify(row)) });
+        } else if (sectionSet!.has(id)) {
           scan.owners[id] = id;
-          scan.fingerprints[id] = await hash(JSON.stringify(row));
+          fingerprintJobs.push({ id, promise: hash(JSON.stringify(row)) });
         }
       }
+      if (fingerprintJobs.length) {
+        const digests = await Promise.all(
+          fingerprintJobs.map((job) => job.promise),
+        );
+        for (let i = 0; i < fingerprintJobs.length; i++)
+          scan.fingerprints[fingerprintJobs[i].id] = digests[i];
+      }
+    }
 
     if (resource === "grades" && !section && !scan.freshMetadata) {
+      const bySection = new Map<string, Record<string, unknown>[]>();
+      for (const row of list!) {
+        const sid = String(row.section_id);
+        let group = bySection.get(sid);
+        if (!group) {
+          group = [];
+          bySection.set(sid, group);
+        }
+        group.push(row);
+      }
+      const linkJobs: Array<{
+        enrollment: string;
+        owner: string;
+        promise: Promise<string>;
+      }> = [];
       for (const enrollment of scan.sections) {
         if (scan.owners[enrollment]) continue;
         const link = vault.gradeLinks?.[enrollment];
-        const matches = list!.filter(
-          (row) => String(row.section_id) === link?.owner,
-        );
+        const matches = link ? bySection.get(link.owner) : undefined;
         if (
           link?.account === scan.account &&
           link.expires > now &&
-          matches.length === 1
+          matches?.length === 1
         ) {
-          scan.owners[enrollment] = link.owner;
-          scan.fingerprints[enrollment] = await hash(
-            JSON.stringify(matches[0]),
-          );
-          scan.done.push("grades:" + enrollment + ":");
+          linkJobs.push({
+            enrollment,
+            owner: link.owner,
+            promise: hash(JSON.stringify(matches[0])),
+          });
+        }
+      }
+      if (linkJobs.length) {
+        const digests = await Promise.all(linkJobs.map((job) => job.promise));
+        for (let i = 0; i < linkJobs.length; i++) {
+          const job = linkJobs[i];
+          scan.owners[job.enrollment] = job.owner;
+          scan.fingerprints[job.enrollment] = digests[i];
+          scan.done.push("grades:" + job.enrollment + ":");
           scan.cachedOwners ??= [];
-          scan.cachedOwners.push(enrollment);
+          scan.cachedOwners.push(job.enrollment);
         }
       }
     }
@@ -668,7 +740,7 @@ export class CredentialVault {
       );
     const credentials =
       verifiedCredentials ??
-      (await unseal<Credentials>(scan.credentials, this.vaultKey()));
+      (await unseal<Credentials>(scan.credentials, this.currentRootKey()));
 
     const [sectionResult, gradeResult] = await Promise.allSettled([
       readProvider(
@@ -735,7 +807,7 @@ export class CredentialVault {
     }
     const value = { sections, grades };
     const remainingBytes =
-      4_000_000 - new TextEncoder().encode(JSON.stringify(value)).byteLength;
+      4_000_000 - utf8ByteLength(JSON.stringify(value));
     if (remainingBytes < 0) throw new ApiError(502, "providerTooLarge");
     Object.assign(scan, staged);
     return { value, remainingBytes };
@@ -785,7 +857,7 @@ export class CredentialVault {
       now < vault.cooldown
         ? undefined
         : (verifiedCredentials ??
-          (await unseal<Credentials>(scan.credentials, this.vaultKey())));
+          (await unseal<Credentials>(scan.credentials, this.currentRootKey())));
     const results: unknown[] = new Array(jobs.length);
 
     const required = jobs.flatMap((j, i) =>
@@ -843,9 +915,9 @@ export class CredentialVault {
           };
         }
         if (result.ok || staged.done.length) {
-          const bytes = new TextEncoder().encode(
+          const bytes = utf8ByteLength(
             JSON.stringify(result.ok ? result.value : result),
-          ).byteLength;
+          );
           if (responseBytes + bytes > responseBudget) {
             results[index] = {
               ok: false,
@@ -924,7 +996,7 @@ export class CredentialVault {
       try {
         credentials = await unseal<Credentials>(
           vault.credentials,
-          this.vaultKey(),
+          this.currentRootKey(),
         );
       } catch {
         throw new ApiError(409, "reenterSchoologyKeys");
@@ -952,7 +1024,7 @@ export class CredentialVault {
       credentials:
         b.key === undefined && vault.credentials && vault.account === account
           ? vault.credentials
-          : await seal(credentials, this.vaultKey()),
+          : await seal(credentials, this.currentRootKey()),
       sections: [],
       owners: {},
       done: [],
@@ -990,21 +1062,26 @@ export class CredentialVault {
       for (const section of scan.sections)
         if (!scan.owners[section]) add("grades", section);
 
-      for (const section of scan.sections)
+      const doneSet = new Set(scan.done);
+      const sectionSet = new Set(scan.sections);
+      const ownerCounts = new Map<string, number>();
+      for (const owner of Object.values(scan.owners))
+        ownerCounts.set(owner, (ownerCounts.get(owner) ?? 0) + 1);
+      for (const section of scan.sections) {
+        const owner = scan.owners[section];
         if (
-          scan.owners[section] &&
-          scan.owners[section] !== "empty" &&
-          !metadataReady(scan, section) &&
-          Object.values(scan.owners).filter(
-            (owner) => owner === scan.owners[section],
-          ).length === 1
+          owner &&
+          owner !== "empty" &&
+          !metadataReady(scan, section, doneSet) &&
+          ownerCounts.get(owner) === 1
         )
           for (const resource of ["section", "items", "categories", "periods"])
             add(resource, section);
+      }
       for (const job of prefetch)
         if (
-          scan.sections.includes(job.section) &&
-          !scan.done.includes(job.resource + ":" + job.section + ":")
+          sectionSet.has(job.section) &&
+          !doneSet.has(job.resource + ":" + job.section + ":")
         )
           add(job.resource, job.section);
       const selected = [...jobs.values()]
@@ -1042,27 +1119,27 @@ export class CredentialVault {
     session: string,
     refresh?: { kind: "campus" | "carmen"; service: PortalService },
   ) {
-    const campus = authenticated
-      ? await (refresh?.kind === "campus"
-          ? refresh.service.status(true)
-          : this.portals().status())
-      : undefined;
-    const carmen = authenticated
-      ? await (refresh?.kind === "carmen"
-          ? refresh.service.status(true)
-          : this.portals("carmen").status())
-      : undefined;
+    const [campus, carmen, visibility, updateDispatch] = authenticated
+      ? await Promise.all([
+          refresh?.kind === "campus"
+            ? refresh.service.status(true)
+            : this.portals().status(),
+          refresh?.kind === "carmen"
+            ? refresh.service.status(true)
+            : this.portals("carmen").status(),
+          vault.account && vault.credentials
+            ? this.visibility(vault).catch(() => undefined)
+            : Promise.resolve(undefined),
+          this.updateInfo(),
+        ])
+      : [undefined, undefined, undefined, undefined];
     if (carmen?.connected && !vault.workspace)
       vault.workspace = vault.account ?? "workspace:" + random();
 
-    const visibility =
-      authenticated && vault.account && vault.credentials
-        ? await this.visibility(vault).catch(() => undefined)
-        : undefined;
     return {
       ...(visibility ? { schoologyVisibility: visibility } : {}),
       ...(authenticated
-        ? { portals: { campus, carmen }, updateDispatch: await this.updateInfo() }
+        ? { portals: { campus, carmen }, updateDispatch }
         : {}),
       authenticated,
       resetId: vault.resetId,
@@ -1139,7 +1216,7 @@ export class CredentialVault {
     if (repository)
       return new GitHubUpdateAuth(
         this.ctx.storage,
-        this.vaultKey(),
+        this.currentRootKey(),
         repository,
         githubUpdateApp,
         this.upstream,
@@ -1158,7 +1235,7 @@ export class CredentialVault {
   }
   private async visibilityStore(vault: Vault): Promise<VisibilityStore> {
     const saved = vault.visibility
-      ? await unseal<VisibilityStore>(vault.visibility, this.vaultKey())
+      ? await unseal<VisibilityStore>(vault.visibility, this.currentRootKey())
       : undefined;
     return saved && saved.account === vault.account
       ? saved
@@ -1209,7 +1286,7 @@ export class CredentialVault {
     if (JSON.stringify(next) !== JSON.stringify(saved.choices)) {
       vault.visibility = await seal(
         { ...saved, revision: saved.revision + 1, choices: next },
-        this.vaultKey(),
+        this.currentRootKey(),
       );
     }
     return this.visibility(vault);
@@ -1431,7 +1508,7 @@ export class CredentialVault {
       const now = Date.now();
       const fingerprint = vault.ownerManaged
         ? vault.passwordHash
-        : await hash(this.vaultKey());
+        : await this.vaultHash();
       if (vault.passwordHash !== fingerprint) {
         vault.sessions = {};
         vault.scans = {};
@@ -1445,6 +1522,7 @@ export class CredentialVault {
         Object.entries(vault.scans).filter(([, scan]) => scan.expires > now),
       );
       const authenticated = !!vault.sessions[session];
+      if (authenticated) await this.resolveRootKey();
       let result: Response | (() => Promise<Response>);
       if (route === "login" && post) {
         const b = body();
@@ -1586,8 +1664,10 @@ export class CredentialVault {
             "Set-Cookie": setCookie("", 0),
           });
         } else if (route === "disconnect" && post) {
-          await this.portals().handle("disconnect");
-          await this.portals("carmen").handle("disconnect");
+          await Promise.all([
+            this.portals().handle("disconnect"),
+            this.portals("carmen").handle("disconnect"),
+          ]);
           vault = {
             ...initial(),
             ownerManaged: vault.ownerManaged,

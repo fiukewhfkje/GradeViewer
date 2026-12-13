@@ -3,6 +3,7 @@ import {
   type Category,
   type SourceCourse,
   hasTitle,
+  validCalendarDate,
 } from "./model";
 import { titleDates } from "./periods";
 import { reportedGradeSupportsTotalPoints } from "./calculator";
@@ -39,6 +40,9 @@ export function number(v: unknown): number | undefined {
 }
 export const flag = (v: unknown) =>
   v === true || text(v) === "1" || text(v)?.toLowerCase() === "true";
+const DATE_PREFIX =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
 export function date(v: unknown): number | undefined {
   const s = nonempty(v);
   if (!s) return;
@@ -48,19 +52,14 @@ export function date(v: unknown): number | undefined {
     const ms = n > 100000000000 ? n : n * 1000;
     return ms <= 253402300799000 ? ms : undefined;
   }
-  if (
-    !/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(
-      s,
-    )
-  )
-    return;
-  const calendar = new Date(s.slice(0, 10) + "T00:00:00Z");
-  if (
-    !Number.isFinite(calendar.getTime()) ||
-    calendar.toISOString().slice(0, 10) !== s.slice(0, 10)
-  )
-    return;
-  const normalized = s.replace(" ", "T");
+  const match = DATE_PREFIX.exec(s);
+  if (!match) return;
+  const year = +match[1],
+    month = +match[2],
+    day = +match[3];
+  if (!validCalendarDate(year, month, day)) return;
+  if (s.length === 10 && year >= 100) return Date.UTC(year, month - 1, day);
+  const normalized = s.indexOf(" ") >= 0 ? s.replace(" ", "T") : s;
   const parsed = Date.parse(
     normalized.includes("T") && !/(?:Z|[+-]\d{2}:?\d{2})$/.test(normalized)
       ? normalized + "Z"

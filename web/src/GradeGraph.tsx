@@ -12,6 +12,8 @@ import type { Course } from "./core/model";
 import { gradeCurve, recentProgression } from "./core/progression";
 import { descriptor, overall } from "./core/periods";
 
+const dateFormat = new Intl.DateTimeFormat();
+
 const position = (x: number, rect: DOMRect) =>
   Math.max(0, Math.min(1, (x - rect.left) / Math.max(1, rect.width)));
 
@@ -72,6 +74,7 @@ export const GradeGraph = memo(function GradeGraph({
     [course, all],
   );
   const basis = useMemo(() => overall(course, all), [course, all]);
+  const basisDescriptor = useMemo(() => descriptor(basis), [basis]);
   const [selection, setSelection] = useState<
     | {
         fraction: number;
@@ -99,7 +102,7 @@ export const GradeGraph = memo(function GradeGraph({
     () =>
       curve.points.map((point) => ({
         value: point.percent.toFixed(2),
-        date: new Date(point.date).toLocaleDateString(),
+        date: dateFormat.format(point.date),
       })),
     [curve],
   );
@@ -229,8 +232,8 @@ export const GradeGraph = memo(function GradeGraph({
       <div className="section-heading">
         <h2>Grade Progression</h2>
         <span>
-          {descriptor(basis).label}
-          {descriptor(basis).kind === "semester" ? " overall" : ""}
+          {basisDescriptor.label}
+          {basisDescriptor.kind === "semester" ? " overall" : ""}
         </span>
       </div>
       {hasPoints ? (

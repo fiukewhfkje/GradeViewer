@@ -65,7 +65,7 @@ function tokens(value: Record<string, unknown>, now: number): Tokens {
 export class GitHubUpdateAuth {
   constructor(
     private storage: DurableObjectStorage,
-    private vaultKey: string,
+    private vaultKey: string | CryptoKey,
     private repository: string,
     private app: App,
     private fetcher: Fetcher,

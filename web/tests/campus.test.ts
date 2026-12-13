@@ -19,7 +19,12 @@ import { gpaSemesters, estimateGpa } from "../src/core/gpa";
 import { syntheticCourses } from "./schoology-fixture";
 import { recentProgression } from "../src/core/progression";
 import { PortalService, browserJar } from "../worker/portal";
-import { campusURL, observedCampusPortal } from "../worker/campus-url";
+import { ApiError } from "../worker/provider";
+import {
+  campusURL,
+  campusEntryURL,
+  observedCampusPortal,
+} from "../worker/campus-url";
 import type { PortalBinding, PortalBrowser } from "../worker/portal-browser";
 import { portalBrowser } from "../worker/portal-browser";
 import { seal, unseal, type Envelope } from "../worker/crypto";
@@ -1311,4 +1316,469 @@ it("applies a declared drop rule to unweighted Campus points and rejects malform
   expect(calculate(course)).toBe(90);
   Object.assign(category, { dropLowest: "unsupported" });
   expect(parse).toThrow();
+});
+
+describe("hardened IC session keepalive and SSO recovery", () => {
+  function customHarness({
+    withBinding = true,
+    onDetail,
+    onListTargets,
+    onBrowser,
+  }: {
+    withBinding?: boolean;
+    onDetail?: (req: Request) => Response;
+    onListTargets?: () => { type: string; url: string }[];
+    onBrowser?: () => PortalBrowser;
+  } = {}) {
+    const data = new Map<string, unknown>();
+    const calls: string[] = [];
+    const navigations: string[] = [];
+    let alarmAt: number | null = null;
+    let browserCalls = 0;
+    let closed = 0;
+    let rosterHandler: ((req: Request) => Response) | undefined;
+    let gradesHandler: ((req: Request) => Response) | undefined;
+    let browserState = structuredClone(campusState);
+    let studentNumber: string | undefined;
+    let identity: string | undefined = "101";
+
+    const storage = {
+      get: async (k: string) => structuredClone(data.get(k)),
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        for (const [k, v] of typeof key === "string"
+          ? ([[key, value]] as const)
+          : Object.entries(key))
+          data.set(k, structuredClone(v));
+      },
+      delete: async (keys: string | string[]) => {
+        for (const k of [keys].flat()) data.delete(k);
+      },
+      getAlarm: async () => alarmAt,
+      setAlarm: async (t: number) => {
+        alarmAt = t;
+      },
+      async transaction(
+        fn: (tx: DurableObjectTransaction) => Promise<unknown>,
+      ) {
+        return fn(this as unknown as DurableObjectTransaction);
+      },
+    } as unknown as DurableObjectStorage;
+
+    const upstream = async (req: Request) => {
+      const u = new URL(req.url);
+      calls.push(u.pathname);
+      if (u.pathname.endsWith("/roster")) {
+        if (rosterHandler) return rosterHandler(req);
+        return Response.json(
+          identity ? { personID: identity } : [{ sectionID: 100 }],
+        );
+      }
+      if (u.pathname.endsWith("/grades"))
+        return gradesHandler ? gradesHandler(req) : Response.json(campusSummary);
+      if (u.pathname.endsWith("/detail/100"))
+        return onDetail ? onDetail(req) : Response.json(campusDetail);
+      return Response.json({}, { status: 404 });
+    };
+
+    class Service extends PortalService {
+      protected async browser(): Promise<PortalBrowser> {
+        browserCalls++;
+        if (onBrowser) return onBrowser();
+        return {
+          id: "synthetic-browser",
+          state: async () => structuredClone(browserState),
+          live: async () => "https://live.browser.run/ui/view?mode=tab",
+          navigate: async (url) => {
+            navigations.push(url);
+          },
+          studentPortal: async () => campusPortal,
+          studentNumber: async () => studentNumber,
+          url: () => campusPortal,
+          ready: async () => {},
+          close: async () => {
+            closed++;
+          },
+        };
+      }
+    }
+
+    const binding = withBinding
+      ? ({
+          devtools: {
+            listTargets: async () =>
+              onListTargets
+                ? onListTargets()
+                : [{ type: "page", url: campusPortal }],
+          },
+          closeSession: async () => {
+            closed++;
+            return { status: "closed" };
+          },
+        } as unknown as PortalBinding)
+      : undefined;
+
+    return {
+      service: new Service(
+        storage,
+        "synthetic-owner-password-123456",
+        binding,
+        upstream,
+      ),
+      data,
+      calls,
+      navigations,
+      alarmAt: () => alarmAt,
+      browserCalls: () => browserCalls,
+      closed: () => closed,
+      setBrowserState: (next: typeof campusState) => {
+        browserState = next;
+      },
+      setStudentNumber: (n: string | undefined) => {
+        identity = undefined;
+        studentNumber = n;
+      },
+      setRoster: (fn?: (req: Request) => Response) => {
+        rosterHandler = fn;
+      },
+    };
+  }
+
+  it("captures SSO entry URL from targets or CDP history fallback for subsequent silent recovery", async () => {
+    expect(
+      campusEntryURL(
+        "https://fixture.infinitecampus.org/campus/SSO/fixture/portal/students?configID=1&SAMLRequest=private#frag",
+      ),
+    ).toBe(campusEntry);
+    expect(
+      campusEntryURL("https://evil.test/campus/SSO/fixture/portal/students"),
+    ).toBeUndefined();
+
+    const hTargets = customHarness({
+      onListTargets: () => [
+        {
+          type: "page",
+          url: campusEntry + "&SAMLResponse=private",
+        },
+        { type: "page", url: campusPortal },
+      ],
+    });
+    await hTargets.service.handle("start", { portal: campusPortal });
+    expect(await hTargets.service.handle("finish", {}, true)).toMatchObject({
+      state: "connected",
+    });
+    const savedFromTargets = await unseal<{ connection: { entry?: string } }>(
+      hTargets.data.get("portal-campus") as Envelope,
+      "synthetic-owner-password-123456",
+    );
+    expect(savedFromTargets.connection.entry).toBe(campusEntry);
+
+    let ssoFallbackCalls = 0;
+    const renewed = structuredClone(campusState);
+    renewed.cookies[0].value = "synthetic-cdp-renewed";
+    const hCdp = customHarness({
+      onBrowser: () => ({
+        id: "synthetic-cdp-browser",
+        state: async () =>
+          structuredClone(ssoFallbackCalls > 0 ? renewed : campusState),
+        live: async () => "https://live.browser.run/ui/view?mode=tab",
+        navigate: async (url) => {
+          hCdp.navigations.push(url);
+        },
+        studentPortal: async () => campusPortal,
+        ssoEntry: async () => campusEntry,
+        url: () => campusPortal,
+        ready: async () => {},
+        close: async () => {},
+      }),
+    });
+    await hCdp.service.handle("start", { portal: campusPortal });
+    await hCdp.service.handle("finish");
+    await hCdp.service.handle("select", { selected: ["1:100"] });
+    ssoFallbackCalls = 1;
+    hCdp.setRoster((req) =>
+      req.headers.get("Cookie") === "JSESSIONID=synthetic-cdp-renewed"
+        ? Response.json({ personID: "101" })
+        : new Response(null, { status: 401 }),
+    );
+    await expect(hCdp.service.handle("snapshot")).rejects.toThrow(
+      "portalSignInRequired",
+    );
+    await hCdp.service.expire();
+    expect(hCdp.navigations.at(-1)).toBe(campusEntry);
+    expect(await hCdp.service.handle("snapshot")).toMatchObject({
+      courses: [expect.any(Object)],
+    });
+  });
+
+  it("waits for profile readiness and tolerates sliding expiry while still rejecting cookie swaps", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    let waitCalls = 0;
+    let recoveredState = structuredClone(campusState);
+    recoveredState.cookies[0].value = "synthetic-sliding";
+    recoveredState.cookies[0].expires = Math.floor(now / 1000) + 3600;
+    let afterReloadState = structuredClone(recoveredState);
+    afterReloadState.cookies[0].expires = Math.floor(now / 1000) + 7200;
+    let phase: "initial" | "sliding" | "swapped" = "initial";
+    let readCount = 0;
+
+    const h = customHarness({
+      onBrowser: () => ({
+        id: "synthetic-profile-browser",
+        waitForProfile: async () => {
+          waitCalls++;
+        },
+        state: async () => {
+          readCount++;
+          if (phase === "sliding")
+            return structuredClone(
+              readCount % 2 === 1 ? recoveredState : afterReloadState,
+            );
+          if (phase === "swapped") {
+            const swapped = structuredClone(recoveredState);
+            if (readCount % 2 === 0)
+              swapped.cookies[0].value = "synthetic-swapped";
+            return swapped;
+          }
+          return structuredClone(campusState);
+        },
+        live: async () => "https://live.browser.run/ui/view?mode=tab",
+        navigate: async (url) => {
+          h.navigations.push(url);
+        },
+        studentPortal: async () => campusPortal,
+        studentNumber: async () => "123456",
+        ssoEntry: async () => campusEntry,
+        url: () => campusPortal,
+        ready: async () => {},
+        close: async () => {},
+      }),
+    });
+    h.setStudentNumber("123456");
+    await h.service.handle("start", { portal: campusPortal });
+    await h.service.handle("finish");
+    await h.service.handle("select", { selected: ["1:100"] });
+
+    phase = "sliding";
+    readCount = 0;
+    h.setRoster((req) =>
+      req.headers.get("Cookie")?.includes("JSESSIONID=synthetic-sliding")
+        ? Response.json([{ sectionID: 100 }])
+        : new Response(null, { status: 401 }),
+    );
+    vi.setSystemTime(now + 20 * 60_000);
+    await h.service.expire();
+    expect(waitCalls).toBe(1);
+    expect((await h.service.status()).needsReconnect).toBe(false);
+
+    phase = "swapped";
+    readCount = 0;
+    const callsBeforeSwap = waitCalls;
+    h.setRoster(() => new Response(null, { status: 401 }));
+    vi.setSystemTime(now + 40 * 60_000);
+    await h.service.expire();
+    expect(waitCalls).toBe(callsBeforeSwap + 1);
+    const afterSwap = await h.service.status();
+    expect(afterSwap.needsReconnect).toBe(true);
+    expect(afterSwap.nextMaintenance).toBeUndefined();
+    vi.setSystemTime(now + 60 * 60_000);
+    await h.service.expire();
+    expect(waitCalls).toBe(callsBeforeSwap + 1);
+  });
+
+  it("retries transient recovery errors with 5-minute spacing up to the cap", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    let browserMode: "initial" | "fail" | "recover" = "initial";
+    const renewed = structuredClone(campusState);
+    renewed.cookies[0].value = "synthetic-transient-recovered";
+
+    const h = customHarness({
+      onBrowser: () => {
+        if (browserMode === "fail")
+          throw new ApiError(502, "browserUnavailable");
+        return {
+          id: "synthetic-ok-browser",
+          state: async () =>
+            structuredClone(browserMode === "recover" ? renewed : campusState),
+          live: async () => "https://live.browser.run/ui/view?mode=tab",
+          navigate: async (url) => {
+            h.navigations.push(url);
+          },
+          studentPortal: async () => campusPortal,
+          ssoEntry: async () => campusEntry,
+          url: () => campusPortal,
+          ready: async () => {},
+          close: async () => {},
+        };
+      },
+    });
+    await h.service.handle("start", { portal: campusPortal });
+    await h.service.handle("finish");
+    await h.service.handle("select", { selected: ["1:100"] });
+
+    browserMode = "fail";
+    h.setRoster((req) =>
+      req.headers.get("Cookie") === "JSESSIONID=synthetic-transient-recovered"
+        ? Response.json({ personID: "101" })
+        : new Response(null, { status: 401 }),
+    );
+    vi.setSystemTime(now + 20 * 60_000);
+    await h.service.expire();
+    expect(await h.service.status()).toMatchObject({
+      needsReconnect: false,
+      nextMaintenance: now + 25 * 60_000,
+    });
+
+    vi.setSystemTime(now + 25 * 60_000);
+    await h.service.expire();
+    expect(await h.service.status()).toMatchObject({
+      needsReconnect: false,
+      nextMaintenance: now + 30 * 60_000,
+    });
+
+    browserMode = "recover";
+    vi.setSystemTime(now + 30 * 60_000);
+    await h.service.expire();
+    expect(await h.service.status()).toMatchObject({
+      needsReconnect: false,
+      nextMaintenance: now + 50 * 60_000,
+    });
+
+    browserMode = "fail";
+    h.setRoster(() => new Response(null, { status: 401 }));
+    vi.setSystemTime(now + 50 * 60_000);
+    await h.service.expire();
+    vi.setSystemTime(now + 55 * 60_000);
+    await h.service.expire();
+    vi.setSystemTime(now + 60 * 60_000);
+    await h.service.expire();
+    expect(await h.service.status()).toMatchObject({
+      needsReconnect: true,
+      nextMaintenance: undefined,
+    });
+  });
+
+  it("resumes IC 20-minute keepalive after recovery cleanup closes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    let closeShouldFail = false;
+    let recoveredPhase = false;
+    const renewed = structuredClone(campusState);
+    renewed.cookies[0].value = "synthetic-cleanup-recovered";
+
+    const h = customHarness({
+      onBrowser: () => ({
+        id: "synthetic-cleanup-browser",
+        state: async () =>
+          structuredClone(recoveredPhase ? renewed : campusState),
+        live: async () => "https://live.browser.run/ui/view?mode=tab",
+        navigate: async (url) => {
+          h.navigations.push(url);
+        },
+        studentPortal: async () => campusPortal,
+        ssoEntry: async () => campusEntry,
+        url: () => campusPortal,
+        ready: async () => {},
+        close: async () => {
+          if (closeShouldFail) throw new Error("close failed");
+        },
+      }),
+    });
+    await h.service.handle("start", { portal: campusPortal });
+    await h.service.handle("finish");
+    await h.service.handle("select", { selected: ["1:100"] });
+
+    closeShouldFail = true;
+    recoveredPhase = true;
+    h.setRoster((req) =>
+      req.headers.get("Cookie") === "JSESSIONID=synthetic-cleanup-recovered"
+        ? Response.json({ personID: "101" })
+        : new Response(null, { status: 401 }),
+    );
+    vi.setSystemTime(now + 20 * 60_000);
+    await h.service.expire();
+    expect(h.alarmAt()).toBe(now + 20 * 60_000 + 30_000);
+
+    closeShouldFail = false;
+    vi.setSystemTime(now + 20 * 60_000 + 30_000);
+    await h.service.expire();
+    expect(await h.service.status()).toMatchObject({
+      needsReconnect: false,
+      maintenance: true,
+      nextMaintenance: now + 40 * 60_000 + 30_000,
+    });
+  });
+
+  it("queues alarm recovery when 401 arrives during assignments read and recognizes modern login redirects", async () => {
+    let recoveredDetail = false;
+    const h = customHarness({
+      onDetail: (req) =>
+        req.headers.get("Cookie") === "JSESSIONID=synthetic-detail-renewed"
+          ? Response.json(campusDetail)
+          : new Response(null, { status: 401 }),
+      onBrowser: () => {
+        const renewed = structuredClone(campusState);
+        if (recoveredDetail)
+          renewed.cookies[0].value = "synthetic-detail-renewed";
+        return {
+          id: "synthetic-detail-browser",
+          state: async () => renewed,
+          live: async () => "https://live.browser.run/ui/view?mode=tab",
+          navigate: async (url) => {
+            h.navigations.push(url);
+          },
+          studentPortal: async () => campusPortal,
+          ssoEntry: async () => campusEntry,
+          url: () => campusPortal,
+          ready: async () => {},
+          close: async () => {},
+        };
+      },
+    });
+    await h.service.handle("start", { portal: campusPortal });
+    await h.service.handle("finish");
+    await h.service.handle("select", { selected: ["1:100"] });
+    recoveredDetail = true;
+
+    await expect(h.service.handle("snapshot")).rejects.toThrow(
+      "portalSignInRequired",
+    );
+    expect(await h.service.status()).toMatchObject({
+      needsReconnect: false,
+      nextMaintenance: expect.any(Number),
+    });
+    h.setRoster((req) =>
+      req.headers.get("Cookie") === "JSESSIONID=synthetic-detail-renewed"
+        ? Response.json({ personID: "101" })
+        : new Response(null, { status: 401 }),
+    );
+    await h.service.expire();
+    expect(h.navigations.at(-1)).toBe(campusEntry);
+    expect(await h.service.handle("snapshot")).toMatchObject({
+      courses: [expect.any(Object)],
+    });
+
+    for (const loc of [
+      "https://fixture.infinitecampus.org/campus/saml/sso?RelayState=1",
+      "https://fixture.infinitecampus.org/campus/nav-wrapper/student/portal/student/login",
+    ]) {
+      h.setRoster(
+        () => new Response(null, { status: 302, headers: { Location: loc } }),
+      );
+      await expect(h.service.handle("courses")).rejects.toThrow(
+        "portalSignInRequired",
+      );
+    }
+    h.setRoster(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://evil.test/login" },
+        }),
+    );
+    await expect(h.service.handle("courses")).rejects.toThrow(
+      "invalidPortalRedirect",
+    );
+  });
 });

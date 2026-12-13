@@ -1,5 +1,6 @@
 import {
   campusCaptureHome,
+  campusEntryURL,
   campusLogin,
   observedCampusPortal,
 } from "./campus-url";
@@ -41,6 +42,8 @@ export interface PortalBrowser {
   studentPortal?(): Promise<string | undefined>;
   ready(origin: string): Promise<void>;
   recoveryStep?(): Promise<CarmenRecoveryStep>;
+  waitForProfile?(origin: string, timeoutMs?: number): Promise<void>;
+  ssoEntry?(origin: string): Promise<string | undefined>;
   studentNumber?(origin: string): Promise<string | undefined>;
   detach?(): Promise<void>;
   close(): Promise<void>;
@@ -158,7 +161,11 @@ export async function portalBrowser(
             viewport: { width: 390, height: 844 },
           }));
         if (!session && saved) {
-          await context.addCookies(saved.cookies);
+          const nowSec = Date.now() / 1000;
+          const liveCookies = saved.cookies.filter(
+            (c) => c.expires < 0 || c.expires > nowSec,
+          );
+          if (liveCookies.length) await context.addCookies(liveCookies);
           await context.addInitScript((origins) => {
             const own = origins.find((x) => x.origin === location.origin);
             for (const item of own?.localStorage ?? [])
@@ -179,14 +186,8 @@ export async function portalBrowser(
         selectedPortal = portal;
         if (sessionID) onStudentPortal?.(portal, sessionID);
       }
-      const u = new URL(url);
-      if (!/^\/campus\/SSO\//.test(u.pathname)) return;
-      const config = u.searchParams.get("configID");
-      u.search = "";
-      u.hash = "";
-      if (config && /^\d+$/.test(config))
-        u.searchParams.set("configID", config);
-      onEntry?.(u.href);
+      const entry = campusEntryURL(url);
+      if (entry) onEntry?.(entry);
     };
     const watch = (open: typeof page) => {
       open.on("framenavigated", (frame) => {
@@ -202,69 +203,107 @@ export async function portalBrowser(
     });
     for (const open of context.pages()) watch(open);
     context.on("page", watch);
+    const readNumberFromPage = () => {
+      const text = document.body?.innerText ?? "";
+      if (!/^\s*Student Profile\s*$/im.test(text)) return;
+      const numbers = [
+        ...text.matchAll(
+          /^[ \t]*Student Number[ \t]*:?[ \t\r\n]+(\d{1,24})[ \t]*$/gim,
+        ),
+      ].map((match) => match[1]);
+      if (new Set(numbers).size === 1) return numbers[0];
+    };
+    const isDistrictFrame = (origin: string, href: string) => {
+      try {
+        const url = new URL(href);
+        return url.origin === origin && url.pathname.startsWith("/campus/");
+      } catch {
+        return false;
+      }
+    };
+    const findProfileFrame = async (origin: string) => {
+      for (const open of [...context.pages()].reverse().slice(0, 6)) {
+        const home = campusCaptureHome(open.url());
+        if (!home || new URL(home).origin !== origin) continue;
+        for (const frame of open.frames().slice(0, 10)) {
+          if (
+            isDistrictFrame(origin, frame.url()) &&
+            (await boundedBrowser(frame.evaluate(readNumberFromPage), 2500).catch(
+              () => undefined,
+            ))
+          )
+            return frame;
+        }
+      }
+    };
     return {
       id: browser.sessionId(),
       state: () => boundedBrowser(context.storageState()),
       detach: async () => {
         await boundedBrowser(browser!.close(), 3000);
       },
-      studentNumber: async (origin) => {
-        const readNumber = () => {
-          const text = document.body?.innerText ?? "";
-          if (!/^\s*Student Profile\s*$/im.test(text)) return;
-          const numbers = [
-            ...text.matchAll(
-              /^[ \t]*Student Number[ \t]*:?[ \t\r\n]+(\d{1,24})[ \t]*$/gim,
-            ),
-          ].map((match) => match[1]);
-          if (new Set(numbers).size === 1) return numbers[0];
-        };
-        const districtFrame = (href: string) => {
-          try {
-            const url = new URL(href);
-            return url.origin === origin && url.pathname.startsWith("/campus/");
-          } catch {
-            return false;
-          }
-        };
+      ssoEntry: async (origin) => {
         for (const open of [...context.pages()].reverse().slice(0, 6)) {
-          const home = campusCaptureHome(open.url());
-          if (!home || new URL(home).origin !== origin) continue;
-          for (const frame of open.frames().slice(0, 10)) {
-            if (
-              !districtFrame(frame.url()) ||
-              !(await boundedBrowser(frame.evaluate(readNumber), 2500).catch(
-                () => undefined,
-              ))
-            )
-              continue;
-            try {
-              const [response] = await Promise.all([
-                frame.waitForNavigation({
-                  waitUntil: "domcontentloaded",
-                  timeout: 2500,
-                }),
-                boundedBrowser(
-                  frame.evaluate(() => {
-                    setTimeout(() => location.reload(), 0);
-                  }),
-                  2500,
-                ).catch(() => {}),
-              ]);
-              if (!response?.ok() || !districtFrame(frame.url())) return;
-              const number = await frame.waitForFunction(
-                readNumber,
-                undefined,
-                {
-                  timeout: 2500,
-                },
-              );
-              const result = await boundedBrowser(number.jsonValue(), 2500);
-              return districtFrame(frame.url()) ? result : undefined;
-            } catch {
-              return;
+          let cdp;
+          try {
+            cdp = await context.newCDPSession(open);
+            const history = await boundedBrowser(
+              cdp.send("Page.getNavigationHistory"),
+              2500,
+            );
+            for (const item of [...(history.entries ?? [])].reverse()) {
+              const entry = campusEntryURL(item.url);
+              if (entry && new URL(entry).origin === origin) return entry;
             }
+          } catch {
+          } finally {
+            await cdp?.detach().catch(() => {});
           }
+        }
+      },
+      waitForProfile: async (origin, timeoutMs = 5000) => {
+        const end = Date.now() + timeoutMs;
+        while (Date.now() < end) {
+          if (await findProfileFrame(origin)) return;
+          const remaining = end - Date.now();
+          if (remaining <= 0) break;
+          await new Promise((resolve) =>
+            setTimeout(resolve, Math.min(250, remaining)),
+          );
+        }
+      },
+      studentNumber: async (origin) => {
+        const frame = await findProfileFrame(origin);
+        if (!frame) return;
+        try {
+          const [response] = await Promise.all([
+            frame.waitForNavigation({
+              waitUntil: "domcontentloaded",
+              timeout: 5000,
+            }),
+            boundedBrowser(
+              frame.evaluate(() => {
+                setTimeout(() => location.reload(), 0);
+              }),
+              2500,
+            ).catch(() => {}),
+          ]);
+          if (
+            (!response?.ok() && response?.status() !== 304) ||
+            !isDistrictFrame(origin, frame.url())
+          )
+            return;
+          const number = await frame.waitForFunction(
+            readNumberFromPage,
+            undefined,
+            {
+              timeout: 5000,
+            },
+          );
+          const result = await boundedBrowser(number.jsonValue(), 2500);
+          return isDistrictFrame(origin, frame.url()) ? result : undefined;
+        } catch {
+          return;
         }
       },
       live: async () => {
@@ -327,7 +366,7 @@ export async function portalBrowser(
         try {
           context.on("page", watchPage);
           for (const open of context.pages()) watchPage(open);
-          await boundedBrowser(pending, 10_000);
+          await boundedBrowser(pending, 15_000);
         } finally {
           context.off("page", watchPage);
           for (const open of pages) open.off("framenavigated", check);

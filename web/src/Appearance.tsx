@@ -33,7 +33,7 @@ function useSavedChoice<Choice extends string>(
   );
   useEffect(() => {
     try {
-      localStorage.setItem(key, choice);
+      if (localStorage.getItem(key) !== choice) localStorage.setItem(key, choice);
     } catch {}
   }, [key, choice]);
   return [choice, setChoice] as const;
@@ -91,8 +91,8 @@ export function useAppearance() {
       for (const animation of document.getAnimations()) animation.cancel();
     }
     try {
-      localStorage.setItem("theme", theme);
-      localStorage.setItem("motion", motion);
+      if (localStorage.getItem("theme") !== theme) localStorage.setItem("theme", theme);
+      if (localStorage.getItem("motion") !== motion) localStorage.setItem("motion", motion);
     } catch {}
   }, [theme, dark, motion, reducedMotion]);
   return {

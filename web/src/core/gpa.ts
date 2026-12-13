@@ -136,17 +136,22 @@ function semesterAssignments(courses: SourceCourse[]) {
 
 export function gpaSemesters(courses: SourceCourse[], now = Date.now()) {
   const { terms } = semesterAssignments(courses);
-  return [...terms]
-    .filter(([, course]) => (boundary(course, false) ?? -Infinity) <= now)
-    .map(([id, course]) => ({ id, course }))
-    .sort(
-      (a, b) =>
-        (descriptor(b.course).start ?? -Infinity) -
-          (descriptor(a.course).start ?? -Infinity) ||
-        (descriptor(b.course).ordinal ?? 0) -
-          (descriptor(a.course).ordinal ?? 0) ||
-        a.id.localeCompare(b.id),
-    );
+  const descriptors = new Map<string, ReturnType<typeof descriptor>>();
+  const rows: { id: string; course: SourceCourse }[] = [];
+  for (const [id, course] of terms) {
+    if ((boundary(course, false) ?? -Infinity) <= now) {
+      descriptors.set(id, descriptor(course));
+      rows.push({ id, course });
+    }
+  }
+  return rows.sort(
+    (a, b) =>
+      (descriptors.get(b.id)!.start ?? -Infinity) -
+        (descriptors.get(a.id)!.start ?? -Infinity) ||
+      (descriptors.get(b.id)!.ordinal ?? 0) -
+        (descriptors.get(a.id)!.ordinal ?? 0) ||
+      a.id.localeCompare(b.id),
+  );
 }
 
 export type GpaSemester = ReturnType<typeof gpaSemesters>[number];
@@ -162,6 +167,19 @@ export function estimateGpa(
     policy === "osu" ? osuScale : scale;
   const { start, end } = descriptor(term.course);
   const { assignments } = semesterAssignments(courses);
+  let coursesByKey: Map<string, SourceCourse[]> | undefined;
+  const siblingsFor = (c: SourceCourse) => {
+    if (!coursesByKey) {
+      coursesByKey = new Map();
+      for (const item of courses) {
+        const key = physicalKey(item);
+        const list = coursesByKey.get(key);
+        if (list) list.push(item);
+        else coursesByKey.set(key, [item]);
+      }
+    }
+    return coursesByKey.get(physicalKey(c)) ?? courses;
+  };
   const roster = new Map<
     string,
     { source: SourceCourse; semesters: SourceCourse[] }
@@ -171,7 +189,7 @@ export function estimateGpa(
       isSemester = assignments.get(c) === term.id;
     const assignedParent =
       d.kind === "quarter" && c.fields.provider === "campus"
-        ? semester(c, courses)
+        ? semester(c, siblingsFor(c))
         : undefined;
     const isQuarter =
       d.kind === "quarter" &&
