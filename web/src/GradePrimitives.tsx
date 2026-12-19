@@ -6,7 +6,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { MoreVertical } from "lucide-react";
+import { MoreHorizontal } from "lucide-react";
 import { dublinGrade } from "./core/gpa";
 import { percentText, type Course } from "./core/model";
 import { descriptor } from "./core/periods";
@@ -276,12 +276,14 @@ export function Menu({
       .querySelector("summary")
       ?.getBoundingClientRect();
     if (!summaryRect) return;
-    const { top: visibleTop, bottom } = details
+    const { top, bottom } = details
       .closest(".app-scroll")
       ?.getBoundingClientRect() ?? {
       top: 0,
       bottom: window.innerHeight,
     };
+    const bar = details.closest(".app")?.querySelector(".ios-nav-bar");
+    const visibleTop = Math.max(top, bar?.getBoundingClientRect().bottom ?? 0);
     const footerRect = details
       .closest(".app")
       ?.querySelector("footer")
@@ -373,7 +375,7 @@ export function Menu({
           }
         }}
       >
-        <MoreVertical size={20} aria-hidden="true" />
+        <MoreHorizontal size={20} aria-hidden="true" />
       </summary>
       <div
         ref={itemsRef}

@@ -1,3 +1,4 @@
+import { compactQuery, iosEase, useEdgeSwipeBack, useScrollHeader } from "./iosNavigation";
 import {
   ConnectionDisclosure,
   PortalConnection,
@@ -5,7 +6,6 @@ import {
 } from "./PortalConnection";
 import {
   AppearanceSettings,
-  COMPACT_MOTION_QUERY,
   useAppearance,
 } from "./Appearance";
 import {
@@ -323,6 +323,7 @@ export default function App({
     channel = useRef<BroadcastChannel | undefined>(undefined),
     cacheGeneration = useRef(0),
     updateCheckInFlight = useRef<number>(undefined),
+    navBar = useRef<HTMLDivElement>(null),
     app = useRef<HTMLDivElement>(null),
     refreshContent = useRef<HTMLDivElement>(null),
     content = useRef<HTMLElement>(null),
@@ -1727,27 +1728,25 @@ export default function App({
         local.schoologyVisibility?.scope,
       );
       if (!next) throw new Error("accountChanged");
-      if (keyboard) {
-        const navigation = previousNavigation.current;
-        if (
-          hidden &&
-          navigation?.tab === "grades" &&
-          navigation.selected === selected
-        ) {
-          nextFocus.current = "h1";
-          setSelected(undefined);
-          setPeriod(undefined);
-          setView("detail");
-        } else if (!hidden && navigation?.tab === "profile") {
-          const remaining = hiddenSchoology.filter((course) =>
-            schoologyHidden(course, next.hiddenSchoology),
-          );
-          const target =
-            remaining[hiddenSchoology.indexOf(c)] ?? remaining.at(-1);
-          nextFocus.current = target
-            ? `.hidden-course[data-course-id="${CSS.escape(physicalKey(target))}"] button`
-            : "h1";
-        }
+      const navigation = previousNavigation.current;
+      if (
+        hidden &&
+        navigation?.tab === "grades" &&
+        navigation.selected === selected
+      ) {
+        if (keyboard) nextFocus.current = "h1";
+        setSelected(undefined);
+        setPeriod(undefined);
+        setView("detail");
+      } else if (keyboard && !hidden && navigation?.tab === "profile") {
+        const remaining = hiddenSchoology.filter((course) =>
+          schoologyHidden(course, next.hiddenSchoology),
+        );
+        const target =
+          remaining[hiddenSchoology.indexOf(c)] ?? remaining.at(-1);
+        nextFocus.current = target
+          ? `.hidden-course[data-course-id="${CSS.escape(physicalKey(target))}"] button`
+          : "h1";
       }
       apply(next);
       broadcast("local");
@@ -1847,14 +1846,32 @@ export default function App({
     nextFocus.current = courseOpener.current ?? "h1";
     nextScroll.current = gradesScroll.current;
     setSelected(undefined);
+    setView("detail");
+  }
+  function back() {
+    if (view === "detail") returnToGrades();
+    else {
+      nextFocus.current = assignmentsOpener.current ?? "h1";
+      nextScroll.current = detailScroll.current;
+      setView("detail");
+    }
+  }
+  function scrollToTop() {
+    app.current?.scrollTo({
+      top: 0,
+      behavior: appearance.reducedMotion ? "instant" : "smooth",
+    });
   }
   function navigate(next: "grades" | "profile", keyboard: boolean) {
-    if (keyboard) {
-      if (next === tab && !selected) heading.current?.focus();
-      else nextFocus.current = "h1";
+    if (next === tab && !selected) {
+      if (keyboard) heading.current?.focus({ preventScroll: true });
+      scrollToTop();
+      return;
     }
+    if (keyboard) nextFocus.current = "h1";
     setTab(next);
     setSelected(undefined);
+    setView("detail");
   }
   function list(
     c: Course,
@@ -1900,12 +1917,17 @@ export default function App({
               addedIDs.has(a.id) ||
               dropped,
             age = graded(a) ? updateAge(a.updated) : undefined;
-          return (
-            <div
-              key={a.id}
-              className={"assignment row " + (dropped ? "dropped" : "")}
-            >
-              <div className="row-text">
+          const edit = () =>
+            setModal({
+              kind: "edit",
+              assignment: a,
+              courseId: c.id,
+              periodId: c.term.id,
+              owner: c,
+            });
+          const details = (
+            <>
+              <span className="row-text">
                 <strong>{a.title}</strong>
                 <small
                   className={
@@ -1916,27 +1938,29 @@ export default function App({
                   {a.excluded ? " · Not counted" : ""}
                   {dropped && <span className="dropped-tag">Dropped</span>}
                 </small>
-              </div>
-              <div className={"score " + (modified ? "modified" : "")}>
+              </span>
+              <span className={"score " + (modified ? "modified" : "")}>
                 <AssignmentScore
                   score={a.score}
                   override={s.scores[a.id]}
                   possibleOverride={s.possiblePoints?.[a.id]}
                 />
-              </div>
+              </span>
+            </>
+          );
+          return (
+            <div
+              key={a.id}
+              className={"assignment row " + (dropped ? "dropped" : "")}
+            >
+              {readOnly ? details : (
+                <button type="button" className="assignment-main" onClick={edit}>
+                  {details}
+                </button>
+              )}
               {!readOnly && (
                 <Menu label={"Options for " + a.title}>
-                  <button
-                    onClick={() =>
-                      setModal({
-                        kind: "edit",
-                        assignment: a,
-                        courseId: c.id,
-                        periodId: c.term.id,
-                        owner: c,
-                      })
-                    }
-                  >
+                  <button onClick={edit}>
                     <Pencil size={15} aria-hidden="true" />
                     Edit Grade
                   </button>
@@ -2087,7 +2111,7 @@ export default function App({
                 onClick={() => setCategoryOpen(panelId, !open)}
               >
                 <span className="group-chevron">
-                  <ChevronRight size={19} aria-hidden="true" />
+                  <ChevronRight size={17} aria-hidden="true" />
                 </span>
                 <span className="assignment-group-title">
                   <strong>{group.title}</strong>
@@ -2558,6 +2582,12 @@ export default function App({
     await repository.clear();
     broadcast("disconnect");
   }
+  const swipeCompleted = useEdgeSwipeBack({
+    container: app,
+    content,
+    enabled: !!selected && !!course,
+    onBack: back,
+  });
   useLayoutEffect(() => {
     const previous = previousNavigation.current;
     previousNavigation.current = { tab, selected, view };
@@ -2574,6 +2604,10 @@ export default function App({
     });
     nextScroll.current = undefined;
     const element = content.current;
+    if (swipeCompleted.current) {
+      swipeCompleted.current = false;
+      return;
+    }
     if (!element?.animate || appearance.reducedMotion) return;
 
     const returning =
@@ -2584,10 +2618,14 @@ export default function App({
       previous &&
       previous.tab === tab &&
       (previous.selected !== selected || previous.view !== view);
-    const compact = matchMedia(COMPACT_MOTION_QUERY).matches;
-    const from = horizontal
+    const compact = matchMedia(compactQuery).matches;
+    const from = compact
+      ? horizontal
+        ? `translate3d(${returning ? -14 : 28}%, 0, 0)`
+        : "translate3d(0, 6px, 0)"
+      : horizontal
       ? `translate3d(${returning ? -18 : 22}px, 0, 0)`
-      : `translate3d(0, ${compact ? 10 : 8}px, 0)`;
+      : "translate3d(0, 8px, 0)";
 
     element.style.willChange = compact ? "transform" : "transform, opacity";
     const animation = element.animate(
@@ -2598,7 +2636,7 @@ export default function App({
             { opacity: 1, transform: "translate3d(0, 0, 0)" },
           ],
       compact
-        ? { duration: 190, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+        ? { duration: horizontal ? 250 : 160, easing: iosEase }
         : { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
     );
     const cleanup = () => {
@@ -2619,18 +2657,21 @@ export default function App({
       previous.period === period ||
       previous.selected !== selected ||
       previous.view !== view ||
-      document.documentElement.dataset.motion === "reduce"
+      appearance.reducedMotion
     )
       return;
+    const options = original ? assignmentPeriods(original, activeSiblings) : [];
+    const index = (id?: string) => options.findIndex((item) => item.id === id);
+    const offset = index(period) > index(previous.period) ? 14 : -14;
     const animation = body.animate(
       [
-        { opacity: 0.65, transform: "translate3d(0, 8px, 0)" },
+        { opacity: 0.65, transform: `translate3d(${offset}px, 0, 0)` },
         { opacity: 1, transform: "translate3d(0, 0, 0)" },
       ],
       { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
     );
     return () => animation.cancel();
-  }, [period, selected, view]);
+  }, [period, selected, view, appearance.reducedMotion]);
   const locked = accessExpired || (!status?.authenticated && !cachedUnlocked);
   const setupStage = !status?.authenticated || setup === "seen"
     ? undefined
@@ -2718,6 +2759,44 @@ export default function App({
   }, [busy, retryingStatus]);
   const gradesReady =
     fresh && !locked && (cachedUnlocked || status?.account === state.account);
+  useScrollHeader(app, navBar, !setupOpen);
+  const screenTitle =
+    tab === "profile"
+      ? "Settings"
+      : !selected
+        ? "My grades"
+        : view === "detail"
+          ? original?.title
+          : "Assignments";
+  const navigationBar = (
+    <div
+      ref={navBar}
+      className="ios-nav-bar"
+      data-view={selected ? view : "root"}
+      onClick={(event) => {
+        if (!(event.target as Element).closest("button")) scrollToTop();
+      }}
+    >
+      {selected && (
+        <button className="back" aria-label="Back" onClick={back}>
+          <ChevronLeft size={22} strokeWidth={2.2} aria-hidden="true" />
+          <span>{view === "detail" ? "My grades" : original?.title}</span>
+        </button>
+      )}
+      <span className="ios-title" aria-hidden="true">
+        {screenTitle}
+      </span>
+      {selected && (
+        <button
+          className="icon close-course"
+          aria-label="Close course"
+          onClick={returnToGrades}
+        >
+          <X aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
   const gradesHome = tab === "grades" && !selected && gradesReady;
   const offline = error?.tone === "offline" || !online;
   const offlineGrades = offline && tab === "grades";
@@ -2992,6 +3071,7 @@ export default function App({
           />
           <div className="refresh-content" ref={refreshContent}>
             <main ref={content}>
+              {!selected && navigationBar}
               <header
                 className={
                   selected
@@ -3001,43 +3081,11 @@ export default function App({
                       : undefined
                 }
               >
+                {selected && navigationBar}
                 <div>
-                  {selected && (
-                    <button
-                      className="back"
-                      aria-label="Back"
-                      onClick={() => {
-                        if (view === "detail") returnToGrades();
-                        else {
-                          nextFocus.current = assignmentsOpener.current ?? "h1";
-                          nextScroll.current = detailScroll.current;
-                          setView("detail");
-                        }
-                      }}
-                    >
-                      <ChevronLeft size={18} aria-hidden="true" />
-                      {view === "detail" ? "My grades" : original?.title}
-                    </button>
-                  )}
-                  <h1 ref={heading} tabIndex={-1}>
-                    {tab === "profile"
-                      ? "Settings"
-                      : selected
-                        ? view === "detail"
-                          ? original?.title
-                          : "Assignments"
-                        : "My grades"}
-                  </h1>
+                  <h1 ref={heading} tabIndex={-1}>{screenTitle}</h1>
                 </div>
-                {selected ? (
-                  <button
-                    className="icon close-course"
-                    aria-label="Close course"
-                    onClick={returnToGrades}
-                  >
-                    <X aria-hidden="true" />
-                  </button>
-                ) : (
+                {!selected && (
                   <div className="header-actions">
                     {gradesHome && updateNotice}
                     {gradesHome &&
@@ -3846,7 +3894,7 @@ export default function App({
                 aria-pressed={tab === "profile"}
                 onClick={(event) => navigate("profile", event.detail === 0)}
               >
-                <Settings strokeWidth={1.4} aria-hidden="true" />
+                <Settings strokeWidth={1.85} aria-hidden="true" />
                 <span>Settings</span>
               </button>
             </nav>

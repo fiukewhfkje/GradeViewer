@@ -22,10 +22,11 @@ async function check(
   name,
   run,
   routeApi = async () => false,
-  { viewport = { width: 1280, height: 720 }, reducedMotion = "reduce" } = {},
+  { viewport = { width: 1280, height: 720 }, reducedMotion = "reduce", hasTouch = false } = {},
 ) {
   const context = await browser.newContext({
     viewport,
+    hasTouch,
     reducedMotion,
     serviceWorkers: "block",
   });
@@ -61,7 +62,7 @@ async function check(
       await repository.rememberAccess(account, sessionExpires);
     }, status);
     await page.goto(base);
-    await page.locator(".desktop-refresh:not([disabled])").waitFor();
+    await page.locator(".desktop-refresh:not([disabled])").waitFor({ state: hasTouch ? "attached" : "visible" });
     await run(page);
     console.log("PASS " + name);
   } catch (error) {
@@ -126,6 +127,139 @@ try {
   browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
   });
+
+  await check(
+    "one tap opens a centered desktop assignment editor",
+    async (page) => {
+      await openBiology(page);
+      await page.locator(".assignment-main").first().click();
+      const box = await page
+        .getByRole("dialog", { name: "Edit Assignment Grade" })
+        .boundingBox();
+      assert.ok(box.width < 1280 && Math.abs(box.x + box.width / 2 - 640) < 1);
+      assert.ok(Math.abs(box.y + box.height / 2 - 360) < 1);
+    },
+  );
+
+  await check(
+    "phone navigation, touch focus, sheet dismissal and rubber-band refresh",
+    async (page) => {
+      const scroller = page.locator(".app-scroll");
+      const drag = (locator, dx, dy, end = "touchend") =>
+        locator.evaluate(
+          async (node, { dx, dy, end }) => {
+            const send = (type, x, y) => {
+              const touch = new Touch({
+                identifier: 1,
+                target: node,
+                clientX: x,
+                clientY: y,
+              });
+              node.dispatchEvent(
+                new TouchEvent(type, {
+                  bubbles: true,
+                  cancelable: true,
+                  touches:
+                    type === "touchend" || type === "touchcancel"
+                      ? []
+                      : [touch],
+                  changedTouches: [touch],
+                }),
+              );
+            };
+            send("touchstart", 8, 100);
+            send("touchmove", 8 + dx, 100 + dy);
+            const transform = node.closest("dialog, main")?.style.transform;
+            send("touchmove", 8 + dx, 100 + dy);
+            if (end) send(end, 8 + dx, 100 + dy);
+            return transform;
+          },
+          { dx, dy, end },
+        );
+      await scroller.evaluate((node) =>
+        Object.defineProperty(node, "scrollTop", {
+          configurable: true,
+          value: -18,
+        }),
+      );
+      await drag(scroller, 0, 220, null);
+      await page
+        .locator('.pull-refresh[data-phase="pulling"][data-armed="true"]')
+        .waitFor();
+      await scroller.evaluate((node) => {
+        delete node.scrollTop;
+        node.dispatchEvent(new TouchEvent("touchcancel"));
+      });
+      await page
+        .locator('.pull-refresh[data-phase="idle"]')
+        .waitFor({ state: "attached" });
+      await openBiology(page);
+      await scroller.evaluate((node) => node.scrollTo(0, 180));
+      const bar = page.locator('.ios-nav-bar[data-scrolled="true"]');
+      await bar.waitFor();
+      assert.equal((await bar.boundingBox()).y, 0);
+      assert.ok((await bar.locator(".back").boundingBox()).y >= 0);
+      const chart = page.locator(".chart");
+      await chart.tap();
+      await chart.focus();
+      const outline = () =>
+        chart.evaluate((node) => getComputedStyle(node).outlineStyle);
+      assert.equal(await outline(), "none");
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      assert.equal(
+        await chart.evaluate((node) => node === document.activeElement),
+        true,
+      );
+      assert.notEqual(await outline(), "none");
+      const row = page.locator(".assignment-main").first();
+      await row.tap();
+      const editor = page.getByRole("dialog", {
+        name: "Edit Assignment Grade",
+      });
+      await editor.waitFor();
+      await editor.evaluate((node) =>
+        Promise.all(node.getAnimations().map((a) => a.finished)),
+      );
+      const box = await editor.boundingBox();
+      assert.equal(box.x, 0);
+      assert.equal(box.width, 390);
+      assert.equal(box.y + box.height, 844);
+      await page.touchscreen.tap(195, box.y / 2);
+      await editor.waitFor({ state: "detached" });
+      await row.tap();
+      await drag(editor.locator(".dialog-grabber"), 0, 110);
+      await editor.waitFor({ state: "detached" });
+      await row.tap();
+      const input = editor.getByLabel("Score", { exact: true });
+      await input.fill("7");
+      assert.equal(
+        await drag(editor.locator(".dialog-grabber"), 0, 110),
+        "translate3d(0px, 22px, 0px)",
+      );
+      await editor.evaluate((node) =>
+        Promise.all(node.getAnimations().map((a) => a.finished)),
+      );
+      assert.equal(await input.inputValue(), "7");
+      await editor.getByLabel("Close dialog").click();
+      await editor.waitFor({ state: "detached" });
+      const main = page.locator("main");
+      assert.equal(await drag(main, 36, 0), "translate3d(36px, 0px, 0px)");
+      await page
+        .locator("main[data-swiping-back]")
+        .waitFor({ state: "detached" });
+      assert.equal(await main.evaluate((node) => node.style.transform), "");
+      await page.locator("button.back").waitFor();
+      await drag(main, 160, 0);
+      await page.locator(".courses").waitFor();
+    },
+    undefined,
+    {
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      reducedMotion: "no-preference",
+    },
+  );
 
   await check("verified access expires while a course is open", async (page) => {
     await openBiology(page);
@@ -694,9 +828,9 @@ try {
             );
             if (dirty) await input.fill("7");
             const box = await dialog.boundingBox();
-            assert.ok(box && box.x > 4);
+            assert.ok(box && (box.x > 4 || box.y > 4));
             const backdropClick = () =>
-              page.mouse.click(4, box.y + box.height / 2);
+              page.mouse.click(4, box.x > 4 ? box.y + box.height / 2 : box.y / 2);
             if (dirty) {
               await backdropClick();
               assert.equal(await input.inputValue(), "7", title);
@@ -876,6 +1010,14 @@ try {
         await card.getByRole("button", { name: "Add Grade to Practice" })
           .evaluate((node) => node === document.activeElement),
         true,
+      );
+      await page.keyboard.press("Tab");
+      assert.deepEqual(
+        await page.locator(".assignment-main:focus").evaluate((node) => {
+          const ring = getComputedStyle(node, "::after");
+          return [ring.borderTopWidth, ring.borderRadius];
+        }),
+        ["3px", "12px"],
       );
       await page.keyboard.press("Tab");
       const menu = card.locator(".assignment .menu summary").first();

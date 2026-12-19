@@ -1,0 +1,204 @@
+import { useLayoutEffect, useRef, type RefObject } from "react";
+
+type ElementRef = RefObject<HTMLElement | null>;
+export const compactQuery = "(max-width: 999px)";
+export const sheetQuery = "(max-width: 639px)";
+export const iosEase = "cubic-bezier(0.32, 0.72, 0, 1)";
+
+export function useScrollHeader(
+  scroller: ElementRef,
+  header: ElementRef,
+  enabled: boolean,
+) {
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const bar = header.current;
+    if (!enabled || !element || !bar) return;
+    const update = () => {
+      const scrolled = element.scrollTop >= 24;
+      if (scrolled) {
+        if (!bar.dataset.scrolled) bar.dataset.scrolled = "true";
+      } else if (bar.dataset.scrolled) delete bar.dataset.scrolled;
+    };
+    update();
+    element.addEventListener("scroll", update, { passive: true });
+    return () => {
+      element.removeEventListener("scroll", update);
+      delete bar.dataset.scrolled;
+    };
+  });
+}
+
+function attachDrag(
+  container: HTMLElement,
+  surface: HTMLElement,
+  horizontal: boolean,
+  allowed: () => boolean,
+  finish: () => void,
+) {
+  const media = matchMedia(horizontal ? compactQuery : sheetQuery);
+  let start: Touch | undefined;
+  let distance = 0,
+    velocity = 0,
+    time = 0;
+  let active = false;
+  let animation: Animation | undefined;
+  const translate = (px: number) =>
+    horizontal ? `translate3d(${px}px, 0, 0)` : `translate3d(0, ${px}px, 0)`;
+  function reset() {
+    start = undefined;
+    active = false;
+    animation?.cancel();
+    animation = undefined;
+    surface.style.transform = "";
+    delete surface.dataset.swipingBack;
+  }
+  function begin(event: TouchEvent) {
+    if (animation || surface.inert) return;
+    if (start) return cancel();
+    const target = event.target;
+    if (
+      !media.matches ||
+      event.touches.length !== 1 ||
+      !(target instanceof Element)
+    )
+      return;
+    const touch = event.touches[0];
+    if (
+      horizontal
+        ? touch.clientX > 28 ||
+          !allowed() ||
+          target.closest('dialog,[role="slider"],input,select,textarea')
+        : !target.closest(".dialog-grabber,.dialog-heading") ||
+          target.closest("button")
+    )
+      return;
+    start = touch;
+    time = event.timeStamp;
+    distance = velocity = 0;
+  }
+  function move(event: TouchEvent) {
+    if (!start) return;
+    const touch = event.touches[0];
+    const permitted = allowed();
+    if (
+      event.touches.length !== 1 ||
+      touch.identifier !== start.identifier ||
+      !event.cancelable ||
+      !media.matches ||
+      (horizontal && !permitted)
+    )
+      return cancel();
+    const dx = touch.clientX - start.clientX;
+    const dy = touch.clientY - start.clientY;
+    const delta = horizontal ? dx : dy;
+    const cross = Math.abs(horizontal ? dy : dx);
+    if (!active) {
+      if (delta < -10 || (cross > 10 && delta <= cross * 1.25)) return cancel();
+      if (delta <= 10 || delta <= cross * 1.25) return;
+      active = true;
+      if (horizontal) surface.dataset.swipingBack = "true";
+    }
+    event.preventDefault();
+    velocity = (delta - distance) / Math.max(1, event.timeStamp - time);
+    time = event.timeStamp;
+    distance = Math.max(0, delta);
+    surface.style.transform = translate(distance * (permitted ? 1 : 0.2));
+  }
+  function settle(commit: boolean) {
+    start = undefined;
+    if (!active) return;
+    active = false;
+    if (commit && !horizontal) {
+      finish();
+      return;
+    }
+    const done = () => {
+      reset();
+      if (commit && media.matches && allowed()) finish();
+    };
+    if (document.documentElement.dataset.motion === "reduce") return done();
+    animation = surface.animate(
+      [
+        { transform: surface.style.transform },
+        { transform: translate(commit ? window.innerWidth : 0) },
+      ],
+      { duration: 220, easing: iosEase },
+    );
+    animation.onfinish = done;
+  }
+  function end(event: TouchEvent) {
+    if (!start) return;
+    const flick =
+      event.timeStamp - time < 90 && velocity > (horizontal ? 0.45 : 0.5);
+    settle(
+      allowed() &&
+        (distance > (horizontal ? window.innerWidth * 0.32 : 88) || flick),
+    );
+  }
+  function cancel() {
+    settle(false);
+  }
+  container.addEventListener("touchstart", begin, { passive: true });
+  container.addEventListener("touchmove", move, { passive: false });
+  container.addEventListener("touchend", end);
+  container.addEventListener("touchcancel", cancel);
+  return () => {
+    container.removeEventListener("touchstart", begin);
+    container.removeEventListener("touchmove", move);
+    container.removeEventListener("touchend", end);
+    container.removeEventListener("touchcancel", cancel);
+    reset();
+  };
+}
+
+export function useEdgeSwipeBack({
+  container,
+  content,
+  enabled,
+  onBack,
+}: {
+  container: ElementRef;
+  content: ElementRef;
+  enabled: boolean;
+  onBack: () => void;
+}) {
+  const completed = useRef(false);
+  const back = useRef(onBack);
+  back.current = onBack;
+  useLayoutEffect(() => {
+    if (!enabled || !container.current || !content.current) return;
+    return attachDrag(
+      container.current,
+      content.current,
+      true,
+      () => !document.querySelector('dialog[open],[aria-modal="true"]'),
+      () => {
+        completed.current = true;
+        back.current();
+      },
+    );
+  }, [container, content, enabled]);
+  return completed;
+}
+
+export function attachSheetDrag({
+  dialog,
+  canDismiss,
+  onDismiss,
+}: {
+  dialog: HTMLDialogElement;
+  canDismiss: boolean;
+  onDismiss: () => void;
+}) {
+  return attachDrag(
+    dialog,
+    dialog,
+    false,
+    () =>
+      canDismiss &&
+      !dialog.inert &&
+      !dialog.querySelector('[data-dirty="true"]'),
+    onDismiss,
+  );
+}

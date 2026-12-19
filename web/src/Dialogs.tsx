@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useImperativeHandle,
   useLayoutEffect,
@@ -8,6 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { attachSheetDrag, iosEase, sheetQuery } from "./iosNavigation";
 import { X } from "lucide-react";
 import {
   scenarioScore,
@@ -89,6 +91,7 @@ export function Dialog({
     );
     dialog.inert = true;
     dialog.dataset.closing = "true";
+    const sheet = matchMedia(sheetQuery).matches;
     const animation = dialog.animate(
       [
         {
@@ -96,17 +99,32 @@ export function Dialog({
           transform:
             transform === "none" ? "translate3d(0, 0, 0) scale(1)" : transform,
         },
-        { opacity: 0, transform: "translate3d(0, 8px, 0) scale(0.985)" },
+        {
+          opacity: 0,
+          transform: sheet
+            ? `${dialog.style.transform} translate3d(0, 48px, 0)`.trim()
+            : "translate3d(0, 8px, 0) scale(0.985)",
+        },
       ],
       {
-        duration: 150,
-        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        duration: sheet ? 190 : 150,
+        easing: sheet ? iosEase : "cubic-bezier(0.22, 1, 0.36, 1)",
         fill: "forwards",
       },
     );
     closing.current = animation;
     void animation.finished.then(finish, finish);
   }
+  const closeSheet = useEffectEvent(() => dismiss());
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog)
+      return attachSheetDrag({
+        dialog,
+        canDismiss: dismissible,
+        onDismiss: closeSheet,
+      });
+  }, [dismissible]);
   useImperativeHandle(closeRef, () => dismiss);
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -160,6 +178,7 @@ export function Dialog({
       }}
       aria-labelledby={titleId}
     >
+      {dismissible && <div className="dialog-grabber" aria-hidden="true" />}
       <div className="dialog-heading">
         <h2 id={titleId}>{title}</h2>
         {!hideClose && (

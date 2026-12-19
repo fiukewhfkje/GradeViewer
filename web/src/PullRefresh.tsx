@@ -113,7 +113,7 @@ export function PullRefresh({
         !latest.current.active ||
         !latest.current.enabled ||
         event.touches.length !== 1 ||
-        Math.abs(element.scrollTop) > 1
+        element.scrollTop > 1
       )
         return;
       const target = event.target instanceof Element ? event.target : null;
@@ -152,7 +152,7 @@ export function PullRefresh({
         !latest.current.active ||
         !latest.current.enabled ||
         event.touches.length !== 1 ||
-        Math.abs(element.scrollTop) > 1
+        element.scrollTop > 1
       )
         return cancel();
       const touch = event.touches[0];
@@ -231,6 +231,7 @@ export function PullRefresh({
       className="pull-refresh"
       role="status"
       aria-live="polite"
+      data-armed={distance >= threshold}
       data-visible={distance > 0}
       data-phase={phase}
       style={{ transform: `translate3d(0, ${distance - 50}px, 0)` }}

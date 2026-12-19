@@ -737,3 +737,18 @@ dialog:has(.gpa-shell) > .dialog-heading {
     transform: none !important;
   }
 }
+
+@media (max-width: 639px) {
+  dialog[open]:has(.gpa-shell),
+  dialog[open]:has(.gpa-shell:not([data-view="setup"])) {
+    inset: auto 0 0 0;
+    margin: 0;
+    width: 100%;
+    max-width: 100%;
+    height: min(86dvh, var(--gpa-dialog-height));
+    max-height: calc(100dvh - max(16px, env(safe-area-inset-top)) - 12px);
+  }
+  .gpa-edit-form .gpa-edit-footer {
+    padding-bottom: max(var(--gpa-inset), calc(12px + env(safe-area-inset-bottom)));
+  }
+}

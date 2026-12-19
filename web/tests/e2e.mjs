@@ -1731,6 +1731,14 @@ try {
               .evaluate((node) => node === document.activeElement),
           );
           await view.keyboard.press("Tab");
+          assert.deepEqual(
+            await view.locator(".assignment-main:focus").evaluate((node) => {
+              const ring = getComputedStyle(node, "::after");
+              return [ring.borderTopWidth, ring.borderRadius];
+            }),
+            ["3px", "12px"],
+          );
+          await view.keyboard.press("Tab");
           const menu = view
             .locator(".assignment-group")
             .filter({ has: category })
