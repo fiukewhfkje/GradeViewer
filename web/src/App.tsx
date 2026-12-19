@@ -319,7 +319,9 @@ export default function App({
   const desktopInstall = matchMedia("(pointer: fine)").matches;
   const flight = useRef<Promise<void> | undefined>(undefined),
     pendingSaves = useRef(0),
+    saveWaiters = useRef<(() => void)[]>([]),
     saveFailed = useRef(false),
+    applyingUpdateRef = useRef(false),
     channel = useRef<BroadcastChannel | undefined>(undefined),
     cacheGeneration = useRef(0),
     updateCheckInFlight = useRef<number>(undefined),
@@ -512,6 +514,8 @@ export default function App({
     flight.current = undefined;
     setRetryRunning(false);
     setBusy(false);
+    applyingUpdateRef.current = false;
+    setApplyingUpdate(false);
     setCheckingUpdate(false);
     setUpdatingCopy(undefined);
   }
@@ -640,6 +644,7 @@ export default function App({
     verifySession = false,
   ) {
     if (flight.current) return flight.current;
+    if (applyingUpdateRef.current) return;
     const queuedAt = Date.now();
     const operation = cacheGeneration.current;
     const current = () => operation === cacheGeneration.current;
@@ -663,7 +668,7 @@ export default function App({
         document.activeElement === desktopRefresh.current
           ? desktopRefresh.current
           : null;
-      if (!busy) setBusy(true);
+      setBusy(true);
       try {
         const before = await repository.refreshContext();
         const recovered = before.pending;
@@ -1561,6 +1566,8 @@ export default function App({
       return false;
     } finally {
       pendingSaves.current--;
+      if (pendingSaves.current === 0 && saveWaiters.current.length > 0)
+        for (const resolve of saveWaiters.current.splice(0)) resolve();
     }
   }
   const saveDublinGpa = useCallback(
@@ -1756,6 +1763,8 @@ export default function App({
       );
     } finally {
       pendingSaves.current--;
+      if (pendingSaves.current === 0 && saveWaiters.current.length > 0)
+        for (const resolve of saveWaiters.current.splice(0)) resolve();
       setVisibilitySaving(false);
     }
   }
@@ -2358,47 +2367,73 @@ export default function App({
       </>
     );
   }
-  const canReload = () =>
-    !modalRef.current &&
-    !finalOpenRef.current &&
-    !changingPasswordRef.current &&
-    !flight.current &&
-    !pendingSaves.current &&
-    !saveFailed.current &&
-    !document.querySelector(".setup-guide, .github-update-dialog, form[data-dirty='true']");
+  const hasOpenEdits = () =>
+    !!modalRef.current ||
+    finalOpenRef.current ||
+    changingPasswordRef.current ||
+    saveFailed.current ||
+    !!document.querySelector(".setup-guide, .github-update-dialog, form[data-dirty='true']");
+  const waitForActiveWork = async () => {
+    while (flight.current || pendingSaves.current > 0) {
+      if (flight.current) await flight.current.catch(() => {});
+      if (pendingSaves.current > 0)
+        await new Promise<void>((resolve) => {
+          saveWaiters.current.push(resolve);
+        });
+    }
+  };
   async function activateUpdate() {
-    if (!update || applyingUpdate || modal || finalOpen || changingPassword)
+    if (
+      !update ||
+      applyingUpdateRef.current ||
+      modalRef.current ||
+      finalOpenRef.current ||
+      changingPasswordRef.current
+    )
       return;
-    if (!canReload()) {
-      setUpdateProblem(
-        flight.current
-          ? "Finishing your grade refresh. Try Update now in a moment."
-          : "Save or close your open changes before updating.",
-      );
+    if (hasOpenEdits()) {
+      setUpdateProblem("Save or close your open changes before updating.");
       return;
     }
+    const operation = cacheGeneration.current;
+    applyingUpdateRef.current = true;
     setUpdateProblem("");
     setApplyingUpdate(true);
     try {
+      await waitForActiveWork();
+      if (operation !== cacheGeneration.current) return;
+      if (hasOpenEdits()) {
+        setUpdateProblem("Save or close your open changes before updating.");
+        applyingUpdateRef.current = false;
+        setApplyingUpdate(false);
+        return;
+      }
       await activateAppUpdate(
         update,
         () => location.reload(),
         undefined,
-        canReload,
+        () => !hasOpenEdits() && !flight.current && !pendingSaves.current,
       );
     } catch (e) {
+      if (operation !== cacheGeneration.current) return;
       if (e instanceof Error && e.message === "Update activation postponed.") {
-        setUpdateProblem(
-          flight.current
-            ? "Finishing your grade refresh. Try Update now in a moment."
-            : "Save or close your open changes before updating.",
-        );
+        if (!hasOpenEdits()) {
+          await waitForActiveWork();
+          if (operation !== cacheGeneration.current) return;
+          if (!hasOpenEdits()) {
+            location.reload();
+            return;
+          }
+        }
+        setUpdateProblem("Save or close your open changes before updating.");
+        applyingUpdateRef.current = false;
         setApplyingUpdate(false);
         return;
       }
       setUpdateProblem(
         "The update could not activate. Your data is retained. Check again and retry.",
       );
+      applyingUpdateRef.current = false;
       setApplyingUpdate(false);
       if (update.state === "redundant") {
         setUpdate(undefined);
@@ -2428,13 +2463,73 @@ export default function App({
         ?.getRegistration()
         .then((registration) => registration && checkForAppUpdate(registration))
         .catch(() => undefined);
-      const deployment = readInstallation(deadline);
-      const metadata = Promise.allSettled([
-        deployment,
-        readOfficialRelease(installation, deployment, (path) =>
-          api<OfficialRelease>(path, undefined, deadline),
-        ),
-      ]);
+      const waitSignal = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (deadline.aborted) return resolve();
+          const done = () => {
+            clearTimeout(timer);
+            deadline.removeEventListener("abort", done);
+            resolve();
+          };
+          const timer = setTimeout(done, ms);
+          deadline.addEventListener("abort", done, { once: true });
+        });
+      const transientFailure = (error: unknown) =>
+        isOffline(error) ||
+        error instanceof TypeError ||
+        (error instanceof RequestError &&
+          (error.code === "releaseCheckUnavailable" ||
+            error.code === "requestFailed" ||
+            (error.status !== undefined && error.status >= 500))) ||
+        (error instanceof Error &&
+          error.message === "Deployment information unavailable.");
+      const loadMetadata = async () => {
+        let savedDeployment: Installation | undefined;
+        let lastDeployed: PromiseSettledResult<Installation> = {
+          status: "rejected",
+          reason: new Error("Deployment information unavailable."),
+        };
+        let lastOfficial: PromiseSettledResult<OfficialRelease> = {
+          status: "rejected",
+          reason: new RequestError("releaseCheckUnavailable"),
+        };
+        const delays = [450, 900];
+        for (let attempt = 0; attempt <= delays.length; attempt++) {
+          const deployment = savedDeployment
+            ? Promise.resolve(savedDeployment)
+            : readInstallation(deadline);
+          const [deployed, official] = await Promise.allSettled([
+            deployment,
+            readOfficialRelease(installation, deployment, (path) =>
+              api<OfficialRelease>(path, undefined, deadline),
+            ),
+          ]);
+          if (deployed.status === "fulfilled") {
+            savedDeployment = deployed.value;
+            lastDeployed = deployed;
+          } else lastDeployed = deployed;
+          lastOfficial = official;
+          const retryDeployment =
+            deployed.status === "rejected" && transientFailure(deployed.reason);
+          const retryOfficial =
+            official.status === "rejected" &&
+            (deployed.status !== "fulfilled" ||
+              deployed.value.version === version) &&
+            transientFailure(official.reason);
+          if (
+            attempt === delays.length ||
+            (!retryDeployment && !retryOfficial) ||
+            !current() ||
+            !navigator.onLine ||
+            deadline.aborted
+          )
+            break;
+          await waitSignal(delays[attempt]);
+          if (!current() || !navigator.onLine || deadline.aborted) break;
+        }
+        return [lastDeployed, lastOfficial] as const;
+      };
+      const metadata = loadMetadata();
       const ready = shell?.then((worker) => {
         if (!worker) return metadata;
         if (current()) setUpdate(worker);
@@ -2464,22 +2559,26 @@ export default function App({
         );
         if (
           !newerRelease ||
-          !status?.authenticated ||
+          !(status?.authenticated || cachedUnlocked) ||
           installed.automation !== "installed"
         )
           return;
 
-        let dispatch = connected ?? status.updateDispatch;
-        if (!dispatch) {
+        let dispatch = connected ?? status?.updateDispatch;
+        let account = status?.authenticated ? status.account : undefined;
+        if (!dispatch || !account) {
           const latest = await api<Status>("status", undefined, deadline).catch(
             () => undefined,
           );
-          if (current() && latest?.authenticated && latest.account === status.account) {
-            dispatch = latest.updateDispatch;
-            if (dispatch) setUpdateDispatch(dispatch);
+          if (current() && latest?.authenticated) {
+            account = latest.account;
+            if (!status?.authenticated || latest.account === status.account) {
+              dispatch = latest.updateDispatch;
+              if (dispatch) setUpdateDispatch(dispatch);
+            }
           }
         }
-        if (!dispatch || !current()) return;
+        if (!dispatch || !account || !current()) return;
         if (!dispatch.configured) {
           if (dispatch.github) setGitHubUpdate({ github: dispatch.github, workflowUrl: dispatch.workflowUrl });
           else setUpdateWorkflowUrl(dispatch.workflowUrl);
@@ -2488,7 +2587,7 @@ export default function App({
         setUpdatingCopy({
           version: release.version,
           phase: "starting",
-          account: status.account,
+          account,
           startedAt: Date.now(),
         });
         setCheckingUpdate(false);
@@ -2506,7 +2605,7 @@ export default function App({
           setUpdatingCopy({
             version: result.version ?? release.version,
             phase: "running",
-            account: status.account,
+            account,
             startedAt: Date.now(),
             dispatchedAfter:
               result.status === "dispatched" ? dispatchedAfter : undefined,
@@ -2997,7 +3096,7 @@ export default function App({
       <button
         aria-label="Reload to update"
         aria-busy={applyingUpdate}
-        disabled={busy || applyingUpdate || !!modal || finalOpen}
+        disabled={applyingUpdate || !!modal || finalOpen}
         onClick={activateUpdate}
       >
         <RefreshIcon size={16} loading={applyingUpdate} />
@@ -3557,9 +3656,7 @@ export default function App({
                               <div className="app-update-copy">
                                 <button
                                   className="update-action"
-                                  aria-disabled={
-                                    updateBusy || !!modal || (!!update && busy)
-                                  }
+                                  aria-disabled={updateBusy || !!modal}
                                   onClick={(event) => {
                                     if (
                                       event.currentTarget.getAttribute(

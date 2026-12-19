@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
+
+const pkgVersion = JSON.parse(
+  await readFile(new URL("../package.json", import.meta.url), "utf8"),
+).version;
 
 const account = "synthetic-owner";
 const now = new Date("2026-11-30T17:00:00Z");
@@ -1043,6 +1048,197 @@ try {
     async () => false,
     { viewport: { width: 390, height: 844 }, reducedMotion: "no-preference" },
   );
+
+  await check(
+    "Settings update check silently retries transient slow-network failures",
+    async (page) => {
+      await page.route(base + "/installation.json", (route) =>
+        route.fulfill({
+          json: { version: pkgVersion, automation: "installed" },
+        }),
+      );
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+      let attempts = 0;
+      await page.route("**/api/releases/latest*", (route) => {
+        attempts++;
+        if (attempts === 1) return route.abort("failed");
+        if (attempts === 2)
+          return route.fulfill({
+            status: 503,
+            json: { error: "releaseCheckUnavailable" },
+          });
+        return route.fulfill({ json: { version: pkgVersion } });
+      });
+      await page.evaluate(() => {
+        const result = document.querySelector(".update-result");
+        window.seenUpdateErrors = [];
+        new MutationObserver(() => {
+          const text = result?.textContent || "";
+          if (/couldn’t|timed out|unavailable|error/i.test(text))
+            window.seenUpdateErrors.push(text);
+        }).observe(result, { childList: true, subtree: true, characterData: true });
+      });
+      await page
+        .getByRole("button", { name: "Check for updates", exact: true })
+        .click();
+      await page.getByText("Checking for updates…", { exact: true }).waitFor();
+      await page.clock.runFor(600);
+      await page.clock.runFor(1100);
+      await page.getByText("You’re up to date.", { exact: true }).waitFor();
+      assert.equal(attempts, 3);
+      assert.deepEqual(
+        await page.evaluate(() => window.seenUpdateErrors),
+        [],
+      );
+    },
+    async () => false,
+  );
+
+  {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    let releaseRefresh;
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      await page.clock.install({ time: now });
+      let armRefresh = false;
+      const refreshHeld = new Promise((resolve) => {
+        releaseRefresh = resolve;
+      });
+      let reloads = 0;
+      await page.addInitScript(() => {
+        const listeners = new Set();
+        const worker = {
+          state: "installed",
+          _listeners: new Set(),
+          addEventListener(type, fn) {
+            if (type === "statechange") this._listeners.add(fn);
+          },
+          removeEventListener(type, fn) {
+            if (type === "statechange") this._listeners.delete(fn);
+          },
+          postMessage(data) {
+            if (data?.type !== "ACTIVATE") return;
+            queueMicrotask(() => {
+              this.state = "activated";
+              container.controller = this;
+              for (const fn of this._listeners) fn();
+              for (const fn of listeners) fn();
+            });
+          },
+        };
+        const registration = {
+          waiting: worker,
+          active: null,
+          installing: null,
+          update: async () => undefined,
+          addEventListener() {},
+          removeEventListener() {},
+        };
+        const container = {
+          controller: null,
+          register: async () => registration,
+          getRegistration: async () => registration,
+          addEventListener(type, fn) {
+            if (type === "controllerchange") listeners.add(fn);
+          },
+          removeEventListener(type, fn) {
+            if (type === "controllerchange") listeners.delete(fn);
+          },
+        };
+        Object.defineProperty(navigator, "serviceWorker", {
+          configurable: true,
+          value: container,
+        });
+      });
+      await page.route(base + "/fixture", (route) =>
+        route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
+      );
+      await page.route(base + "/installation.json", (route) =>
+        route.fulfill({
+          json: { version: pkgVersion, automation: "installed" },
+        }),
+      );
+      await page.route("**/api/**", async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (armRefresh) await refreshHeld;
+        if (path === "/api/status")
+          return route.fulfill({ json: status });
+        return route.fulfill({
+          status: 404,
+          json: { error: "unexpectedRequest" },
+        });
+      });
+      await page.goto(base + "/fixture");
+      await page.evaluate(async ({ account, sessionExpires }) => {
+        const repository = await import("/src/repository.ts");
+        const { syntheticCourses } = await import("/tests/schoology-fixture.ts");
+        const courses = syntheticCourses().map((c) => ({
+          ...c,
+          fetched: Date.now() + 60_000,
+        }));
+        await repository.save({ schema: 1, account, courses, scenarios: {} });
+        await repository.rememberAccess(account, sessionExpires);
+      }, status);
+      page.on("request", (request) => {
+        if (
+          request.isNavigationRequest() &&
+          request.url().startsWith(base) &&
+          request.url() !== base + "/fixture"
+        )
+          reloads++;
+      });
+      await page.goto(base);
+      const reloadButton = page.getByRole("button", {
+        name: "Reload to update",
+        exact: true,
+      });
+      await reloadButton.waitFor();
+      await page.locator(".courses").waitFor();
+      await page.locator(".desktop-refresh:not([disabled])").waitFor();
+      const reloadsBefore = reloads;
+      armRefresh = true;
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "hidden",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "visible",
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.locator(".desktop-refresh[disabled]").waitFor();
+      assert.equal(await reloadButton.isDisabled(), false);
+      await reloadButton.click();
+      await page.getByRole("button", { name: "Reload to update", exact: true }).filter({ hasText: "Updating…" }).waitFor();
+      assert.equal(await page.locator(".update-result").count(), 0);
+      assert.equal(reloads, reloadsBefore);
+      const reloaded = page.waitForEvent("load");
+      releaseRefresh();
+      await reloaded;
+      assert.ok(reloads > reloadsBefore);
+      console.log(
+        "PASS clicking Reload to update during an active refresh waits cleanly and reloads without error",
+      );
+    } catch (error) {
+      process.exitCode = 1;
+      console.error(
+        "FAIL clicking Reload to update during an active refresh waits cleanly and reloads without error",
+        error,
+      );
+    } finally {
+      releaseRefresh?.();
+      await context.close();
+    }
+  }
 } finally {
   await browser?.close();
   await server.close();

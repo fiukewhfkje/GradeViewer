@@ -3611,7 +3611,7 @@ dialog[data-closing="true"]::backdrop {
     padding-top: 0;
   }
   .app-scroll {
-    scroll-padding-top: calc(48px + env(safe-area-inset-top));
+    scroll-padding-top: calc(68px + env(safe-area-inset-top));
   }
   main[data-swiping-back] {
     background: var(--bg);
@@ -3621,7 +3621,7 @@ dialog[data-closing="true"]::backdrop {
     display: contents;
   }
   .course-header h1 {
-    padding-block: 8px 18px;
+    padding-block: 10px 18px;
   }
   .ios-nav-bar,
   .ios-nav-bar[data-view="root"] {
@@ -3632,12 +3632,12 @@ dialog[data-closing="true"]::backdrop {
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
     margin-inline: calc(50% - 50vw);
-    padding: env(safe-area-inset-top) 8px 0;
-    min-height: calc(44px + env(safe-area-inset-top));
+    padding: calc(env(safe-area-inset-top) + 16px) 10px 4px;
+    min-height: calc(64px + env(safe-area-inset-top));
     transition: background-color 160ms ease;
   }
   .ios-nav-bar[data-view="root"] {
-    margin-bottom: -44px;
+    margin-bottom: -64px;
   }
   .ios-nav-bar[data-view="root"]:not([data-scrolled]) {
     pointer-events: none;
@@ -3692,7 +3692,7 @@ dialog[data-closing="true"]::backdrop {
     box-shadow: none;
   }
   .course-screen .pull-refresh {
-    top: calc(44px + env(safe-area-inset-top));
+    top: calc(64px + env(safe-area-inset-top));
   }
   .pull-refresh[data-armed="true"] {
     color: var(--blue);
@@ -3780,6 +3780,17 @@ dialog[data-closing="true"]::backdrop {
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
     }
+  }
+}
+@media (display-mode: standalone) and (max-width: 999px) {
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: env(safe-area-inset-top);
+    background: var(--bg);
+    z-index: 19;
+    pointer-events: none;
   }
 }
 @media (max-width: 699px) {

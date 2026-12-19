@@ -3674,6 +3674,11 @@ try {
         configured = false;
         await page.reload();
         await settings();
+        await page
+          .locator(".settings-provider summary .connection", {
+            hasText: "Connected",
+          })
+          .waitFor();
         await page.evaluate(() => {
           const original = ServiceWorkerRegistration.prototype.update;
           ServiceWorkerRegistration.prototype.update = async function () {
