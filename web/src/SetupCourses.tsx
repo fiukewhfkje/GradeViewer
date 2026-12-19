@@ -1,5 +1,10 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { CourseLevelOptions, GpaToggle, type GpaEdit } from "./GpaSummary";
+import {
+  CourseLevelOptions,
+  GpaToggle,
+  parseSemesterCredits,
+  type GpaEdit,
+} from "./GpaSummary";
 import { type Course } from "./core/model";
 import {
   estimateGpa,
@@ -71,6 +76,15 @@ export function SetupCourses({
   );
   const [enabled, setEnabled] = useState(!!gpa);
   const [weighting, setWeighting] = useState((gpa ?? defaults).weighting);
+  const [excludedCourses, setExcludedCourses] = useState(
+    () =>
+      new Map(
+        Array.from(suggestedRows, ([section, row]) => [
+          section,
+          !!row.override?.excluded,
+        ]),
+      ),
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -81,7 +95,7 @@ export function SetupCourses({
     const data = new FormData(event.currentTarget);
     const changes = new Map<string, GpaCourseSettings>();
     for (const [section] of roster) {
-      if (!data.has(section + ":level")) continue;
+      if (hidden.includes(section) || !suggestedRows.has(section)) continue;
       const levelValue = data.get(section + ":level");
       const level =
         levelValue === "regular" ||
@@ -90,13 +104,14 @@ export function SetupCourses({
           ? levelValue
           : undefined;
       const excluded = data.has(section + ":exclude");
-      const credits = Number(data.get(section + ":credits"));
+      const submittedCredits = data.get(section + ":credits");
+      const credits = parseSemesterCredits(submittedCredits);
       const before = suggestedRows.get(section)?.override;
       const change: GpaCourseSettings = {};
-      if (level !== before?.level) change.level = level;
+      if (levelValue !== null && level !== before?.level) change.level = level;
       if (excluded !== !!before?.excluded) change.excluded = excluded;
-      if (weighting === "credits" && (credits || undefined) !== before?.credits)
-        change.credits = credits || undefined;
+      if (submittedCredits !== null && credits !== before?.credits)
+        change.credits = credits;
       if (Object.keys(change).length) changes.set(section, change);
     }
     setSaving(true);
@@ -166,6 +181,8 @@ export function SetupCourses({
         {roster.map(([section, course]) => {
           const visible = !hidden.includes(section);
           const row = suggestedRows.get(section);
+          const excluded =
+            excludedCourses.get(section) ?? !!row?.override?.excluded;
           return (
             <div
               className="setup-course"
@@ -195,7 +212,12 @@ export function SetupCourses({
                 >
                   <GpaToggle
                     name={section + ":exclude"}
-                    defaultChecked={row.override?.excluded}
+                    checked={excluded}
+                    onChange={({ currentTarget: { checked } }) =>
+                      setExcludedCourses((current) =>
+                        new Map(current).set(section, checked),
+                      )
+                    }
                   >
                     Exclude from GPA
                   </GpaToggle>
@@ -204,6 +226,7 @@ export function SetupCourses({
                       Course level
                       <select
                         name={section + ":level"}
+                        disabled={excluded}
                         defaultValue={row.override?.level ?? ""}
                       >
                         <CourseLevelOptions suggested={row.suggested} />
@@ -219,7 +242,7 @@ export function SetupCourses({
                         step="any"
                         inputMode="decimal"
                         defaultValue={row.override?.credits ?? ""}
-                        disabled={weighting !== "credits"}
+                        disabled={weighting !== "credits" || excluded}
                       />
                     </label>
                   </div>

@@ -33,6 +33,15 @@ import {
 import { descriptor } from "./core/periods";
 import { Dialog } from "./Dialogs";
 
+export function parseSemesterCredits(
+  value: FormDataEntryValue | null | undefined,
+) {
+  const credits = Number(value);
+  return Number.isFinite(credits) && credits > 0 && credits <= 100
+    ? credits
+    : undefined;
+}
+
 const labels: Record<CourseLevel, string> = {
   regular: "Regular",
   honors: "Honors",
@@ -365,6 +374,7 @@ export const GpaSummary = memo(function GpaSummary({
   >({});
   const terms = useMemo(() => gpaSemesters(courses), [courses]);
   const term = terms.find(({ id }) => id === period) ?? terms[0];
+  if (period && period !== term?.id) setPeriod("");
   const result = useMemo(
     () =>
       term && settings
@@ -446,8 +456,7 @@ export const GpaSummary = memo(function GpaSummary({
           ? level
           : undefined;
       const before = editing.settings.courses[row.key];
-      const credits = Number(submittedCredits);
-      const credit = credits > 0 ? credits : undefined;
+      const credit = parseSemesterCredits(submittedCredits);
       const change: GpaCourseSettings = {
         ...(level !== null && override !== before?.level
           ? { level: override }
@@ -456,7 +465,7 @@ export const GpaSummary = memo(function GpaSummary({
           ? { credits: credit }
           : {}),
         ...(excluded !== !!before?.excluded ? { excluded } : {}),
-        ...(osu && letter !== before?.letter ? { letter } : {}),
+        ...(osu && !excluded && letter !== before?.letter ? { letter } : {}),
       };
       if (Object.keys(change).length)
         edits.push({
@@ -668,6 +677,7 @@ export const GpaSummary = memo(function GpaSummary({
                                 GPA letter override
                                 <select
                                   name={row.key + ":letter"}
+                                  disabled={excludedCourses.has(row.key)}
                                   defaultValue={
                                     editing.settings.courses[row.key]?.letter ??
                                     ""

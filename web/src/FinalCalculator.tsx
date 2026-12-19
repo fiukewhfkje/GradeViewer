@@ -41,6 +41,8 @@ export function FinalCalculator({
     weightHintId = `${id}-weight-hint`,
     weightErrorId = `${id}-weight-error`;
   const current = currentDraft?.text ?? actualText;
+  const usingWhatIf =
+    whatIfPercent !== undefined && currentDraft?.percent === whatIfPercent;
   const matchesOpening = current.trim() === initialCurrent.text;
   const isDirty =
     (currentDraft !== undefined &&
@@ -133,13 +135,19 @@ export function FinalCalculator({
               className="final-what-if"
               type="button"
               onClick={() =>
-                setCurrentDraft({
-                  text: gradeInputFormat.format(whatIfPercent),
-                  percent: whatIfPercent,
-                })
+                setCurrentDraft(
+                  usingWhatIf && actual !== undefined
+                    ? undefined
+                    : {
+                        text: gradeInputFormat.format(whatIfPercent),
+                        percent: whatIfPercent,
+                      },
+                )
               }
             >
-              Use what-if ({percentText(whatIfPercent)})
+              {usingWhatIf && actual !== undefined
+                ? `Use actual grade (${percentText(actual)})`
+                : `Use what-if (${percentText(whatIfPercent)})`}
             </button>
           )}
         </div>

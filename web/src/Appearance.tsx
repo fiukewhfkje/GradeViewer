@@ -131,16 +131,24 @@ function AppearanceChoice<Choice extends string>({
   label,
   value,
   choices,
+  className,
   change,
 }: {
   icon: LucideIcon;
   label: string;
   value: Choice;
+  className?: string;
   choices: readonly { value: Choice; label: string }[];
   change: (value: Choice) => void;
 }) {
   return (
-    <label className="settings-row appearance-choice">
+    <label
+      className={
+        className
+          ? `settings-row appearance-choice ${className}`
+          : "settings-row appearance-choice"
+      }
+    >
       <span className="settings-icon">
         <Icon size={20} aria-hidden="true" />
       </span>
@@ -403,6 +411,7 @@ export function AppearanceSettings({
           />
           <AppearanceChoice
             icon={LayoutGrid}
+            className="desktop-only-preference"
             label="Desktop layout"
             value={appearance.courseLayout}
             choices={courseLayouts}

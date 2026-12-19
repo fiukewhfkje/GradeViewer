@@ -230,32 +230,67 @@ export function ResetAppData({ reset, close }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RequestFeedback>();
+  const closeDialog = useRef<(immediate?: boolean) => void>(undefined);
+  const [isDirty, setDirty] = useState(false);
   return (
-    <Dialog title="Reset GradeViewer data?" close={close} dismissible={!busy}>
-      <form className="dialog-form" onSubmit={async (event) => {
-        event.preventDefault();
-        if (busy) return;
-        const password = new FormData(event.currentTarget).get("password");
-        if (typeof password !== "string" || !password) return;
-        setBusy(true);
-        setError(undefined);
-        try {
-          await reset(password);
-        } catch (failure) {
-          setError(requestFeedback(failure));
-          setBusy(false);
-        }
-      }}>
-        <p>This removes your app password, saved connections, grades, history, what-if changes and preferences. Choose a new password in this browser after the reset.</p>
+    <Dialog
+      title="Reset GradeViewer data?"
+      close={close}
+      closeRef={closeDialog}
+      dismissible={!busy}
+    >
+      <form
+        className="dialog-form"
+        data-dirty={isDirty ? "true" : undefined}
+        onInput={({ currentTarget }) => {
+          setDirty(
+            !!currentTarget.querySelector<HTMLInputElement>(
+              'input[name="password"]',
+            )?.value,
+          );
+        }}
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (busy) return;
+          const password = new FormData(event.currentTarget).get("password");
+          if (typeof password !== "string" || !password) return;
+          setBusy(true);
+          setError(undefined);
+          try {
+            await reset(password);
+          } catch (failure) {
+            setError(requestFeedback(failure));
+            setBusy(false);
+          }
+        }}
+      >
+        <p>
+          This removes your app password, saved connections, grades, history,
+          what-if changes and preferences. Choose a new password in this browser
+          after the reset.
+        </p>
         <label>
           Current app password
-          <input name="password" type="password" autoComplete="current-password" required disabled={busy} />
+          <input
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            disabled={busy}
+          />
         </label>
         {error && <AuthNotice feedback={error} />}
         <button className="primary full destructive-action" disabled={busy}>
           {busy ? "Resetting…" : "Reset all app data"}
         </button>
-        <button type="button" className="secondary full" onClick={close} disabled={busy}>Cancel</button>
+        <button
+          type="button"
+          className="secondary full"
+          onClick={() => closeDialog.current?.()}
+          disabled={busy}
+        >
+          Cancel
+        </button>
       </form>
     </Dialog>
   );
