@@ -1,5 +1,11 @@
 # Project status
 
+## Stable v0.3.5 · December 18, 2026
+
+Release `c551b5c` ships the native iOS mobile navigation, bottom sheets, form/calculator fixes, standalone top blur/spacing fix, silent transient update-check retries, seamless refresh-to-update activation, fixed compact navigation bar with visible pull-to-refresh spinner and 16px Assignments gap, Q2 reload stability, swipe/cancel gesture guards, and unified calm Schoology cooldown strip. Chromium and WebKit CI passed on both `main` and tag `v0.3.5`, the `release` job published [GradeViewer v0.3.5](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.3.5) with verified GitHub SLSA v1 provenance, archive SHA-256 (`b54639d6bfb67c88388b99bb4f24d2da93358efa60601e79501e084958c6c2c4`), and 121-file hash verification (120 source files plus prebuilt bundle).
+
+`Workers Builds: gradeviewer` deployed version `520cd79f-c9e2-4c51-bc83-d05e4071716b` (100% traffic, `2026-12-19T01:27:17.483Z`). `Prepare released GradeViewer updates` (`50425587705`) succeeded and reported `{"version":"v0.3.5","dispatched":3,"skipped":0,"failed":0}`. End-to-end verification on individual updated copies (including the alternate copy) and live school accounts remains open.
+
 ## Compact navigation and Schoology cooldown · December 18, 2026
 
 The compact navigation bar now sits outside the animated content as a fixed top bar, keeping the pull-to-refresh spinner visible right below it on Course Detail and Assignments. Assignments reserves 16px between the divider and period buttons. Refresh no longer reinstalls the scroll listener or period observers, and the quarter summary retains its last visible content for exit animation. Edge swipe-back ignores overflowing period pills scrolled past zero, and cancelled swipe/sheet animations reset inline transforms and gesture state cleanly. Schoology rate limits (including credential submission during setup) use one calm neutral status strip with Retry on Grades; the persisted single-retry schedule is unchanged.
