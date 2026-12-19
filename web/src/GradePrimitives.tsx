@@ -75,9 +75,14 @@ export function QuarterSummary({
   children: ReactNode;
 }) {
   const element = useRef<HTMLElement>(null);
+  const latest = useRef<ReactNode>(undefined);
   const [retained, setRetained] = useState<ReactNode>();
   useLayoutEffect(() => {
-    if (show) setRetained(children);
+    if (show) latest.current = children;
+    else if (latest.current !== undefined) {
+      setRetained(latest.current);
+      latest.current = undefined;
+    }
   }, [show, children]);
   useLayoutEffect(() => {
     if (show || retained === undefined) return;
@@ -115,9 +120,10 @@ export function QuarterSummary({
       animation.cancel();
     };
   }, [show, retained, exitPlacement]);
+  const exiting = latest.current ?? retained;
   if (
     !show &&
-    (retained === undefined ||
+    (exiting === undefined ||
       document.documentElement.dataset.motion === "reduce")
   )
     return null;
@@ -128,7 +134,7 @@ export function QuarterSummary({
       inert={!show}
       aria-hidden={!show || undefined}
     >
-      {show ? children : retained}
+      {show ? children : exiting}
     </section>
   );
 }
@@ -443,6 +449,7 @@ export function PeriodPills({
   select: (id: string) => void;
 }) {
   const groupRef = useRef<HTMLDivElement>(null);
+  const periodIds = periods.map((p) => p.id).join("\0");
   const indicatorRef = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const group = groupRef.current;
@@ -473,7 +480,7 @@ export function PeriodPills({
       observer?.disconnect();
       window.removeEventListener("resize", position);
     };
-  }, [active, periods]);
+  }, [active, periodIds]);
   return (
     <div
       ref={groupRef}

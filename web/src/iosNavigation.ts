@@ -9,6 +9,9 @@ export function useScrollHeader(
   scroller: ElementRef,
   header: ElementRef,
   enabled: boolean,
+  tab: string,
+  selected: string | undefined,
+  view: string,
 ) {
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -26,7 +29,7 @@ export function useScrollHeader(
       element.removeEventListener("scroll", update);
       delete bar.dataset.scrolled;
     };
-  });
+  }, [scroller, header, enabled, tab, selected, view]);
 }
 
 function attachDrag(
@@ -64,10 +67,16 @@ function attachDrag(
     )
       return;
     const touch = event.touches[0];
+    const pills = target.closest(".pills");
+    const pillsCanScrollLeft =
+      pills instanceof HTMLElement &&
+      pills.scrollWidth > pills.clientWidth + 1 &&
+      pills.scrollLeft > 0;
     if (
       horizontal
         ? touch.clientX > 28 ||
           !allowed() ||
+          pillsCanScrollLeft ||
           target.closest('dialog,[role="slider"],input,select,textarea')
         : !target.closest(".dialog-grabber,.dialog-heading") ||
           target.closest("button")
@@ -118,14 +127,23 @@ function attachDrag(
       if (commit && media.matches && allowed()) finish();
     };
     if (document.documentElement.dataset.motion === "reduce") return done();
-    animation = surface.animate(
+    const current = surface.animate(
       [
         { transform: surface.style.transform },
         { transform: translate(commit ? window.innerWidth : 0) },
       ],
       { duration: 220, easing: iosEase },
     );
-    animation.onfinish = done;
+    animation = current;
+    current.onfinish = () => {
+      if (animation !== current) return;
+      done();
+    };
+    current.oncancel = () => {
+      if (animation !== current) return;
+      animation = undefined;
+      reset();
+    };
   }
   function end(event: TouchEvent) {
     if (!start) return;

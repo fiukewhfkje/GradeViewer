@@ -221,11 +221,13 @@ export const isOffline = (error: unknown) =>
     : !navigator.onLine;
 
 export interface RequestFeedback {
-  tone: "offline" | "error";
+  tone: "offline" | "error" | "cooldown";
   message: string;
 }
 
 export function requestFeedback(error: unknown): RequestFeedback {
+  if (error instanceof RequestError && error.code === "rateLimited")
+    return { tone: "cooldown", message: errorMessage(error) };
   return isOffline(error)
     ? { tone: "offline", message: offlineMessage }
     : { tone: "error", message: errorMessage(error) };

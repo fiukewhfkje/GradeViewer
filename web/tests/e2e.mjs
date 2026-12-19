@@ -5879,14 +5879,12 @@ try {
         });
         await quiet.getByLabel("Refresh grades", { exact: true }).click();
         await quiet
-          .getByRole("alert")
-          .filter({ hasText: "Schoology is limiting requests" })
+          .locator("[data-refresh-retry]")
+          .filter({ hasText: "refreshing automatically in" })
           .waitFor();
         assert.equal(scans, 3);
-        await quiet
-          .locator("[data-refresh-retry]")
-          .filter({ hasText: "One automatic refresh" })
-          .waitFor();
+        assert.equal(await quiet.getByRole("alert").count(), 0);
+        assert.equal(await quiet.locator(".refresh-status").count(), 1);
         await quiet.screenshot({ path: directory + "/retry-waiting.png" });
         await quiet.setViewportSize({ width: 390, height: 844 });
         assert.equal(
@@ -5914,7 +5912,7 @@ try {
           await retryGate.received();
           await quiet
             .locator("[data-refresh-retry]")
-            .filter({ hasText: "Retrying Schoology now" })
+            .filter({ hasText: "Checking Schoology for fresh grades" })
             .waitFor();
           assert.equal(
             await quiet
@@ -5930,7 +5928,7 @@ try {
         }
         await quiet
           .locator("[data-refresh-retry]")
-          .filter({ hasText: "Automatic retries have stopped" })
+          .filter({ hasText: "Auto-retry paused" })
           .waitFor();
         assert.equal(scans, 4);
         await quiet.screenshot({ path: directory + "/retry-failed.png" });
@@ -5939,7 +5937,7 @@ try {
         await quiet.reload();
         await quiet
           .locator("[data-refresh-retry]")
-          .filter({ hasText: "Automatic retries have stopped" })
+          .filter({ hasText: "Auto-retry paused" })
           .waitFor();
         await quiet.clock.fastForward("30:00");
         assert.equal(scans, 5);
@@ -5970,7 +5968,7 @@ try {
         await quiet.getByLabel("Refresh grades", { exact: true }).click();
         await quiet
           .locator("[data-refresh-retry]")
-          .filter({ hasText: "One automatic refresh" })
+          .filter({ hasText: "refreshing automatically in" })
           .waitFor();
         await isolated.request.post(base + "/api/fixture/rate-limit", {
           data: { enabled: false },
@@ -6016,7 +6014,7 @@ try {
         await quiet.getByLabel("Refresh grades", { exact: true }).click();
         await quiet
           .locator("[data-refresh-retry]")
-          .filter({ hasText: "One automatic refresh" })
+          .filter({ hasText: "refreshing automatically in" })
           .waitFor();
         await isolated.request.post(base + "/api/fixture/status-failure", {
           data: { enabled: true },
@@ -6024,7 +6022,7 @@ try {
         await quiet.clock.fastForward(7000);
         await quiet
           .locator("[data-refresh-retry]")
-          .filter({ hasText: "Automatic retries have stopped" })
+          .filter({ hasText: "Auto-retry paused" })
           .waitFor();
         assert.equal(scans, 10);
         await quiet.clock.fastForward("30:00");

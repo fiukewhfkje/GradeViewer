@@ -253,6 +253,7 @@ export default function App({
       initialReadable ? initial!.cachedUntil : undefined,
     ),
     [error, setError] = useState<AppFeedback>(),
+    [compact, setCompact] = useState(() => matchMedia(compactQuery).matches),
     [online, setOnline] = useState(() => navigator.onLine),
     [visibilitySaving, setVisibilitySaving] = useState(false),
     [visibilityError, setVisibilityError] = useState(""),
@@ -2863,7 +2864,22 @@ export default function App({
   }, [busy, retryingStatus]);
   const gradesReady =
     fresh && !locked && (cachedUnlocked || status?.account === state.account);
-  useScrollHeader(app, navBar, !setupOpen);
+  useLayoutEffect(() => {
+    const media = matchMedia(compactQuery);
+    const update = () => setCompact(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  const starting = !status && !cachedUnlocked && !error && busy;
+  useScrollHeader(
+    app,
+    navBar,
+    compact && !setupOpen && !starting && !(locked && status?.needsPassword),
+    tab,
+    selected,
+    view,
+  );
   const screenTitle =
     tab === "profile"
       ? "Settings"
@@ -2872,6 +2888,21 @@ export default function App({
         : view === "detail"
           ? original?.title
           : "Assignments";
+  const closeButton = selected && (
+    <button
+      className="icon close-course"
+      aria-label="Close course"
+      onClick={returnToGrades}
+    >
+      <X aria-hidden="true" />
+    </button>
+  );
+  const backButton = selected && (
+    <button className="back" aria-label="Back" onClick={back}>
+      <ChevronLeft size={22} strokeWidth={2.2} aria-hidden="true" />
+      <span>{view === "detail" ? "My grades" : original?.title}</span>
+    </button>
+  );
   const navigationBar = (
     <div
       ref={navBar}
@@ -2881,29 +2912,22 @@ export default function App({
         if (!(event.target as Element).closest("button")) scrollToTop();
       }}
     >
-      {selected && (
-        <button className="back" aria-label="Back" onClick={back}>
-          <ChevronLeft size={22} strokeWidth={2.2} aria-hidden="true" />
-          <span>{view === "detail" ? "My grades" : original?.title}</span>
-        </button>
-      )}
+      {backButton}
       <span className="ios-title" aria-hidden="true">
         {screenTitle}
       </span>
-      {selected && (
-        <button
-          className="icon close-course"
-          aria-label="Close course"
-          onClick={returnToGrades}
-        >
-          <X aria-hidden="true" />
-        </button>
-      )}
+      {closeButton}
     </div>
   );
   const gradesHome = tab === "grades" && !selected && gradesReady;
   const offline = error?.tone === "offline" || !online;
   const offlineGrades = offline && tab === "grades";
+  const cooldown =
+    !offlineGrades &&
+    (error?.tone === "cooldown" ||
+      retryRunning ||
+      (!!refreshRetry && !usingCarmen));
+  const showRetry = !setupOpen && gradesReady && tab === "grades";
   const cachedSchoology =
     cachedUnlocked &&
     !status &&
@@ -2964,6 +2988,73 @@ export default function App({
       setRetryingStatus(false);
     }
   }
+  const refreshStrip = (cooldown ||
+    (showRetry && (offline || error || retryingStatus))) && (
+    <div
+      className={
+        cooldown
+          ? "refresh-status cooldown"
+          : offline
+            ? "refresh-status offline"
+            : "refresh-status"
+      }
+      role="status"
+      data-refresh-retry={cooldown || undefined}
+    >
+      {cooldown ? (
+        <Clock size={16} aria-hidden="true" />
+      ) : (
+        offline && <WifiOff size={16} aria-hidden="true" />
+      )}
+      <span>
+        {cooldown ? (
+          retryRunning ? (
+            "Checking Schoology for fresh grades…"
+          ) : refreshRetry?.phase === "waiting" ? (
+            <>
+              Schoology is busy — refreshing automatically in{" "}
+              <CountdownSeconds until={refreshRetry.due} />
+              s. Saved grades stay visible.
+            </>
+          ) : refreshRetry?.phase === "attempted" ? (
+            "Automatic Schoology refresh already started. Saved grades stay visible."
+          ) : refreshRetry?.phase === "failed" ? (
+            "Schoology is still busy. Auto-retry paused — use Retry in a moment."
+          ) : (
+            "Schoology is busy. Saved grades stay visible."
+          )
+        ) : error?.tone === "portal-offline" && !offline ? (
+          error.message
+        ) : (
+          "Showing saved grades."
+        )}
+      </span>
+      {showRetry &&
+        (!cooldown &&
+        !retryingStatus &&
+        !offline &&
+        !usingCarmen &&
+        schoologyHealth === "reconnect" ? (
+          <button
+            onClick={() => {
+              disclose("schoology", true);
+              setTab("profile");
+            }}
+          >
+            Reconnect Schoology
+          </button>
+        ) : (
+          <button
+            ref={retryButton}
+            aria-busy={retryingStatus || busy}
+            aria-disabled={!retryingStatus && !busy && !canRefresh}
+            onClick={() => void retrySavedGrades()}
+          >
+            Retry
+          </button>
+        ))}
+    </div>
+  );
   async function refreshStatus() {
     const operation = cacheGeneration.current;
     const eligible = () => operation === cacheGeneration.current;
@@ -3138,7 +3229,7 @@ export default function App({
       </div>
     );
   }
-  if (!status && !cachedUnlocked && !error && busy) return null;
+  if (starting) return null;
   return (
     <>
       {setupOpen && <div className="onboarding-screen" aria-hidden="true" />}
@@ -3159,6 +3250,7 @@ export default function App({
               : "")
           }
         >
+          {compact && navigationBar}
           <PullRefresh
             container={app}
             content={refreshContent}
@@ -3175,7 +3267,6 @@ export default function App({
           />
           <div className="refresh-content" ref={refreshContent}>
             <main ref={content}>
-              {!selected && navigationBar}
               <header
                 className={
                   selected
@@ -3185,10 +3276,11 @@ export default function App({
                       : undefined
                 }
               >
-                {selected && navigationBar}
+                {!compact && backButton}
                 <div>
                   <h1 ref={heading} tabIndex={-1}>{screenTitle}</h1>
                 </div>
+                {!compact && closeButton}
                 {!selected && (
                   <div className="header-actions">
                     {gradesHome && updateNotice}
@@ -3237,64 +3329,7 @@ export default function App({
                   {visibilityError}
                 </p>
               )}
-              {!offlineGrades &&
-                (retryRunning || (refreshRetry && !usingCarmen)) && (
-                  <p className="notice" role="status" data-refresh-retry>
-                    {retryRunning ? (
-                      "Retrying Schoology now. Checking fresh grades…"
-                    ) : refreshRetry?.phase === "waiting" ? (
-                      <>
-                        Schoology is limiting requests. One automatic refresh in{" "}
-                        <CountdownSeconds until={refreshRetry.due} />
-                        s, when this app is visible and online. Saved grades
-                        stay visible.
-                      </>
-                    ) : refreshRetry?.phase === "attempted" ? (
-                      "An automatic Schoology refresh already started. If it was interrupted, use Retry. No further automatic attempts are scheduled."
-                    ) : (
-                      "The automatic refresh did not complete. Saved grades are retained. Automatic retries have stopped; use Retry after the cooldown."
-                    )}
-                  </p>
-                )}
-              {gradesReady &&
-                tab === "grades" &&
-                (offline || error || retryingStatus) && (
-                  <div
-                    className={
-                      offline ? "refresh-status offline" : "refresh-status"
-                    }
-                    role="status"
-                  >
-                    {offline && <WifiOff size={16} aria-hidden="true" />}
-                    <span>
-                      {error?.tone === "portal-offline" && !offline
-                        ? error.message
-                        : "Showing saved grades."}
-                    </span>
-                    {!retryingStatus &&
-                    !offline &&
-                    !usingCarmen &&
-                    schoologyHealth === "reconnect" ? (
-                      <button
-                        onClick={() => {
-                          disclose("schoology", true);
-                          setTab("profile");
-                        }}
-                      >
-                        Reconnect Schoology
-                      </button>
-                    ) : (
-                      <button
-                        ref={retryButton}
-                        aria-busy={retryingStatus || busy}
-                        aria-disabled={!retryingStatus && !busy && !canRefresh}
-                        onClick={() => void retrySavedGrades()}
-                      >
-                        Retry
-                      </button>
-                    )}
-                  </div>
-                )}
+              {refreshStrip}
               {tab === "grades" && !offline && campusNeedsSignIn && (
                 <div className="refresh-status campus-sign-in">
                   <span role="status">Infinite Campus sign-in needed.</span>
@@ -4037,7 +4072,12 @@ export default function App({
         <SetupGuide
           connected={!!status?.connected}
           busy={busy}
-          connection={schoologyForm}
+          connection={
+            <>
+              {cooldown && refreshStrip}
+              {schoologyForm}
+            </>
+          }
           courseStep={(setupStage === "open" || setupStage === "courses") && schoologyConnected ? (
             <SetupCourses
               courses={state.courses}

@@ -1,6 +1,6 @@
 # Open acceptance and follow-up work
 
-- [ ] **Native iOS mobile interactions on a physical iPhone** — Verify the sticky collapsing navigation bar translucency and safe-area spacing, left-edge swipe-back without colliding with Safari's edge gesture, bottom-sheet drag-to-dismiss with keyboard and safe-area clearance, pull-to-refresh rubber-band overscroll, one-tap assignment editing, and inset-grouped course list touch feel in installed Home Screen mode.
+- [ ] **Native iOS mobile interactions on a physical iPhone** — Verify the fixed navigation bar translucency and safe-area spacing, a visible spinner below the bar during pull-to-refresh on Detail and Q2 Assignments, and no Q2 flash on refresh, left-edge swipe-back without colliding with Safari's edge gesture, bottom-sheet drag-to-dismiss with keyboard and safe-area clearance, pull-to-refresh rubber-band overscroll, one-tap assignment editing, and inset-grouped course list touch feel in installed Home Screen mode.
 
 - [ ] **Older Schoology classes** — If this recurs, confirm whether the section was previously hidden and whether its grading period spans the current date. Check for missing dates and changed section IDs before changing the mixed-schedule rule. Keep existing hide choices intact.
 

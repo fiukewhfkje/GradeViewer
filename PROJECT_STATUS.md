@@ -1,5 +1,11 @@
 # Project status
 
+## Compact navigation and Schoology cooldown · December 18, 2026
+
+The compact navigation bar now sits outside the animated content as a fixed top bar, keeping the pull-to-refresh spinner visible right below it on Course Detail and Assignments. Assignments reserves 16px between the divider and period buttons. Refresh no longer reinstalls the scroll listener or period observers, and the quarter summary retains its last visible content for exit animation. Edge swipe-back ignores overflowing period pills scrolled past zero, and cancelled swipe/sheet animations reset inline transforms and gesture state cleanly. Schoology rate limits (including credential submission during setup) use one calm neutral status strip with Retry on Grades; the persisted single-retry schedule is unchanged.
+
+Strict `tsc`, production build (451.45 kB / 142.70 kB gzip entry JS; 78.42 kB / 15.92 kB gzip CSS), 515 unit tests across 22 files, 19 Chromium client regressions, 47 Chromium E2E checks, 47 WebKit E2E checks, WebKit before/after visual checks, `wrangler deploy --dry-run` (14 assets, 3802.09 KiB / 767.13 KiB gzip) and 120-file `release:package` all passed. Physical iPhone behavior and live providers remain unverified for this follow-up. Pushing `main` deploys to the owner's Worker only, with no stable tag or release yet.
+
 ## Native iOS mobile UX and form fixes · December 18, 2026
 
 Compact viewports now use a sticky translucent navigation bar with a collapsing Large Title and scroll-to-top, left-edge swipe-back navigation, draggable bottom-docked sheets with a grabber pill and dirty-form rubber-band guard, one-tap assignment editing, an inset-grouped mobile course list with crisp non-vanishing dividers, iOS-style switches, segmented controls, frosted tab bar and menus with reduced-transparency fallbacks, and a seamless course-detail header at rest. Pull-to-refresh now ignores negative iOS rubber-band `scrollTop` values, chart touch focus no longer leaves a stray outline, and `Desktop layout` is hidden below 1000px. A standalone `body::before` opaque cap over `env(safe-area-inset-top)` plus 16px extra top padding on `.ios-nav-bar` clears iOS 26's progressive top status-bar blur and the Dynamic Island.

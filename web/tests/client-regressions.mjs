@@ -78,6 +78,38 @@ async function check(
   }
 }
 
+const drag = (locator, dx, dy, end = "touchend") =>
+  locator.evaluate(
+    async (node, { dx, dy, end }) => {
+      const send = (type, x, y) => {
+        const touch = new Touch({
+          identifier: 1,
+          target: node,
+          clientX: x,
+          clientY: y,
+        });
+        node.dispatchEvent(
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches:
+              type === "touchend" || type === "touchcancel"
+                ? []
+                : [touch],
+            changedTouches: [touch],
+          }),
+        );
+      };
+      send("touchstart", 8, 100);
+      send("touchmove", 8 + dx, 100 + dy);
+      const transform = node.closest("dialog, main")?.style.transform;
+      send("touchmove", 8 + dx, 100 + dy);
+      if (end) send(end, 8 + dx, 100 + dy);
+      return transform;
+    },
+    { dx, dy, end },
+  );
+
 async function openBiology(page) {
   await page
     .locator(".courses")
@@ -150,37 +182,6 @@ try {
     "phone navigation, touch focus, sheet dismissal and rubber-band refresh",
     async (page) => {
       const scroller = page.locator(".app-scroll");
-      const drag = (locator, dx, dy, end = "touchend") =>
-        locator.evaluate(
-          async (node, { dx, dy, end }) => {
-            const send = (type, x, y) => {
-              const touch = new Touch({
-                identifier: 1,
-                target: node,
-                clientX: x,
-                clientY: y,
-              });
-              node.dispatchEvent(
-                new TouchEvent(type, {
-                  bubbles: true,
-                  cancelable: true,
-                  touches:
-                    type === "touchend" || type === "touchcancel"
-                      ? []
-                      : [touch],
-                  changedTouches: [touch],
-                }),
-              );
-            };
-            send("touchstart", 8, 100);
-            send("touchmove", 8 + dx, 100 + dy);
-            const transform = node.closest("dialog, main")?.style.transform;
-            send("touchmove", 8 + dx, 100 + dy);
-            if (end) send(end, 8 + dx, 100 + dy);
-            return transform;
-          },
-          { dx, dy, end },
-        );
       await scroller.evaluate((node) =>
         Object.defineProperty(node, "scrollTop", {
           configurable: true,
@@ -258,6 +259,14 @@ try {
         .locator("main[data-swiping-back]")
         .waitFor({ state: "detached" });
       assert.equal(await main.evaluate((node) => node.style.transform), "");
+      await drag(main, 36, 0);
+      await main.evaluate((node) => {
+        for (const animation of node.getAnimations()) animation.cancel();
+      });
+      await page
+        .locator("main[data-swiping-back]")
+        .waitFor({ state: "detached" });
+      assert.equal(await main.evaluate((node) => node.style.transform), "");
       await page.locator("button.back").waitFor();
       await drag(main, 160, 0);
       await page.locator(".courses").waitFor();
@@ -271,6 +280,109 @@ try {
       hasTouch: true,
       reducedMotion: "no-preference",
     },
+  );
+
+  await check(
+    "Q2 pull keeps compact navigation fixed and period observers stable",
+    async (page) => {
+      await openBiology(page);
+      await page.getByRole("button", { name: "View All Assignments" }).click();
+      const q2 = page.getByRole("button", { name: "Q2", exact: true });
+      await q2.click();
+      assert.equal(await q2.getAttribute("aria-pressed"), "true");
+      const bar = page.locator('.app > .ios-nav-bar[data-view="assignments"]');
+      const rect = await bar.boundingBox();
+      assert.ok(
+        (await page.locator(".pills").boundingBox()).y - rect.y - rect.height >=
+          12,
+      );
+      await bar.evaluate((node) => {
+        window.churn = [];
+        new MutationObserver(() => window.churn.push("scrolled")).observe(
+          node,
+          {
+            attributeFilter: ["data-scrolled"],
+          },
+        );
+        const scroller = node.closest(".app-scroll");
+        const remove = scroller.removeEventListener;
+        scroller.removeEventListener = function (type, ...args) {
+          if (type === "scroll") window.churn.push("scroll listener");
+          return remove.call(this, type, ...args);
+        };
+        const observe = ResizeObserver.prototype.observe;
+        ResizeObserver.prototype.observe = function (target, options) {
+          if (target.closest(".pills")) window.churn.push("observe");
+          return observe.call(this, target, options);
+        };
+      });
+      const gate = Promise.withResolvers();
+      await page.route("**/api/refresh/start", async (route) => {
+        await gate.promise;
+        await route.fulfill({ json: { status } });
+      });
+      const checkPull = async (phase) => {
+        const pull = page.locator(`.pull-refresh[data-phase="${phase}"]`);
+        await pull.waitFor();
+        const layout = await pull.evaluate((node) => {
+          const bar = document.querySelector(".ios-nav-bar");
+          const rect = bar.getBoundingClientRect();
+          const spinner = node
+            .querySelector(".loading-indicator")
+            .getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            spinner.x + spinner.width / 2,
+            spinner.y + spinner.height / 2,
+          );
+          return {
+            position: getComputedStyle(bar).position,
+            top: rect.top,
+            below: node.getBoundingClientRect().top >= rect.bottom,
+            visible:
+              !!hit &&
+              !hit.closest(".ios-nav-bar") &&
+              getComputedStyle(node).opacity === "1",
+            churn: window.churn,
+          };
+        });
+        assert.deepEqual(layout, {
+          position: "fixed",
+          top: 0,
+          below: true,
+          visible: true,
+          churn: [],
+        });
+      };
+      try {
+        await drag(q2, 0, 220, null);
+        await checkPull("pulling");
+        const started = page.waitForRequest("**/api/refresh/start");
+        await q2.dispatchEvent("touchend");
+        await started;
+        await checkPull("refreshing");
+      } finally {
+        gate.resolve();
+      }
+      const pills = page.locator(".pills");
+      await pills.evaluate((node) => {
+        Object.defineProperty(node, "scrollWidth", {
+          configurable: true,
+          value: node.clientWidth + 120,
+        });
+        Object.defineProperty(node, "scrollLeft", {
+          configurable: true,
+          value: 24,
+        });
+      });
+      await drag(pills.locator("button").first(), 80, 0);
+      assert.equal(
+        await page.locator("main").evaluate((node) => node.style.transform),
+        "",
+      );
+      assert.equal(await pills.isVisible(), true);
+    },
+    undefined,
+    { viewport: { width: 390, height: 844 }, hasTouch: true },
   );
 
   await check("verified access expires while a course is open", async (page) => {
@@ -500,7 +612,9 @@ try {
       await page.getByLabel("Refresh grades", { exact: true }).click();
       const retry = page.locator("[data-refresh-retry]");
       const idle = page.locator('.desktop-refresh[aria-busy="false"]');
-      await retry.getByText(/One automatic refresh/).waitFor();
+      await retry.getByText(/refreshing automatically in/).waitFor();
+      assert.equal(await page.getByRole("alert").count(), 0);
+      assert.equal(await page.locator(".refresh-status").count(), 1);
       await idle.waitFor();
       const visibility = (value) =>
         page.evaluate((value) => {
@@ -533,7 +647,9 @@ try {
       await page.clock.fastForward(16_000);
       assert.deepEqual(requests, []);
       await visibility("visible");
-      await retry.getByText(/Automatic retries have stopped/).waitFor();
+      await retry.getByText(/Auto-retry paused/).waitFor();
+      assert.equal(await page.getByRole("alert").count(), 0);
+      assert.equal(await page.locator(".refresh-status").count(), 1);
       await idle.waitFor();
       const expected = [
         "/api/status",

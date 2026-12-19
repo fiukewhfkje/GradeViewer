@@ -441,7 +441,8 @@ export function Connection({
               setSecret("");
               setEditing(false);
             } catch (e) {
-              setError(requestFeedback(e));
+              const feedback = requestFeedback(e);
+              if (feedback.tone !== "cooldown") setError(feedback);
             }
           }}
         >
