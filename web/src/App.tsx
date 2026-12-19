@@ -1954,7 +1954,12 @@ export default function App({
               className={"assignment row " + (dropped ? "dropped" : "")}
             >
               {readOnly ? details : (
-                <button type="button" className="assignment-main" onClick={edit}>
+                <button
+                  type="button"
+                  className="assignment-main"
+                  tabIndex={0}
+                  onClick={edit}
+                >
                   {details}
                 </button>
               )}

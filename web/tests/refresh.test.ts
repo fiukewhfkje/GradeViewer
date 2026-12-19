@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { FixtureVault } from "./fixture-worker";
+import { fixtureTimestamp } from "./schoology-fixture";
 import type { Env } from "../worker/index";
 import {
   beginRefresh,
@@ -849,7 +850,7 @@ describe("complete snapshot and cache integration", () => {
           secret: "fixture-secret",
         });
         const parsed = parse.mock.calls.filter(
-          ([payload]) => payload.fetched !== Date.parse("2026-10-16T12:00:00Z"),
+          ([payload]) => payload.fetched !== fixtureTimestamp(),
         );
         const owners = [
           ...new Set(result.courses.map((c) => c.fields.grade_section_id)),

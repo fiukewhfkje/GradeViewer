@@ -3,6 +3,7 @@ import {
   CourseLevelOptions,
   GpaToggle,
   parseSemesterCredits,
+  readFormField,
   type GpaEdit,
 } from "./GpaSummary";
 import { type Course } from "./core/model";
@@ -96,7 +97,7 @@ export function SetupCourses({
     const changes = new Map<string, GpaCourseSettings>();
     for (const [section] of roster) {
       if (hidden.includes(section) || !suggestedRows.has(section)) continue;
-      const levelValue = data.get(section + ":level");
+      const levelValue = readFormField(event.currentTarget, section + ":level");
       const level =
         levelValue === "regular" ||
         levelValue === "honors" ||
@@ -104,7 +105,10 @@ export function SetupCourses({
           ? levelValue
           : undefined;
       const excluded = data.has(section + ":exclude");
-      const submittedCredits = data.get(section + ":credits");
+      const submittedCredits =
+        weighting === "credits"
+          ? readFormField(event.currentTarget, section + ":credits")
+          : null;
       const credits = parseSemesterCredits(submittedCredits);
       const before = suggestedRows.get(section)?.override;
       const change: GpaCourseSettings = {};

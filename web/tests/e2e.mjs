@@ -4439,6 +4439,9 @@ try {
       await page.getByRole("button", { name: "Grades", exact: true }).click();
       await page.getByRole("button", { name: "Retry", exact: true }).click();
       await page
+        .getByText("Showing saved grades.", { exact: false })
+        .waitFor({ state: "detached" });
+      await page
         .locator(".courses")
         .getByRole("button", { name: /AP Biology/ })
         .waitFor();

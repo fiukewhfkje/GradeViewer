@@ -2,6 +2,8 @@ import { parseSection, type Row } from "../src/core/parser";
 import { calculate } from "../src/core/calculator";
 import { reconcile } from "../src/core/reconcile";
 export const SYNTHETIC_ACCOUNT = "sample-student";
+export const fixtureTimestamp = () =>
+  Math.floor(Date.now() / 86_400_000) * 86_400_000;
 export function syntheticPayload(sectionID = "100", now = Date.now()) {
   const year = new Date(now).getUTCFullYear(),
     start = `${year}-08-15`,

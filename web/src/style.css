@@ -435,7 +435,7 @@ body,
     scroll-padding-block-end: calc(72px + env(safe-area-inset-bottom));
   }
 }
-@media (min-width: 720px) {
+@media (min-width: 1000px) {
   .refresh-content {
     container-type: inline-size;
   }
@@ -3642,11 +3642,14 @@ dialog[data-closing="true"]::backdrop {
   .ios-nav-bar[data-view="root"]:not([data-scrolled]) {
     pointer-events: none;
   }
-  .ios-nav-bar:is([data-scrolled], :not([data-view="root"])) {
-    background: color-mix(in srgb, var(--bg) 82%, transparent);
+  .ios-nav-bar[data-view="detail"] {
+    background: var(--bg);
+  }
+  .ios-nav-bar:is([data-scrolled], [data-view="assignments"]) {
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
     -webkit-backdrop-filter: blur(22px) saturate(180%);
     backdrop-filter: blur(22px) saturate(180%);
-    box-shadow: inset 0 -0.5px var(--line-strong);
+    box-shadow: inset 0 -1px var(--line);
   }
   .ios-nav-bar .back {
     color: var(--blue);
@@ -3701,10 +3704,10 @@ dialog[data-closing="true"]::backdrop {
     scale: 1.1;
   }
   footer {
-    background: color-mix(in srgb, var(--surface) 82%, transparent);
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
     -webkit-backdrop-filter: blur(24px) saturate(180%);
     backdrop-filter: blur(24px) saturate(180%);
-    border-top: 0.5px solid color-mix(in srgb, var(--line-strong) 55%, transparent);
+    border-top: 1px solid var(--line);
   }
   .primary-nav::before {
     background: color-mix(in srgb, var(--blue) 12%, transparent);
@@ -3719,12 +3722,12 @@ dialog[data-closing="true"]::backdrop {
     font-weight: 600;
   }
   .menu-items {
-    background: color-mix(in srgb, var(--popover) 87%, transparent);
+    background: color-mix(in srgb, var(--popover) 92%, transparent);
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     backdrop-filter: blur(20px) saturate(180%);
   }
   .menu-items button + button {
-    border-top: 0.5px solid var(--line);
+    border-top: 1px solid var(--line);
     border-radius: 0;
   }
   .menu-items button:has(.lucide-trash-2),
@@ -3747,9 +3750,36 @@ dialog[data-closing="true"]::backdrop {
     border-radius: 12px;
     max-width: 100%;
   }
-  .desktop-only-preference,
-  .appearance-card > .appearance-choice:has(.lucide-layout-grid) {
+  .appearance-card > .desktop-only-preference {
     display: none;
+  }
+  @media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
+    .ios-nav-bar:is([data-scrolled], [data-view="assignments"]) {
+      box-shadow: inset 0 -0.5px var(--line-strong);
+    }
+    footer {
+      border-top: 0.5px solid color-mix(in srgb, var(--line-strong) 55%, transparent);
+    }
+    .menu-items button + button {
+      border-top: 0.5px solid var(--line);
+    }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .ios-nav-bar:is([data-scrolled], [data-view="assignments"]) {
+      background: var(--bg);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    footer {
+      background: var(--surface);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    .menu-items {
+      background: var(--popover);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
   }
 }
 @media (max-width: 699px) {
@@ -3758,7 +3788,9 @@ dialog[data-closing="true"]::backdrop {
     gap: 0;
     border-radius: 18px;
     overflow: hidden;
-    background: var(--row);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    box-shadow: var(--card-shadow);
   }
   .courses .course {
     position: relative;
@@ -3771,8 +3803,14 @@ dialog[data-closing="true"]::backdrop {
     content: "";
     position: absolute;
     inset: 0 0 auto 16px;
-    height: 0.5px;
-    background: var(--line-strong);
+    height: 1px;
+    background: var(--line);
+  }
+  @media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
+    .courses .course + .course::before {
+      height: 0.5px;
+      background: var(--line-strong);
+    }
   }
   .courses .course:not(:disabled):is(:hover, :active) {
     transform: none;

@@ -42,6 +42,16 @@ export function parseSemesterCredits(
     : undefined;
 }
 
+export function readFormField(
+  form: HTMLFormElement,
+  name: string,
+): string | null {
+  const field = form.elements.namedItem(name);
+  return field instanceof HTMLInputElement || field instanceof HTMLSelectElement
+    ? field.value
+    : null;
+}
+
 const labels: Record<CourseLevel, string> = {
   regular: "Regular",
   honors: "Honors",
@@ -447,10 +457,17 @@ export const GpaSummary = memo(function GpaSummary({
     const edits: { key: string; course?: Course; change: GpaCourseSettings }[] =
       [];
     for (const row of editing.rows) {
-      const level = data.get(row.key + ":level"),
-        submittedCredits = data.get(row.key + ":credits"),
+      const level = osu ? null : readFormField(form, row.key + ":level"),
+        submittedCredits =
+          weighting === "credits"
+            ? readFormField(form, row.key + ":credits")
+            : null,
         excluded = data.has(row.key + ":exclude"),
-        letter = osuLetters.find((l) => l === data.get(row.key + ":letter"));
+        letter = osu
+          ? osuLetters.find(
+              (l) => l === readFormField(form, row.key + ":letter"),
+            )
+          : undefined;
       const override =
         level === "regular" || level === "honors" || level === "advanced"
           ? level
@@ -465,7 +482,7 @@ export const GpaSummary = memo(function GpaSummary({
           ? { credits: credit }
           : {}),
         ...(excluded !== !!before?.excluded ? { excluded } : {}),
-        ...(osu && !excluded && letter !== before?.letter ? { letter } : {}),
+        ...(osu && letter !== before?.letter ? { letter } : {}),
       };
       if (Object.keys(change).length)
         edits.push({

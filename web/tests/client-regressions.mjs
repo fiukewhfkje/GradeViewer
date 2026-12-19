@@ -193,6 +193,10 @@ try {
       await page
         .locator('.pull-refresh[data-phase="idle"]')
         .waitFor({ state: "attached" });
+      const dividers = await page.locator(".courses .course + .course").evaluateAll((nodes) =>
+        nodes.map((node) => parseFloat(getComputedStyle(node, "::before").height)),
+      );
+      assert.ok(dividers.length > 0 && dividers.every((height) => height >= 0.5));
       await openBiology(page);
       await scroller.evaluate((node) => node.scrollTo(0, 180));
       const bar = page.locator('.ios-nav-bar[data-scrolled="true"]');
@@ -252,6 +256,9 @@ try {
       await page.locator("button.back").waitFor();
       await drag(main, 160, 0);
       await page.locator(".courses").waitFor();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+      assert.equal(await page.locator(".desktop-only-preference").isVisible(), false);
     },
     undefined,
     {

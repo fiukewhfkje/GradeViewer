@@ -9,7 +9,11 @@ import {
 } from "./campus-fixture";
 
 import worker, { CredentialVault, type Env } from "../worker/index";
-import { syntheticPayload, SYNTHETIC_ACCOUNT } from "./schoology-fixture";
+import {
+  fixtureTimestamp,
+  syntheticPayload,
+  SYNTHETIC_ACCOUNT,
+} from "./schoology-fixture";
 import { version } from "../package.json";
 let releaseFixture: {
   version: string;
@@ -361,7 +365,7 @@ export class FixtureVault extends CredentialVault {
       const sections = Array.from(
         { length: 5 },
         (_, i) =>
-          syntheticPayload(String(100 + i), Date.parse("2026-10-16T12:00:00Z"))
+          syntheticPayload(String(100 + i), fixtureTimestamp())
             .grades.section as unknown[],
       )
         .flat()
@@ -401,7 +405,7 @@ export class FixtureVault extends CredentialVault {
     const section = u.pathname.split("/")[3],
       p = syntheticPayload(
         key === "fixture-aliases" ? String(Number(section) - 900) : section,
-        Date.parse("2026-10-16T12:00:00Z"),
+        fixtureTimestamp(),
       );
     if (key === "fixture-aliases") p.section.id = section;
     if (key === "fixture-blank" && ["105", "106"].includes(section)) {
