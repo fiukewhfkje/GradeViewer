@@ -1,5 +1,13 @@
 # Project status
 
+## Native iOS mobile UX and form fixes · December 18, 2026
+
+Compact viewports now use a sticky translucent navigation bar with a collapsing Large Title and scroll-to-top, left-edge swipe-back navigation, draggable bottom-docked sheets with a grabber pill and dirty-form rubber-band guard, one-tap assignment editing, an inset-grouped mobile course list with crisp non-vanishing dividers, iOS-style switches, segmented controls, frosted tab bar and menus with reduced-transparency fallbacks, and a seamless course-detail header at rest. Pull-to-refresh now ignores negative iOS rubber-band `scrollTop` values, chart touch focus no longer leaves a stray outline, and `Desktop layout` is hidden below 1000px.
+
+Form and calculator fixes disable level, credit and letter controls on excluded GPA courses while preserving edited overrides on save, share finite semester-credit validation (`> 0` and `<= 100`), clear stale selected GPA terms when absent, make the final grade calculator What-If toggle reversible, add animated dismissal and dirty-form guarding to **Reset app data**, and switch synthetic fixture dates to a lazy `fixtureTimestamp()` helper so graph windows stay current.
+
+Strict `tsc`, production build (449.10 kB / 141.97 kB gzip entry JS; 77.77 kB / 15.81 kB gzip CSS), 515 unit tests across 22 files, 16 client regressions, 47 Chromium E2E checks, 47 WebKit E2E checks (after waiting for the saved-grades banner to clear on Retry), WebKit screenshot inspection across mobile, tablet and desktop sizes, `wrangler deploy --dry-run` (14 assets, 3802.09 KiB / 767.13 KiB gzip) and 120-file `release:package` all passed. Real physical iPhone hardware/Safari Home Screen feel and live provider credentials remain unverified. Pushing `main` deploys to the owner's Worker only, with no stable tag or release.
+
 ## Stable v0.3.4 · December 13, 2026
 
 Release `16c786f` ships the performance and correctness changes below. The signed manifest, archive checksum and file hashes verified. Both Workers served build `687b2efa0dca0c6f` with matching assets and locked anonymous status. Chromium and WebKit passed the calculator and session-expiry checks on both using synthetic data. A Chromium replay on the alternate origin loaded the v0.3.3 frontend, triggered an update check with an online event and retained the synthetic unlock and What-if edit through **Reload to update**.
