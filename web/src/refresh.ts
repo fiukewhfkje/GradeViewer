@@ -633,7 +633,10 @@ export async function readSnapshotWithCooldown(
       metadataUnchanged,
     });
     try {
-      await api("scan/commit", { scan });
+      const committed = await api<{ ok?: unknown } | null>("scan/commit", {
+        scan,
+      });
+      if (committed?.ok !== true) throw new RequestError("invalidResponse");
     } catch (error) {
       preservePending =
         error instanceof RequestError &&

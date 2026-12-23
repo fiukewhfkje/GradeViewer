@@ -1042,10 +1042,10 @@ describe("encrypted Carmen session and HTTP maintenance", () => {
     const empty = harness();
     await connect(empty);
     empty.empty();
-    expect(
-      ((await empty.service.handle("snapshot")) as { courses: unknown[] })
-        .courses,
-    ).toEqual([]);
+    expect(await empty.service.handle("snapshot")).toMatchObject({
+      courses: [],
+      fetched: expect.any(Number),
+    });
     empty.change();
     await expect(empty.service.handle("snapshot")).rejects.toThrow(
       "portalAccountChanged",

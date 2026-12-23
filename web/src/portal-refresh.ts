@@ -16,6 +16,7 @@ export { portalDisconnected, validPortalStatus };
 export interface PortalSnapshot {
   account: string;
   courses: SourceCourse[];
+  fetched?: number;
 }
 const record = isRecord;
 const finite = (value: unknown) =>
@@ -63,6 +64,7 @@ function validPortalSnapshot(
     return false;
   const account = value.account;
   return (
+    finite(value.fetched) &&
     Array.isArray(value.courses) &&
     value.courses.every(
       (course: unknown) =>
@@ -73,6 +75,7 @@ function validPortalSnapshot(
         typeof course.teacher === "string" &&
         typeof course.fetched === "number" &&
         Number.isFinite(course.fetched) &&
+        (value.fetched === undefined || course.fetched === value.fetched) &&
         [
           "points",
           "percent",
@@ -117,6 +120,7 @@ export async function refreshCampus(
     (await repository.generation());
   let courses: SourceCourse[] = [];
   let providerAccount: string | undefined;
+  let fetched: number | undefined;
   if (connected) {
     const snapshot: unknown = prefetched
       ? resultValue(prefetched, provider)
@@ -125,6 +129,7 @@ export async function refreshCampus(
       throw new RequestError("invalidResponse", undefined, undefined, provider);
     courses = snapshot.courses;
     providerAccount = snapshot.account;
+    fetched = snapshot.fetched ?? courses[0]?.fetched;
   }
   if (!previous.account) throw new Error("accountChanged");
   const next = await repository.mergeProvider(
@@ -136,6 +141,7 @@ export async function refreshCampus(
       expectedGeneration: startGeneration,
       fallbackBase: previous,
       providerAccount,
+      fetched,
       selected: provider === "campus" ? status.selected : undefined,
     },
   );

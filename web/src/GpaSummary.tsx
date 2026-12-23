@@ -21,6 +21,7 @@ import {
 import { sameCourseScope, type Course, type SourceCourse } from "./core/model";
 import {
   estimateGpa,
+  validSemesterCredits,
   gpaLetters,
   osuLetters,
   type GpaPolicy,
@@ -37,9 +38,7 @@ export function parseSemesterCredits(
   value: FormDataEntryValue | null | undefined,
 ) {
   const credits = Number(value);
-  return Number.isFinite(credits) && credits > 0 && credits <= 100
-    ? credits
-    : undefined;
+  return validSemesterCredits(credits) ? credits : undefined;
 }
 
 export function readFormField(

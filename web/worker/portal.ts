@@ -1280,7 +1280,7 @@ export class PortalService {
       await cancelBody(r.body);
       throw new ApiError(401, "portalSignInRequired");
     }
-    if (!r.ok) {
+    if (r.status !== 200) {
       if (r.status === 403 && this.kind === "carmen") {
         const rejection = await canvasRejection(r),
           cookies = jar.getCookiesSync(u.href);
@@ -2051,7 +2051,7 @@ export class PortalService {
         c.needsReconnect = false;
         if (this.kind === "carmen") this.retainJar(c, fresh.jar);
         if (this.compatibility) this.compatibility.result = "ok";
-        return { account: fresh.account, courses };
+        return { account: fresh.account, courses, fetched };
       }
       throw new ApiError(404, "notFound");
     } catch (error) {

@@ -116,6 +116,16 @@ describe("Dublin semester GPA", () => {
     );
   });
 
+  it("ignores saved credits outside the semester credit range", () => {
+    const courses = [semester("1", "Science", { letter: "A" })];
+    const { term, rows } = estimate(courses);
+    const result = estimateGpa(courses, term, {
+      weighting: "credits",
+      courses: { [rows[0].key]: { credits: 101 } },
+    });
+    expect(result.weighted).toBeUndefined();
+    expect(result.rows[0].reason).toBe("Credits needed");
+  });
   it("supports unequal semester credits, level overrides and explicit exclusions", () => {
     const courses = [
       semester("1", "AP 1", { letter: "A" }),

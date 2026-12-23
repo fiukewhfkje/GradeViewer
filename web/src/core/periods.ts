@@ -332,7 +332,12 @@ export function projectSemester(
       changedPoints += weight * (projection?.delta ?? 0);
     }
   }
-  if (!changed || baselineWeight <= 0) return;
+  if (
+    !changed ||
+    baselineWeight <= 0 ||
+    !Number.isFinite(baselineWeight + addedWeight)
+  )
+    return;
   const baseline = baselinePoints / baselineWeight;
   if (
     !overridden &&
@@ -346,7 +351,9 @@ export function projectSemester(
     return;
   const delta =
     (changedPoints - baseline * addedWeight) / (baselineWeight + addedWeight);
-  return { percent: reported + delta, delta };
+  const percent = reported + delta;
+  if (!Number.isFinite(percent) || !Number.isFinite(delta)) return;
+  return { percent, delta };
 }
 export function estimateQuarter(c: SourceCourse, all: SourceCourse[]) {
   if (

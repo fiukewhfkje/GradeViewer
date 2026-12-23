@@ -222,6 +222,15 @@ describe("read-only provider transport", () => {
       ),
     ).rejects.toMatchObject({ code: "rateLimited", retryAfter: 7 });
   });
+  it("rejects partial Schoology collections even when the JSON is valid", async () => {
+    await expect(
+      readProvider(
+        "users/123/sections",
+        { key: "test", secret: "test" },
+        async () => Response.json({ section: [] }, { status: 206 }),
+      ),
+    ).rejects.toMatchObject({ code: "providerUnavailable" });
+  });
   it("rejects collection changes and wrong section pagination", () => {
     expect(() =>
       nextPage(

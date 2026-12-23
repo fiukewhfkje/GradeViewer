@@ -649,6 +649,26 @@ describe("complete snapshot and cache integration", () => {
     expect(next.courses).toEqual([]);
     expect((await status()).connected).toBe(true);
   });
+  it("keeps the active grades until the Worker confirms a prepared replacement", async () => {
+    const cold = await readSnapshot(emptyState(), await status(), {
+      key: "fixture",
+      secret: "fixture-secret",
+    });
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) =>
+      path === "/api/scan/commit"
+        ? Response.json({ ok: false })
+        : fetcher(path, init),
+    );
+    await expect(
+      readSnapshot(cold, await status(), {
+        key: "fixture-empty",
+        secret: "fixture-secret",
+      }),
+    ).rejects.toMatchObject({ code: "invalidResponse" });
+    expect((await repository.load()).courses).toEqual(cold.courses);
+    expect((await repository.pending())?.state.courses).toEqual([]);
+  });
   it.each(["networkUnavailable", "invalidResponse", "scanExpired"])(
     "handles commit failure %s without discarding a potentially committed scan",
     async (code) => {
@@ -884,6 +904,38 @@ describe("complete snapshot and cache integration", () => {
     expect(await repository.load()).toEqual(emptyState());
   });
 
+  it("ignores out-of-order portal snapshots, including empty ones", async () => {
+    const base = { ...emptyState(), account: "workspace" };
+    await repository.save(base);
+    const account = "synthetic-campus";
+    const status = {
+      connected: true,
+      needsReconnect: false,
+      selected: ["1:100"],
+    };
+    const apply = (fetched: number, empty: boolean) => {
+      const courses = empty
+        ? []
+        : parseCampus(
+            campusSummary,
+            { 100: campusDetail },
+            status.selected,
+            account,
+            fetched,
+          );
+      const value = { account, courses, fetched };
+      return refreshCampus(base, status, "campus", { ok: true, value });
+    };
+    const newer = await apply(200, false);
+    expect(newer.courses).toHaveLength(1);
+    expect(await apply(100, true)).toEqual(newer);
+    expect(await apply(150, false)).toEqual(newer);
+    expect(await repository.load()).toEqual(newer);
+    const cleared = await apply(300, true);
+    expect(cleared.courses).toEqual([]);
+    expect(await apply(250, false)).toEqual(cleared);
+    expect(await repository.load()).toEqual(cleared);
+  });
   it("keeps the portal partition on missing, malformed, or mismatched provider data", async () => {
     const state = { ...emptyState(), account: "workspace" };
     const account = "synthetic-campus";
@@ -925,6 +977,8 @@ describe("complete snapshot and cache integration", () => {
     for (const value of [
       { courses: [] },
       { account, courses: null },
+      { account, courses: [], fetched: "invalid" },
+      { account, courses, fetched: courses[0].fetched + 1 },
       { account, courses: [{}] },
       { account, courses: [{ ...courses[0], assignments: [null] }] },
       { account: "different-student", courses },
@@ -1017,6 +1071,27 @@ it("preserves HTTP status for non-JSON and primitive error replies", async () =>
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("does not treat a partial API response as an empty portal snapshot", async () => {
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ account: "test", courses: [] }, { status: 206 }),
+  );
+  try {
+    await expect(api("campus/snapshot", {})).rejects.toMatchObject({
+      code: "invalidResponse",
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("uses the safe fallback for inherited error names", () => {
+  const fallback = errorMessage(new RequestError("unknown"));
+  for (const code of ["constructor", "__proto__", "toString"])
+    expect(errorMessage(new RequestError(code, undefined, 502, "carmen"))).toBe(
+      fallback,
+    );
 });
 
 it("uses Carmen terminology when shared portal messages refer to Campus", () => {

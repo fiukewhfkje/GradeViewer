@@ -45,6 +45,14 @@ const osuScale = [
 export const osuLetters = osuScale.map(([letter]) => letter);
 export const gpaLetters = scale.map(([letter]) => letter);
 
+export function validSemesterCredits(
+  value: number | undefined,
+): value is number {
+  return (
+    value !== undefined && Number.isFinite(value) && value > 0 && value <= 100
+  );
+}
+
 export function dublinGrade(percent: number | undefined) {
   if (percent === undefined || percent < 0 || !Number.isFinite(percent)) return;
   const rounded = Math.round(percent);
@@ -251,7 +259,7 @@ export function estimateGpa(
           : policy === "osu"
             ? "Letter grade needed"
             : "No usable grade";
-      else if (weight === undefined || !Number.isFinite(weight) || weight <= 0)
+      else if (!validSemesterCredits(weight))
         reason = "Credits needed";
 
       const points = grade?.[2];

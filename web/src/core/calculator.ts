@@ -30,6 +30,11 @@ export class CalculationError extends Error {
     super(code);
   }
 }
+function finiteGrade(value: number, denominator: number) {
+  if (!Number.isFinite(value) || !Number.isFinite(denominator))
+    throw new CalculationError("invalidInput");
+  return value;
+}
 function accumulator(method: "points" | "percent") {
   let earned = 0,
     possible = 0;
@@ -45,9 +50,10 @@ function accumulator(method: "points" | "percent") {
     value() {
       if (method === "points" && possible <= 0)
         throw new CalculationError("noGradedAssignments");
-      return method === "points"
-        ? (earned / possible) * 100
-        : earned / possible;
+      return finiteGrade(
+        method === "points" ? (earned / possible) * 100 : earned / possible,
+        possible,
+      );
     },
   };
 }
@@ -217,14 +223,15 @@ export function calculate(
   }
   if (points && kept.length) return aggregate(kept, method);
   if (weight <= 0) throw new CalculationError("noGradedAssignments");
-  return sum / weight;
+  return finiteGrade(sum / weight, weight);
 }
 function prefixValue(total: ReturnType<typeof accumulator>) {
   try {
     return total.value();
   } catch (error) {
     if (!(
-      error instanceof CalculationError && error.code === "noGradedAssignments"
+      error instanceof CalculationError &&
+      (error.code === "noGradedAssignments" || error.code === "invalidInput")
     ))
       throw error;
   }
@@ -302,7 +309,9 @@ export function calculatePrefixes(c: SourceCourse, ordered: Assignment[]) {
       group.seen = true;
       group.value = after;
     }
-    return incomplete === 0 && weight > 0 ? sum / weight : undefined;
+    if (incomplete || weight <= 0 || !Number.isFinite(weight)) return;
+    const value = sum / weight;
+    return Number.isFinite(value) ? value : undefined;
   });
 }
 export function safelyCalculate(c: SourceCourse, h?: Scenario) {
@@ -356,13 +365,16 @@ function projectAssignments(c: SourceCourse, h: Scenario) {
   }
   const original = safelyCalculate(c);
   const delta = original === undefined ? undefined : edited - original;
-  return {
-    percent:
-      c.grade.percent !== undefined && delta !== undefined
-        ? c.grade.percent + delta
-        : edited,
-    delta,
-  };
+  const percent =
+    c.grade.percent !== undefined && delta !== undefined
+      ? c.grade.percent + delta
+      : edited;
+  if (
+    !Number.isFinite(percent) ||
+    (delta !== undefined && !Number.isFinite(delta))
+  )
+    return { reason: "invalidInput" as const };
+  return { percent, delta };
 }
 export function hypothetical(c: SourceCourse, h: Scenario) {
   const projection = projectAssignments(c, h);

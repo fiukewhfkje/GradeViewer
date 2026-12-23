@@ -6,6 +6,7 @@ import {
   isNewAppShell,
   cleanupAppCaches,
   readOfficialRelease,
+  readInstallation,
   updateDispatchMessage,
   updatingProgressMessage,
   type UpdateDispatchResult,
@@ -16,6 +17,25 @@ import {
   updateDispatchConfig,
 } from "../worker/updates";
 import { GitHubUpdateAuth } from "../worker/github-update-auth";
+
+it("rejects malformed installation versions and channels", async () => {
+  try {
+    for (const fields of [{ version: ["0.3.5"] }, { channel: "other" }]) {
+      vi.stubGlobal("fetch", async () =>
+        Response.json({
+          version: "0.3.5",
+          automation: "installed",
+          ...fields,
+        }),
+      );
+      await expect(readInstallation()).rejects.toThrow(
+        "Deployment information unavailable",
+      );
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 const repository = "synthetic-owner/private-copy";
 const token = "synthetic-dispatch-token";

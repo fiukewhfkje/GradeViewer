@@ -72,6 +72,41 @@ const course = (s: SourceCourse): Course => ({
   order: 0,
   removed: [],
 });
+it("rejects overflow in point totals and category weighting", () => {
+  const huge = source([score(Number.MAX_VALUE, 1)]);
+  expect(() => calculate(huge)).toThrow("invalidInput");
+  expect(
+    hypothetical(source(), {
+      ...emptyScenario(),
+      scores: { a: Number.MAX_VALUE },
+      possiblePoints: { a: 1 },
+    }),
+  ).toBeUndefined();
+  const reported = source([score(0)]);
+  reported.grade.percent = Number.MAX_VALUE;
+  expect(
+    hypothetical(reported, {
+      ...emptyScenario(),
+      scores: { a: 1e308 },
+    }),
+  ).toBeUndefined();
+  const weighted = source([{ ...score(90), categoryID: "group" }]);
+  weighted.method = "weightedCategories";
+  weighted.categories = [
+    {
+      id: "group",
+      name: "Group",
+      method: "points",
+      weight: Number.MAX_VALUE,
+      dropLowest: 0,
+      excluded: false,
+    },
+  ];
+  expect(() => calculate(weighted)).toThrow("invalidInput");
+  expect(calculatePrefixes(weighted, weighted.assignments)).toEqual([
+    undefined,
+  ]);
+});
 function periods(exam?: number, q1Weight = 40, q2Weight = 35, examWeight = 25) {
   const base = source(),
     term = (
@@ -125,6 +160,24 @@ function semesterDelta(period: SourceCourse, semester: SourceCourse, all: Source
   )?.delta;
 }
 describe("native calculator rules", () => {
+  it("does not save an overflowing calculated semester grade", () => {
+    const all = periods(80);
+    all[0].grade.percent = Number.MAX_VALUE;
+    all[1].grade.percent = 70;
+    all[2].grade = {};
+    const semester = resolveGrades(all).find((c) => c.id === "s")!;
+    expect(semester.grade.percent).toBeUndefined();
+    expect(semester.fields.grade_basis).toBeUndefined();
+  });
+  it("withholds semester projections when a weighted change overflows", () => {
+    const all = periods();
+    const [q1, q2, semester] = all;
+    q2.grade.percent = 70;
+    const edits = new Map([
+      [q1.id, { percent: Number.MAX_VALUE, delta: Number.MAX_VALUE }],
+    ]);
+    expect(projectSemester(semester, all, edits)).toBeUndefined();
+  });
   it("matches numeric prefixes with exclusions, multipliers and zero-point starts without mutating inputs", () => {
     for (const method of ["points", "percent"] as const) {
       const rows = [

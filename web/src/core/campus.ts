@@ -324,7 +324,7 @@ export function parseCampus(
                 nonempty(a.score) && number(a.score) === undefined
                   ? nonempty(a.score)
                   : undefined,
-              excused: flag(a.exempt ?? a.excused),
+              excused: flag(a.exempt) || flag(a.excused),
             },
             multiplier,
             excluded: flag(a.excluded) || flag(a.dropped),

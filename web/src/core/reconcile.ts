@@ -136,12 +136,13 @@ export function resolveGrades(input: SourceCourse[]): SourceCourse[] {
     )
       continue;
     const weight = children.reduce((s, x) => s + x.term.weight!, 0);
-    if (weight > 0) {
-      c.grade.percent =
-        children.reduce((s, x) => s + x.grade.percent! * x.term.weight!, 0) /
-        weight;
-      c.fields.grade_basis = "calculated";
-    }
+    if (weight <= 0 || !Number.isFinite(weight)) continue;
+    const percent =
+      children.reduce((s, x) => s + x.grade.percent! * x.term.weight!, 0) /
+      weight;
+    if (!Number.isFinite(percent)) continue;
+    c.grade.percent = percent;
+    c.fields.grade_basis = "calculated";
   }
   return rows;
 }

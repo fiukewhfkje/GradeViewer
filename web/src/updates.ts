@@ -150,7 +150,11 @@ export async function readInstallation(
   const value = (await response.json()) as Installation;
   if (
     !value ||
+    typeof value.version !== "string" ||
     !releaseVersion.test(value.version) ||
+    (value.channel !== undefined &&
+      value.channel !== "stable" &&
+      value.channel !== "preview") ||
     !["installed", "missing"].includes(value.automation)
   )
     throw new Error("Deployment information unavailable.");

@@ -384,18 +384,22 @@ export async function mergeProvider(
     expectedGeneration: number;
     fallbackBase?: SavedState;
     providerAccount?: string;
+    fetched?: number;
     selected?: string[];
   },
 ): Promise<SavedState | undefined> {
   const tx = (await db()).transaction("state", "readwrite");
-  const [saved, access, storedGen]: [
+  const snapshotKey = provider + "-snapshot";
+  const [saved, access, storedGen, last]: [
     SavedState | undefined,
     BrowserAccess | undefined,
     unknown,
+    { account: string; providerAccount?: string; fetched: number } | undefined,
   ] = await Promise.all([
     tx.store.get("active"),
     tx.store.get("access"),
     tx.store.get("generation"),
+    tx.store.get(snapshotKey),
   ]);
   const gen = currentGeneration(storedGen);
   const base = saved ?? options.fallbackBase;
@@ -421,6 +425,17 @@ export async function mergeProvider(
   ) {
     await tx.done;
     return;
+  }
+  const { fetched, providerAccount } = options;
+  if (
+    fetched !== undefined &&
+    ((last?.account === account &&
+      last.providerAccount === providerAccount &&
+      last.fetched > fetched) ||
+      existing.some((course) => course.fetched > fetched))
+  ) {
+    await tx.done;
+    return current;
   }
   const own = (id: string) => id.startsWith(provider + ":");
   const ownGpaKey = (key: string) => {
@@ -475,6 +490,9 @@ export async function mergeProvider(
   const updated = await writeSnapshot(tx.store, next, saved, {
     writeMetadata: false,
   });
+  if (fetched !== undefined)
+    await tx.store.put({ account, providerAccount, fetched }, snapshotKey);
+  else if (last) await tx.store.delete(snapshotKey);
   await tx.done;
   return updated;
 }
@@ -798,9 +816,7 @@ export async function claimRetry(
     retry?.account === account &&
     retry.phase === "waiting" &&
     retry.due <= now &&
-    !access?.locked &&
-    access?.account === account &&
-    (access.expires ?? 0) > now &&
+    validReceipt(access, account, now) &&
     saved?.account === account &&
     saved.primaryLms !== "carmen" &&
     (!options ||
@@ -862,11 +878,27 @@ export interface BrowserAccess {
   account?: string;
   expires?: number;
 }
+function validExpiry(expires: number | undefined, now = Date.now()) {
+  return (
+    expires !== undefined && Number.isSafeInteger(expires) && expires > now
+  );
+}
+function validReceipt(
+  receipt: BrowserAccess | undefined,
+  account: string,
+  now: number,
+) {
+  return (
+    receipt?.locked === false &&
+    receipt.account === account &&
+    validExpiry(receipt.expires, now)
+  );
+}
 export async function access(): Promise<BrowserAccess | undefined> {
   return (await db()).get("state", "access");
 }
 export async function rememberAccess(account?: string, expires?: number) {
-  if (!account || !expires || expires <= Date.now()) return;
+  if (!account || !validExpiry(expires)) return;
   const d = await db(),
     tx = d.transaction("state", "readwrite");
   const previous: BrowserAccess | undefined = await tx.store.get("access");
@@ -902,7 +934,7 @@ export async function confirmAccess(
     !roReceipt?.locked &&
     (!roReceipt?.account || roReceipt.account === account) &&
     (!requireSavedAccount || (!!account && roSaved?.account === account)) &&
-    (expires === undefined || expires > Date.now()) &&
+    (expires === undefined || validExpiry(expires)) &&
     eligible();
   if (!roConfirmed || !eligible()) return undefined;
   const needsAccessWrite =
@@ -934,7 +966,7 @@ export async function confirmAccess(
     !receipt?.locked &&
     (!receipt?.account || receipt.account === account) &&
     (!requireSavedAccount || (!!account && saved?.account === account)) &&
-    (expires === undefined || expires > Date.now()) &&
+    (expires === undefined || validExpiry(expires)) &&
     eligible();
   const writes: Promise<unknown>[] = [];
   if (
@@ -1012,8 +1044,6 @@ export function canReadCache(
   return (
     !!state.account &&
     state.courses.length > 0 &&
-    !receipt?.locked &&
-    receipt?.account === state.account &&
-    (receipt.expires ?? 0) > now
+    validReceipt(receipt, state.account, now)
   );
 }

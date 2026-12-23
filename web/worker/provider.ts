@@ -161,7 +161,7 @@ export async function readProvider(
       await cancelBody(response.body);
       throw new ApiError(429, "rateLimited", seconds);
     }
-    if (!response.ok) {
+    if (response.status !== 200) {
       await cancelBody(response.body);
       throw new ApiError(
         response.status === 401 || response.status === 403

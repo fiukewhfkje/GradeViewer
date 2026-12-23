@@ -286,6 +286,26 @@ describe("selected IC normalization", () => {
         .grade,
     ).toEqual({ percent: 0, letter: "F" });
   });
+  it("honors an excused score even when exempt is false", () => {
+    const details = structuredClone(campusDetail);
+    const rows = details.details[0].categories[0].assignments;
+    rows.push(
+      Object.assign({}, rows[0], {
+        objectSectionID: 8,
+        scorePoints: 0,
+        exempt: false,
+        excused: true,
+      }),
+    );
+    const [course] = parseCampus(
+      campusSummary,
+      { 100: details },
+      ["1:100"],
+      "account",
+      now,
+    );
+    expect(calculate(course)).toBe(90);
+  });
   it("rejects malformed summaries", () => {
     for (const input of [{}, "<html>login</html>", { schoolID: 1 }, null]) {
       expect(() => campusChoices(input)).toThrow();
@@ -1141,6 +1161,16 @@ describe("encrypted IC session and selected snapshots", () => {
     expect(h.browserCalls()).toBe(before + 2);
     expect(h.navigations.at(-1)).toBe(campusEntry);
     await h.service.handle("cancel");
+  });
+  it("rejects a partial grade summary before it can clear selected courses", async () => {
+    const h = harness();
+    await h.service.handle("start", { portal: campusPortal });
+    await h.service.handle("finish");
+    await h.service.handle("select", { selected: ["1:100"] });
+    h.setGradesResponse(() => Response.json([], { status: 206 }));
+    await expect(h.service.handle("snapshot")).rejects.toThrow(
+      "portalUnavailable",
+    );
   });
   it("rejects account changes and malformed selected details", async () => {
     const h = harness();

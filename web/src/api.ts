@@ -84,6 +84,8 @@ export async function api<T>(
   } catch {
     throw new RequestError("invalidResponse", undefined, response.status);
   }
+  if (response.status === 206)
+    throw new RequestError("invalidResponse", undefined, response.status);
   if (!response.ok)
     throw new RequestError(
       value &&
@@ -204,8 +206,9 @@ const messages: Record<string, string> = {
 export const errorMessage = (error: unknown): string => {
   const message =
     error instanceof Error
-      ? (messages[error.message] ??
-        "Unable to complete this request. Your saved data is retained.")
+      ? Object.hasOwn(messages, error.message)
+        ? messages[error.message]
+        : "Unable to complete this request. Your saved data is retained."
       : "Unable to complete this request.";
   return error instanceof RequestError && error.provider === "carmen"
     ? message

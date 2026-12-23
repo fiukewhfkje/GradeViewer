@@ -31,6 +31,41 @@ it("allows immediate local reads only for a matching, previously unlocked, unexp
   ).toBe(false);
   expect(repository.canReadCache(state, undefined, 100)).toBe(false);
 });
+it("rejects malformed receipts for both cached startup and retry claims", async () => {
+  await repository.save(state);
+  const retry = await repository.planRetry(state.account, 1);
+  const db = await openDB("gradeviewer", 1);
+  try {
+    for (const receipt of [
+      { account: state.account, expires: retry.due + 1 },
+      { locked: false, account: state.account, expires: Infinity },
+      { locked: false, account: state.account, expires: String(retry.due + 1) },
+    ]) {
+      await db.put("state", receipt, "access");
+      const workspace = await repository.workspace();
+      expect(repository.canReadCache(workspace.saved, workspace.receipt)).toBe(
+        false,
+      );
+      expect(await repository.claimRetry(state.account, retry.due)).toBe(false);
+    }
+  } finally {
+    db.close();
+  }
+});
+it("does not persist unbounded session expiries", async () => {
+  await repository.save(state);
+  await repository.rememberAccess(state.account, Infinity);
+  expect(await repository.access()).toBeUndefined();
+  expect(
+    await repository.confirmAccess(
+      state.account,
+      Infinity,
+      await repository.generation(),
+      () => true,
+    ),
+  ).toBeUndefined();
+  expect(await repository.access()).toBeUndefined();
+});
 it("an explicit local lock survives stale in-flight verification and requires a new unlock", async () => {
   const expiry = Date.now() + 60_000;
   await repository.rememberAccess(state.account, expiry);
