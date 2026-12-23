@@ -1,10 +1,10 @@
 # Project status
 
-## Local Worker and grade audit · December 23, 2026
+## Worker and grade audit on main · December 23, 2026
 
-The audit branch rejects partial provider reads, unconfirmed Schoology commits, malformed unlock receipts and invalid installation metadata. Campus and Carmen now timestamp empty snapshots so late replies cannot replace newer browser data. Older Workers remain compatible, though their empty replies lack ordering information. Campus honors either excusal flag. Calculations reject overflow and use the same credit range as the GPA form.
+Merged to `main` for the owner's Worker (no stable tag or release cut): rejects partial provider reads, unconfirmed Schoology commits, malformed unlock receipts and invalid installation metadata. Campus and Carmen now timestamp empty snapshots so late replies cannot replace newer browser data. Older Workers remain compatible, though their empty replies lack ordering information. Campus honors either excusal flag. Calculations reject overflow and use the same credit range as the GPA form.
 
-Local synthetic verification passed the strict build, 529 unit tests, 48 headless Chrome E2E checks, 21 client regressions, Wrangler dry-run and an isolated build of the 120-file package using existing dependencies. No live accounts, Browser Run, deployment or release.
+Local synthetic verification passed the strict build, 529 unit tests, 48 headless Chrome E2E checks, 21 client regressions, Wrangler dry-run and an isolated build of the 120-file package using existing dependencies. Live accounts, Browser Run and physical devices remain unverified.
 
 ## Post-v0.3.5 hardening on main · December 22, 2026
 
