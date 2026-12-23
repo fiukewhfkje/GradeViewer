@@ -126,7 +126,11 @@ function attachDrag(
       reset();
       if (commit && media.matches && allowed()) finish();
     };
-    if (document.documentElement.dataset.motion === "reduce") return done();
+    if (
+      document.documentElement.dataset.motion === "reduce" ||
+      !surface.animate
+    )
+      return done();
     const current = surface.animate(
       [
         { transform: surface.style.transform },
@@ -157,15 +161,24 @@ function attachDrag(
   function cancel() {
     settle(false);
   }
+  function onVisibility() {
+    if (document.hidden) cancel();
+  }
   container.addEventListener("touchstart", begin, { passive: true });
   container.addEventListener("touchmove", move, { passive: false });
   container.addEventListener("touchend", end);
   container.addEventListener("touchcancel", cancel);
+  window.addEventListener("blur", cancel);
+  window.addEventListener("resize", cancel);
+  document.addEventListener("visibilitychange", onVisibility);
   return () => {
     container.removeEventListener("touchstart", begin);
     container.removeEventListener("touchmove", move);
     container.removeEventListener("touchend", end);
     container.removeEventListener("touchcancel", cancel);
+    window.removeEventListener("blur", cancel);
+    window.removeEventListener("resize", cancel);
+    document.removeEventListener("visibilitychange", onVisibility);
     reset();
   };
 }

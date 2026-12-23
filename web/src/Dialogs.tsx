@@ -63,6 +63,7 @@ export function Dialog({
     if (!dialog || closing.current) return;
     const finish = () => {
       if (!dialog.isConnected) return;
+      dialog.style.transform = "";
       if (dialog.open) dialog.close();
       close();
       const restoreFocus = () => {

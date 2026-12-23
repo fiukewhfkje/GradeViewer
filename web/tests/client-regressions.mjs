@@ -1211,6 +1211,150 @@ try {
     async () => false,
   );
 
+  await check(
+    "interrupted edge-swipe and sheet drags reset transform cleanly on blur, resize, and hide",
+    async (page) => {
+      await openBiology(page);
+      const main = page.locator("main");
+      const swipeTransform = await drag(main, 60, 0, "");
+      assert.equal(swipeTransform, "translate3d(60px, 0px, 0px)");
+      assert.equal(await main.getAttribute("data-swiping-back"), "true");
+      await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+      await page.waitForFunction(
+        () =>
+          document.querySelector("main")?.style.transform === "" &&
+          !document.querySelector("main")?.dataset.swipingBack,
+      );
+
+      await page
+        .locator(".detail-actions")
+        .getByRole("button", { name: "Final Grade Calculator" })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: "Final grade",
+        exact: true,
+      });
+      await dialog.waitFor();
+      const sheetTransform = await drag(
+        dialog.locator(".dialog-heading"),
+        0,
+        48,
+        "",
+      );
+      assert.equal(sheetTransform, "translate3d(0px, 48px, 0px)");
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          value: "hidden",
+        });
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          value: true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.waitForFunction(
+        () => document.querySelector("dialog[open]")?.style.transform === "",
+      );
+      await page.evaluate(() => {
+        Reflect.deleteProperty(document, "visibilityState");
+        Reflect.deleteProperty(document, "hidden");
+      });
+      assert.equal(
+        await dialog.evaluate((node) => node.open),
+        true,
+      );
+    },
+    async () => false,
+    { viewport: { width: 390, height: 844 }, reducedMotion: "reduce", hasTouch: true },
+  );
+
+  {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    let releaseInitialRefresh;
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      await page.clock.install({ time: now });
+      const workflowUrl =
+        "https://github.com/example/gradeviewer/actions/workflows/gradeviewer-update.yml";
+      const initialRefreshHeld = new Promise((resolve) => {
+        releaseInitialRefresh = resolve;
+      });
+      await page.route(base + "/fixture", (route) =>
+        route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
+      );
+      await page.route(base + "/installation.json", (route) =>
+        route.fulfill({
+          json: { version: pkgVersion, automation: "installed" },
+        }),
+      );
+      await page.route("**/api/**", async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path === "/api/refresh/start") {
+          await initialRefreshHeld;
+          return route.fulfill({
+            json: { status: { ...status, updateDispatch: { configured: false, workflowUrl } } },
+          });
+        }
+        if (path === "/api/status") {
+          return route.fulfill({
+            json: {
+              ...status,
+              updateDispatch: { configured: false, workflowUrl },
+            },
+          });
+        }
+        if (path === "/api/releases/latest")
+          return route.fulfill({ json: { version: "0.99.0" } });
+        return route.fulfill({
+          status: 404,
+          json: { error: "unexpectedRequest" },
+        });
+      });
+      await page.goto(base + "/fixture");
+      await page.evaluate(async ({ account, sessionExpires }) => {
+        const repository = await import("/src/repository.ts");
+        const { syntheticCourses } = await import("/tests/schoology-fixture.ts");
+        const courses = syntheticCourses().map((c) => ({
+          ...c,
+          fetched: Date.now() - 60_000,
+        }));
+        await repository.save({ schema: 1, account, courses, scenarios: {} });
+        await repository.rememberAccess(account, sessionExpires);
+      }, status);
+      await page.goto(base);
+      await page.locator(".courses").waitFor();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+      await page
+        .getByRole("button", { name: "Check for updates", exact: true })
+        .click();
+      const manual = page
+        .locator(".app-update-copy")
+        .getByRole("link", { name: "Run update on GitHub" });
+      await manual.waitFor();
+      assert.equal(await manual.getAttribute("href"), workflowUrl);
+      releaseInitialRefresh();
+      console.log(
+        "PASS cached-unlock Settings update check hydrates status and renders fallback link while initial refresh is in flight",
+      );
+    } catch (error) {
+      process.exitCode = 1;
+      console.error(
+        "FAIL cached-unlock Settings update check hydrates status and renders fallback link while initial refresh is in flight",
+        error,
+      );
+    } finally {
+      releaseInitialRefresh?.();
+      await context.close();
+    }
+  }
+
   {
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },

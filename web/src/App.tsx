@@ -577,6 +577,17 @@ export default function App({
       window.removeEventListener("focus", onFocus);
     };
   }, [accessUntil]);
+  function normalizeStatus(remote: Status): Status {
+    const remoteCampus = remote.portals?.campus;
+    const carmen = remote.portals?.carmen;
+    return {
+      ...remote,
+      portals: remote.portals && {
+        campus: validPortalStatus(remoteCampus) ? remoteCampus : undefined,
+        carmen: validPortalStatus(carmen) ? carmen : undefined,
+      },
+    };
+  }
   async function publishVerified(
     remote: Status,
     generation: number,
@@ -585,8 +596,8 @@ export default function App({
     requireSavedAccount = remote.connected,
   ) {
     if (!remote.authenticated || !eligible()) return false;
-    const remoteCampus = remote.portals?.campus;
-    const campus = validPortalStatus(remoteCampus) ? remoteCampus : undefined;
+    const verified = normalizeStatus(remote);
+    const campus = verified.portals?.campus;
     const saved = await repository.confirmAccess(
       remote.account,
       remote.sessionExpires,
@@ -602,14 +613,7 @@ export default function App({
     }
     const accountMatches = saved.account === remote.account;
     apply(accountMatches ? saved : emptyState());
-    const carmen = remote.portals?.carmen;
-    setStatus({
-      ...remote,
-      portals: remote.portals && {
-        campus,
-        carmen: validPortalStatus(carmen) ? carmen : undefined,
-      },
-    });
+    setStatus(verified);
     setCachedUntil(undefined);
     if (!remote.connected || !accountMatches) setFresh(false);
     else if (ready !== undefined) setFresh(ready);
@@ -2373,7 +2377,9 @@ export default function App({
     finalOpenRef.current ||
     changingPasswordRef.current ||
     saveFailed.current ||
-    !!document.querySelector(".setup-guide, .github-update-dialog, form[data-dirty='true']");
+    !!document.querySelector(
+      ".setup-guide, .github-update-dialog, form[data-dirty='true'], .gpa-shell[data-dirty='true']",
+    );
   const waitForActiveWork = async () => {
     while (flight.current || pendingSaves.current > 0) {
       if (flight.current) await flight.current.catch(() => {});
@@ -2568,15 +2574,53 @@ export default function App({
         let dispatch = connected ?? status?.updateDispatch;
         let account = status?.authenticated ? status.account : undefined;
         if (!dispatch || !account) {
+          const { generation, receipt } = await repository.workspace();
           const latest = await api<Status>("status", undefined, deadline).catch(
             () => undefined,
           );
-          if (current() && latest?.authenticated) {
-            account = latest.account;
-            if (!status?.authenticated || latest.account === status.account) {
-              dispatch = latest.updateDispatch;
-              if (dispatch) setUpdateDispatch(dispatch);
+          if (!current() || !latest || (await observeReset(latest))) return;
+          if (!latest.authenticated) {
+            if (await repository.revokeAccess(receipt, generation, current))
+              hideCache(latest);
+            return;
+          }
+          if (!status?.authenticated) {
+            const verified = normalizeStatus(latest);
+            const confirmed = await repository.confirmAccess(
+              latest.account,
+              latest.sessionExpires,
+              generation,
+              current,
+              latest.connected,
+              verified.portals?.campus?.selected,
+            );
+            if (!current()) return;
+            if (!confirmed) {
+              hideCache();
+              return;
             }
+            const accountMatches = confirmed.account === latest.account;
+            if (!accountMatches) {
+              apply(emptyState());
+              setFresh(false);
+            } else if (!latest.connected) {
+              setFresh(false);
+            }
+            setStatus((existing) =>
+              existing?.authenticated
+                ? existing.account === verified.account &&
+                  verified.updateDispatch
+                  ? { ...existing, updateDispatch: verified.updateDispatch }
+                  : existing
+                : verified,
+            );
+            setCachedUntil(undefined);
+            account = latest.account;
+            dispatch = latest.updateDispatch;
+          } else if (latest.account === status.account) {
+            account = latest.account;
+            dispatch = latest.updateDispatch;
+            if (dispatch) setUpdateDispatch(dispatch);
           }
         }
         if (!dispatch || !account || !current()) return;
@@ -2833,6 +2877,15 @@ export default function App({
     target.focus({ preventScroll: true });
     const rect = target.getBoundingClientRect();
     const viewport = scroller.getBoundingClientRect();
+    const bar = scroller.querySelector(".ios-nav-bar");
+    const barRect = bar?.getBoundingClientRect();
+    const top =
+      bar &&
+      barRect &&
+      getComputedStyle(bar).position === "fixed" &&
+      barRect.bottom > viewport.top
+        ? Math.max(viewport.top, barRect.bottom)
+        : viewport.top;
     const nav = scroller.querySelector("footer");
     const navRect = nav?.getBoundingClientRect();
     const bottom =
@@ -2842,7 +2895,7 @@ export default function App({
       navRect.top > viewport.top
         ? Math.min(viewport.bottom, navRect.top)
         : viewport.bottom;
-    if (rect.top < viewport.top || rect.bottom > bottom)
+    if (rect.top < top || rect.bottom > bottom)
       target.scrollIntoView({ block: "nearest", behavior: "instant" });
   }, [tab, selected, view, locked, visibilitySaving, setupOpen]);
   useLayoutEffect(() => {

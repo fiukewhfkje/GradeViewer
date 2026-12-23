@@ -1,5 +1,14 @@
 # Project status
 
+## Post-v0.3.5 hardening on main · December 22, 2026
+
+Hardened three edge cases on `main` for the owner's Worker (no stable tag or release cut):
+
+- **Cached-unlock Settings update check** — When **Check** runs while a cached unlock receipt is active and the initial `/api/refresh/start` has not yet populated live status, `checkUpdates()` now validates the fresh `/api/status` response through `observeReset`, `revokeAccess`, and `repository.confirmAccess`, hydrates `status` without overwriting concurrent course loads, and immediately renders the GitHub fallback link, Connect GitHub dialog, or dispatch progress instead of hiding them behind an unhydrated `status?.authenticated` check.
+- **Interrupted touch gestures and focus clearance** — `attachDrag()` in `iosNavigation.ts` now cancels and resets inline transforms and `data-swiping-back` on window `blur`, `resize`, and hidden `visibilitychange` (matching `PullRefresh`), guards missing `Element.animate`, and `Dialog` clears any residual sheet drag transform on reduced-motion dismissal. Programmatic focus scrolling (`nextFocus`) now accounts for the fixed `.ios-nav-bar` top inset, and `hasOpenEdits()` also protects active `.gpa-shell[data-dirty='true']` What-if projections from reload.
+
+Strict `tsc`, production build (452.47 kB / 142.93 kB gzip entry JS; 78.42 kB / 15.92 kB gzip CSS), 515 unit tests across 22 files, 21 Chromium client regressions (including new tests for cached-unlock fallback-link rendering and interrupted swipe/sheet drag cleanup), 48 Chromium CI E2E checks, 41 WebKit functional E2E checks, `wrangler deploy --dry-run` (14 assets, 3802.09 KiB / 767.13 KiB gzip), and 120-file `release:package` passed locally. Physical iPhone behavior and live providers remain unverified.
+
 ## Stable v0.3.5 · December 18, 2026
 
 Release `c551b5c` ships the native iOS mobile navigation, bottom sheets, form/calculator fixes, standalone top blur/spacing fix, silent transient update-check retries, seamless refresh-to-update activation, fixed compact navigation bar with visible pull-to-refresh spinner and 16px Assignments gap, Q2 reload stability, swipe/cancel gesture guards, and unified calm Schoology cooldown strip. Chromium and WebKit CI passed on both `main` and tag `v0.3.5`, the `release` job published [GradeViewer v0.3.5](https://github.com/fiukewhfkje/GradeViewer/releases/tag/v0.3.5) with verified GitHub SLSA v1 provenance, archive SHA-256 (`b54639d6bfb67c88388b99bb4f24d2da93358efa60601e79501e084958c6c2c4`), and 121-file hash verification (120 source files plus prebuilt bundle).
