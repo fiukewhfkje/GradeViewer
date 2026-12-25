@@ -589,6 +589,10 @@ try {
       await view.goto(base, { waitUntil: "commit" });
       const loading = view.getByRole("status").filter({ hasText: "Loading GradeViewer" });
       try {
+        await loading.waitFor();
+        await view.waitForFunction(
+          () => getComputedStyle(document.querySelector(".startup-cards")).display === "grid",
+        );
         for (const [width, height, columns] of [[390, 844, 1], [1280, 800, 2]]) {
           await view.setViewportSize({ width, height });
           await loading.waitFor();
