@@ -18,7 +18,7 @@ import {
   related,
   semesterComponents,
 } from "./periods";
-export class CalculationError extends Error {
+class CalculationError extends Error {
   constructor(
     public code:
       | "unknownRules"
@@ -62,7 +62,7 @@ function aggregate(rows: Assignment[], method: "points" | "percent"): number {
   rows.forEach((row) => total.add(row));
   return total.value();
 }
-export function normalizeScenario(c: SourceCourse, h: Scenario): Scenario {
+function normalizeScenario(c: SourceCourse, h: Scenario): Scenario {
   const rows = new Map([...c.assignments, ...h.added].map((a) => [a.id, a]));
   return {
     ...h,
