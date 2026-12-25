@@ -44,45 +44,50 @@ let omittedMotion = 0;
 await mkdir(".local-test", { recursive: true });
 if (!process.env.GRADEVIEWER_TEST_TLS_CERT) {
   const tls = await mkdtemp(resolve(".local-test/e2e-tls-" + group + "-"));
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=DNS:localhost,IP:127.0.0.1",
-      "-keyout",
-      tls + "/localhost.key",
-      "-out",
-      tls + "/localhost.crt",
-    ],
-    { stdio: "ignore" },
-  );
-  const originalCA = process.env.NODE_EXTRA_CA_CERTS
-    ? await readFile(process.env.NODE_EXTRA_CA_CERTS, "utf8")
-    : "";
-  await writeFile(
-    tls + "/trusted-ca.pem",
-    originalCA + "\n" + (await readFile(tls + "/localhost.crt", "utf8")),
-  );
-  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      NODE_EXTRA_CA_CERTS: tls + "/trusted-ca.pem",
-      GRADEVIEWER_TEST_TLS_CERT: tls + "/localhost.crt",
-      GRADEVIEWER_TEST_TLS_KEY: tls + "/localhost.key",
-    },
-  });
-  await rm(tls, { recursive: true });
-  process.exit(child.status ?? 1);
+  let status = 1;
+  try {
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        "-keyout",
+        tls + "/localhost.key",
+        "-out",
+        tls + "/localhost.crt",
+      ],
+      { stdio: "ignore" },
+    );
+    const originalCA = process.env.NODE_EXTRA_CA_CERTS
+      ? await readFile(process.env.NODE_EXTRA_CA_CERTS, "utf8")
+      : "";
+    await writeFile(
+      tls + "/trusted-ca.pem",
+      originalCA + "\n" + (await readFile(tls + "/localhost.crt", "utf8")),
+    );
+    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        NODE_EXTRA_CA_CERTS: tls + "/trusted-ca.pem",
+        GRADEVIEWER_TEST_TLS_CERT: tls + "/localhost.crt",
+        GRADEVIEWER_TEST_TLS_KEY: tls + "/localhost.key",
+      },
+    });
+    status = child.status ?? 1;
+  } finally {
+    await rm(tls, { recursive: true, force: true });
+  }
+  process.exit(status);
 }
 const directory = await mkdtemp(runPrefix + "-");
 const assets = resolve(directory, "dist");
@@ -6289,5 +6294,5 @@ try {
 } finally {
   await browser?.close();
   await stop();
-  await rm(assets, { recursive: true });
+  await rm(assets, { recursive: true, force: true });
 }

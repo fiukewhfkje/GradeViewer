@@ -14,7 +14,8 @@ export function pooledFetcher(fetcher: Fetcher, limit = 5): Fetcher {
           resolve();
         };
         const abort = () => {
-          waiting.splice(waiting.indexOf(dequeue), 1);
+          const index = waiting.indexOf(dequeue);
+          if (index >= 0) waiting.splice(index, 1);
           reject(signal.reason);
         };
         waiting.push(dequeue);

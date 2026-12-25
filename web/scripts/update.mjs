@@ -488,10 +488,8 @@ async function updateCheckout(
   let applied = false;
   let launcher;
   if (force || requested || comparison > 0) {
-    const asset = (name) => {
-      const expected = `https://github.com/${upstream}/releases/download/v${version}/${name}`;
-      return expected;
-    };
+    const asset = (name) =>
+      `https://github.com/${upstream}/releases/download/v${version}/${name}`;
     const manifest =
       prefetchedManifest ?? (await get(asset("manifest.json"), 20000));
     const provenance = await get(asset("provenance.json"), 200000);
