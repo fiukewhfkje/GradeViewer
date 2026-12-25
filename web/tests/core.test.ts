@@ -1192,6 +1192,41 @@ it("selects a dated active period over a stronger undated grade and still shows 
   ).toEqual([current.id, other.id]);
 });
 
+it("keeps finished current-year semester-only courses visible during S2 while omitting prior school years", () => {
+  const s1 = reconcile(periods());
+  const dayMs = 86_400_000;
+  const q3Start = Date.parse("2027-01-06T00:00:00Z");
+  const q3End = Date.parse("2027-03-14T00:00:00Z");
+  const yearLongQ3 = {
+    ...structuredClone(s1[1]),
+    id: "q3",
+    term: { id: "q3", name: "Quarter 3", start: q3Start, end: q3End, weight: 45 },
+    grade: { percent: 91 },
+    fields: { ...s1[1].fields, period_id: "q3", period_kind: "quarter" },
+  };
+  const sem1Only = s1.map((c) => ({
+    ...structuredClone(c),
+    id: "sem1-" + c.id,
+    grade: c.id === "q2" ? { percent: 94 } : c.grade,
+    fields: { ...c.fields, physical_key: "sem1-only", section_id: "sem1-only" },
+  }));
+  const priorYear = {
+    ...structuredClone(s1[0]),
+    id: "prior-year-q1",
+    term: {
+      ...s1[0].term,
+      start: s1[0].term.start! - 365 * dayMs,
+      end: s1[0].term.end! - 365 * dayMs,
+    },
+    fields: { ...s1[0].fields, physical_key: "prior-year", section_id: "prior-year" },
+  };
+  const shown = visibleCourses(
+    [...s1, yearLongQ3, ...sem1Only, priorYear],
+    Date.parse("2027-02-10T12:00:00Z"),
+  );
+  expect(shown.map((c) => c.id)).toEqual(["q3", "sem1-q2"]);
+});
+
 it("calculates a semester without zero-weight letter grades and keeps teacher override projections", () => {
   const p = periods();
   p[1].grade = { percent: 70 };

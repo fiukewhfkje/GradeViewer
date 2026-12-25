@@ -112,6 +112,8 @@ export const emptyState = (): SavedState => ({
   courses: [],
   scenarios: {},
 });
+export const hasSavedGrades = (state: SavedState) =>
+  state.courses.length > 0 || !!state.archivedSchoology?.length;
 export const isSchoology = (c: SourceCourse) =>
   (c.fields.provider ?? "schoology") === "schoology";
 export function sameCourseScope(a: SourceCourse, b: SourceCourse) {

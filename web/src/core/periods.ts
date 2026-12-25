@@ -523,6 +523,31 @@ function visibleProviderCourses(all: Course[], now = Date.now()) {
       continue;
     add(c);
   }
+  const recentCutoff = now - 210 * 86400000;
+  const coveredScopes = new Set(groups.keys());
+  const latestFallbackStart = new Map<string, number>();
+  for (const c of rows) {
+    const key = physicalKey(c);
+    if (
+      coveredScopes.has(key) ||
+      c.hidden ||
+      terms.get(c.id)!.kind === "exam" ||
+      ungradedPeriod(c)
+    )
+      continue;
+    const start = boundary(c, false),
+      end = boundary(c, true);
+    if (
+      (start !== undefined && start > now) ||
+      (end !== undefined && end < recentCutoff)
+    )
+      continue;
+    const best = latestFallbackStart.get(key),
+      stamp = terms.get(c.id)?.start ?? -Infinity;
+    if (best !== undefined && stamp < best) continue;
+    latestFallbackStart.set(key, stamp);
+    add(c);
+  }
   const rank = (c: Course) =>
     (["exam", "year", "semester"].includes(terms.get(c.id)!.kind) ? 0 : 8) +
     (c.grade.percent !== undefined || c.grade.letter ? 4 : 0) +
@@ -539,7 +564,11 @@ function visibleProviderCourses(all: Course[], now = Date.now()) {
           ? dated
           : group;
       return candidates.sort(
-        (a, b) => rank(b) - rank(a) || courseOrder(a, b),
+        (a, b) =>
+          rank(b) - rank(a) ||
+          (terms.get(b.id)?.start ?? -Infinity) -
+            (terms.get(a.id)?.start ?? -Infinity) ||
+          courseOrder(a, b),
       )[0];
     })
     .sort(courseOrder);

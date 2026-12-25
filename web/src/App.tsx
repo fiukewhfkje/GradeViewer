@@ -87,6 +87,7 @@ import {
   hasTitle,
   graded,
   isSchoology,
+  hasSavedGrades,
   updateAge,
 } from "./core/model";
 import {
@@ -1044,7 +1045,7 @@ export default function App({
         if (credentials || latest.account !== next.account)
           await receiveVisibility(next, baseStatus);
         const ready =
-          (!schoologyError && !deferSchoology) || next.courses.length > 0;
+          (!schoologyError && !deferSchoology) || hasSavedGrades(next);
         if (
           !(await publishVerified(
             { ...baseStatus, cooldown },
@@ -1183,7 +1184,7 @@ export default function App({
             eligible,
             remote.connected &&
               saved.account === remote.account &&
-              (event.data === "saved" || saved.courses.length > 0),
+              (event.data === "saved" || hasSavedGrades(saved)),
           )
         ) {
           setDeadline(
@@ -1668,23 +1669,23 @@ export default function App({
     () =>
       [
         ...new Map(
-          state.courses
+          [...state.courses, ...(state.archivedSchoology ?? [])]
             .filter((c) => schoologyHidden(c, state.hiddenSchoology))
             .map((c) => [physicalKey(c), c]),
         ).values(),
       ].sort((a, b) => a.title.localeCompare(b.title)),
-    [state.courses, state.hiddenSchoology],
+    [state.courses, state.archivedSchoology, state.hiddenSchoology],
   );
   const coursesByPhysical = useMemo(() => {
     const map = new Map<string, Course[]>();
-    for (const c of state.courses) {
+    for (const c of workspaceCourses) {
       const key = physicalKey(c);
       const list = map.get(key);
       if (list) list.push(c);
       else map.set(key, [c]);
     }
     return map;
-  }, [state.courses]);
+  }, [workspaceCourses]);
   const courseMeta = useMemo(
     () =>
       new Map(
@@ -1758,71 +1759,52 @@ export default function App({
       setVisibilitySaving(false);
     }
   }
-  const archivedByPhysical = useMemo(() => {
-    const map = new Map<string, Course[]>();
-    for (const c of state.archivedSchoology ?? []) {
-      if (schoologyHidden(c, state.hiddenSchoology)) continue;
-      const key = physicalKey(c);
-      const list = map.get(key);
-      if (list) list.push(c);
-      else map.set(key, [c]);
-    }
-    return map;
-  }, [state.archivedSchoology, state.hiddenSchoology]);
+  const archivedIDs = useMemo(
+    () => new Set((state.archivedSchoology ?? []).map((c) => c.id)),
+    [state.archivedSchoology],
+  );
   const original = workspaceCourses.find((c) => c.id === selected);
   const selectedPeriod =
     period && original
       ? workspaceCourses.find(
           (c) => c.id === period && physicalKey(c) === physicalKey(original),
-        ) ??
-        archivedByPhysical
-          .get(physicalKey(original))
-          ?.find((c) => c.id === period)
+        )
       : undefined;
-  const selectedPeriodArchived = Boolean(
-    selectedPeriod && !workspaceCourses.some((c) => c.id === selectedPeriod.id),
-  );
   const course = view === "detail" ? original : selectedPeriod;
+  const selectedCourseArchived = Boolean(course && archivedIDs.has(course.id));
   const activeSiblings = useMemo(
     () =>
       course
-        ? (coursesByPhysical.get(physicalKey(course)) ?? state.courses)
-        : state.courses,
-    [course, coursesByPhysical, state.courses],
+        ? (coursesByPhysical.get(physicalKey(course)) ?? workspaceCourses)
+        : workspaceCourses,
+    [course, coursesByPhysical, workspaceCourses],
   );
-  const periodSiblings = useMemo(() => {
-    if (!original) return activeSiblings;
-    const archived = archivedByPhysical.get(physicalKey(original));
-    return archived?.length ? [...activeSiblings, ...archived] : activeSiblings;
-  }, [original, activeSiblings, archivedByPhysical]);
-  const summarySiblings = selectedPeriodArchived
-    ? periodSiblings
-    : activeSiblings;
   const courseGrades = useMemo(
     () =>
       course &&
       projectCourse(
         course,
-        selectedPeriodArchived ? {} : state.scenarios,
-        summarySiblings,
+        selectedCourseArchived ? {} : state.scenarios,
+        activeSiblings,
       ),
-    [course, selectedPeriodArchived, state.scenarios, summarySiblings],
+    [course, selectedCourseArchived, state.scenarios, activeSiblings],
   );
   const activeCourseSummary = useMemo(
     () =>
       course
         ? {
             scope: descriptor(course),
-            est: estimateQuarter(course, summarySiblings),
-            age: updateAge(latestGradeUpdate(course, summarySiblings)),
+            est: estimateQuarter(course, activeSiblings),
+            age: updateAge(latestGradeUpdate(course, activeSiblings)),
           }
         : undefined,
-    [course, summarySiblings],
+    [course, activeSiblings],
   );
   const modalCourse =
     modal &&
     workspaceCourses.find(
       (c) =>
+        !archivedIDs.has(c.id) &&
         c.id === modal.courseId &&
         c.term.id === modal.periodId &&
         sameCourseScope(c, modal.owner),
@@ -1922,7 +1904,9 @@ export default function App({
       actual = rows.filter((a) => !addedIDs.has(a.id)),
       items =
         readOnly && !subset
-          ? recent(rows)
+          ? all
+            ? recent(rows)
+            : recent(rows).slice(0, 5)
           : all
             ? [
                 ...added,
@@ -2074,7 +2058,7 @@ export default function App({
       <p className="muted">
         {subset
           ? "No assignments yet."
-          : readOnly
+          : readOnly && all
             ? "No graded exam assignments."
             : `No ${all ? "assignments" : "graded assignments"} in this period.`}
       </p>
@@ -2302,7 +2286,7 @@ export default function App({
             <RotateCcw size={15} aria-hidden="true" />
             Reset All Changes
           </button>
-          {!selectedPeriodArchived && !!c.removed.length && (
+          {!selectedCourseArchived && !!c.removed.length && (
             <button onClick={() => changeRemoved(c, () => [])}>
               <ArchiveRestore size={15} aria-hidden="true" />
               Restore Removed Assignments
@@ -2774,7 +2758,7 @@ export default function App({
       appearance.reducedMotion
     )
       return;
-    const options = original ? assignmentPeriods(original, periodSiblings) : [];
+    const options = original ? assignmentPeriods(original, activeSiblings) : [];
     const index = (id?: string) => options.findIndex((item) => item.id === id);
     const offset = index(period) > index(previous.period) ? 14 : -14;
     const animation = body.animate(
@@ -3770,7 +3754,7 @@ export default function App({
                         <p>
                           {locked && status
                             ? "Unlock GradeViewer in Settings to see your grades."
-                            : state.courses.length > 0
+                            : hasSavedGrades(state)
                               ? "Your saved data is retained. Retry or check your connection in Settings."
                               : "Retry to load grades or check your connection in Settings."}
                         </p>
@@ -3837,7 +3821,7 @@ export default function App({
                       <h2>
                         {usingCarmen
                           ? "No Carmen grades yet"
-                          : state.courses.length
+                          : hasSavedGrades(state)
                             ? "No courses shown"
                             : "No grades yet"}
                       </h2>
@@ -3871,7 +3855,7 @@ export default function App({
                     <PeriodPills
                       periods={assignmentPeriods(
                         original ?? course,
-                        periodSiblings,
+                        activeSiblings,
                       )}
                       active={course.id}
                       select={(id) => {
@@ -3882,8 +3866,8 @@ export default function App({
                     />
                     <div className="quarter-body" ref={quarterBody}>
                       {summary(course, true, courseGrades)}
-                      {groupedAssignments(course, selectedPeriodArchived)}
-                      {exams(course, periodSiblings).map((exam) => (
+                      {groupedAssignments(course, selectedCourseArchived)}
+                      {exams(course, activeSiblings).map((exam) => (
                         <section key={exam.id}>
                           <div className="section-heading">
                             <h2>Exam</h2>
@@ -3913,7 +3897,9 @@ export default function App({
                     </div>
                     <section className="recent-assignments">
                       <h2>Recently graded</h2>
-                      <div className="recent-card">{list(course)}</div>
+                      <div className="recent-card">
+                        {list(course, false, selectedCourseArchived)}
+                      </div>
                       <div className="detail-actions">
                         <button
                           className="primary view-all"

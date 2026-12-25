@@ -1552,13 +1552,15 @@ try {
   }
 
   await check(
-    "year-long courses roll over to S2 overall and keep preserved S1 periods in the normal Assignments menu",
+    "year-long courses roll over to S2 overall and cached Sem-1-only courses stay on My grades until hidden",
     async (page) => {
-      const courseTitle = await page.evaluate(async () => {
+      const { yearLongTitle, sem1OnlyTitle, sem1OnlyKey } = await page.evaluate(async () => {
         const repository = await import("/src/repository.ts");
         const { physicalKey } = await import("/src/core/periods.ts");
         const current = await repository.loadActive();
-        const key = physicalKey(current.courses[0]);
+        const keys = [...new Set(current.courses.map((c) => physicalKey(c)))];
+        const key = keys[0];
+        const sem1Key = keys[1];
         const dayMs = 86_400_000;
         const now = Date.now();
         const q1Start = now - 150 * dayMs;
@@ -1569,9 +1571,8 @@ try {
         const q3End = now + 45 * dayMs;
         const q4Start = q3End + dayMs;
         const q4End = q4Start + 60 * dayMs;
-        const s1Rows = current.courses
-          .filter((c) => physicalKey(c) === key)
-          .map((c) => {
+        const shiftS1 = (rows) =>
+          rows.map((c) => {
             const name = c.term.name;
             const [start, end] = /^Quarter 1/i.test(name)
               ? [q1Start, q1End]
@@ -1590,6 +1591,8 @@ try {
               },
             };
           });
+        const s1Rows = shiftS1(current.courses.filter((c) => physicalKey(c) === key));
+        const sem1OnlyRows = shiftS1(current.courses.filter((c) => physicalKey(c) === sem1Key));
         const template = s1Rows.find((c) => /^Quarter 2/i.test(c.term.name)) ?? s1Rows[0];
         const base = {
           ...template,
@@ -1623,22 +1626,34 @@ try {
         await repository.save({
           ...current,
           courses: [
-            ...current.courses.filter((c) => physicalKey(c) !== key),
+            ...current.courses.filter(
+              (c) => physicalKey(c) !== key && physicalKey(c) !== sem1Key,
+            ),
             ...s2Rows,
           ],
-          archivedSchoology: s1Rows,
+          archivedSchoology: [...s1Rows, ...sem1OnlyRows],
         });
-        return template.title;
+        return {
+          yearLongTitle: template.title,
+          sem1OnlyTitle: sem1OnlyRows[0].title,
+          sem1OnlyKey: sem1Key,
+        };
       });
       await page.reload();
       await page.locator(".courses").waitFor();
       assert.equal(await page.locator(".past-courses-trigger").count(), 0);
       const card = page
         .locator(".courses .course")
-        .filter({ hasText: courseTitle })
+        .filter({ hasText: yearLongTitle })
         .first();
       await card.waitFor();
       assert.match(await card.innerText(), /88\.5%/);
+      const sem1Card = page
+        .locator(".courses .course")
+        .filter({ hasText: sem1OnlyTitle })
+        .first();
+      await sem1Card.waitFor();
+
       await card.click();
       assert.match(
         await page.locator(".summary-meta").first().innerText(),
@@ -1655,6 +1670,32 @@ try {
         /S1 overall/,
       );
       await page.locator(".exam-card").waitFor();
+
+      await page.getByRole("button", { name: "Grades", exact: true }).click();
+      await sem1Card.click();
+      assert.match(
+        await page.locator(".summary-meta").first().innerText(),
+        /S1 overall/,
+      );
+      await page.evaluate(async (hiddenKey) => {
+        const repository = await import("/src/repository.ts");
+        const current = await repository.loadActive();
+        await repository.save({
+          ...current,
+          hiddenSchoology: [hiddenKey],
+        });
+      }, sem1OnlyKey);
+      await page.reload();
+      await page.locator(".courses").waitFor();
+      assert.equal(
+        await page.locator(".courses .course").filter({ hasText: sem1OnlyTitle }).count(),
+        0,
+      );
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page
+        .locator(".hidden-course")
+        .filter({ hasText: sem1OnlyTitle })
+        .waitFor();
     },
     async () => false,
   );

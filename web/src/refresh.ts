@@ -463,8 +463,14 @@ export async function readSnapshotWithCooldown(
       }
       parsed = parsed.filter((course) => {
         const old = previousCourses.get(course.id)?.course;
-        return course.fields.schedule_only !== "true" || !old ||
-          (!old.history.length && !old.assignments.some(graded));
+        return (
+          course.fields.schedule_only !== "true" ||
+          !old ||
+          (old.grade.percent === undefined &&
+            !old.grade.letter &&
+            !old.history.length &&
+            !old.assignments.some(graded))
+        );
       });
       entry.courses = parsed;
       sources.push(...parsed);

@@ -1,6 +1,7 @@
 import { openDB } from "idb";
 import {
   emptyState,
+  hasSavedGrades,
   courseOrder,
   isPortalCourseID,
   isSchoology,
@@ -1061,7 +1062,7 @@ export function canReadCache(
 ) {
   return (
     !!state.account &&
-    state.courses.length > 0 &&
+    hasSavedGrades(state) &&
     validReceipt(receipt, state.account, now)
   );
 }

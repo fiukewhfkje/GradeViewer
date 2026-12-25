@@ -20,13 +20,20 @@ export function campusSelected(
 
 export function workspaceCourses(state: SavedState) {
   const selected = state.campusSelected && new Set(state.campusSelected);
-  return state.courses.filter((c) =>
-    state.primaryLms === "carmen"
-      ? c.fields.provider === "carmen"
-      : c.fields.provider !== "carmen" &&
-        (c.fields.provider !== "campus" || campusSelected(c, selected)) &&
-        !schoologyHidden(c, state.hiddenSchoology),
+  if (state.primaryLms === "carmen")
+    return state.courses.filter((c) => c.fields.provider === "carmen");
+  const active = state.courses.filter(
+    (c) =>
+      c.fields.provider !== "carmen" &&
+      (c.fields.provider !== "campus" || campusSelected(c, selected)) &&
+      !schoologyHidden(c, state.hiddenSchoology),
   );
+  if (!state.archivedSchoology?.length) return active;
+  const activeIds = new Set(active.map((c) => c.id));
+  const archived = state.archivedSchoology.filter(
+    (c) => !activeIds.has(c.id) && !schoologyHidden(c, state.hiddenSchoology),
+  );
+  return archived.length ? [...active, ...archived] : active;
 }
 
 export function parseVisibility(value: unknown): SchoologyVisibility {
