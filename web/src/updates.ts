@@ -109,7 +109,7 @@ export function updateMessage(
   if (![current, deployed.version].every((v) => releaseVersion.test(v)))
     throw new Error("Invalid update information.");
   if (ready)
-    return "Update ready. Save any open changes, then choose Update now.";
+    return "Updated automatically. This window will use the new version next time it opens.";
   const setup =
     deployed.automation === "missing"
       ? " Automatic updates need a one-time setup repair. See the setup guide."
@@ -160,57 +160,6 @@ export async function readInstallation(
     throw new Error("Deployment information unavailable.");
   return value;
 }
-export async function activateAppUpdate(
-  worker: ServiceWorker,
-  reload: () => void,
-  container = typeof navigator !== "undefined"
-    ? navigator.serviceWorker
-    : undefined,
-  canReload?: () => boolean,
-) {
-  if (worker.state !== "activated")
-    await new Promise<void>((resolve, reject) => {
-      const finish = (error?: Error) => {
-        clearTimeout(timer);
-        worker.removeEventListener("statechange", changed);
-        error ? reject(error) : resolve();
-      };
-      const changed = () => {
-        if (worker.state === "activated") finish();
-        if (worker.state === "redundant")
-          finish(new Error("Update activation failed."));
-      };
-      const timer = setTimeout(
-        () => finish(new Error("Update activation timed out.")),
-        20000,
-      );
-      worker.addEventListener("statechange", changed);
-      worker.postMessage({ type: "ACTIVATE" });
-      changed();
-    });
-
-  if (container && container.controller !== worker)
-    await new Promise<void>((resolve, reject) => {
-      const finish = (error?: Error) => {
-        clearTimeout(timer);
-        container.removeEventListener("controllerchange", changed);
-        error ? reject(error) : resolve();
-      };
-      const changed = () => {
-        if (container.controller === worker) finish();
-      };
-      const timer = setTimeout(
-        () => finish(new Error("Update takeover timed out.")),
-        20000,
-      );
-      container.addEventListener("controllerchange", changed);
-      changed();
-    });
-  if (canReload && !canReload())
-    throw new Error("Update activation postponed.");
-  reload();
-}
-
 export async function isNewAppShell(
   worker: ServiceWorker,
   signal?: AbortSignal,
@@ -306,6 +255,12 @@ export async function checkForAppUpdate(
       changed();
     });
   if (registration.waiting) return registration.waiting;
+  if (
+    worker &&
+    ["installed", "activating", "activated"].includes(worker.state) &&
+    (!pageBuild() || (await isNewAppShell(worker, signal)))
+  )
+    return worker;
   const controller = container?.controller;
   if (
     controller &&

@@ -117,7 +117,6 @@ import {
   checkForAppUpdate,
   cleanupAppCaches,
   readOfficialRelease,
-  activateAppUpdate,
   isNewAppShell,
   readInstallation,
   updateMessage as describeUpdate,
@@ -134,7 +133,6 @@ import { GitHubUpdateDialog } from "./GitHubUpdateDialog";
 import { synchronizeVisibility } from "./course-visibility";
 import { PullRefresh } from "./PullRefresh";
 import {
-  CountdownSeconds,
   Grade,
   Menu,
   PeriodPills,
@@ -259,7 +257,6 @@ export default function App({
     [visibilityError, setVisibilityError] = useState(""),
     [deadline, setDeadline] = useState(0),
     [refreshRetry, setRefreshRetry] = useState<RefreshRetry>(),
-    [retryRunning, setRetryRunning] = useState(false),
     [retryingStatus, setRetryingStatus] = useState(false),
     [selected, setSelectedCourse] = useState<string>(),
     [view, setView] = useState<"detail" | "assignments">("detail"),
@@ -285,10 +282,8 @@ export default function App({
     [copied, setCopied] = useState(false),
     [siteCopyMessage, setSiteCopyMessage] = useState(""),
     [update, setUpdate] = useState<ServiceWorker>(),
-    [updateProblem, setUpdateProblem] = useState(""),
     [checkingUpdate, setCheckingUpdate] = useState(false),
     [switchingLms, setSwitchingLms] = useState(false),
-    [applyingUpdate, setApplyingUpdate] = useState(false),
     [updateMessage, setUpdateMessage] = useState(""),
     [updateWorkflowUrl, setUpdateWorkflowUrl] = useState<string>(),
     [githubUpdate, setGitHubUpdate] = useState<{
@@ -319,10 +314,6 @@ export default function App({
   const appearance = useAppearance();
   const desktopInstall = matchMedia("(pointer: fine)").matches;
   const flight = useRef<Promise<void> | undefined>(undefined),
-    pendingSaves = useRef(0),
-    saveWaiters = useRef<(() => void)[]>([]),
-    saveFailed = useRef(false),
-    applyingUpdateRef = useRef(false),
     channel = useRef<BroadcastChannel | undefined>(undefined),
     cacheGeneration = useRef(0),
     updateCheckInFlight = useRef<number>(undefined),
@@ -347,13 +338,7 @@ export default function App({
     pendingQuarterExit =
       useRef<ReturnType<typeof measureFeedbackExit>>(undefined),
     campusWindow = useRef<Window | null>(null),
-    carmenWindow = useRef<Window | null>(null),
-    modalRef = useRef(modal),
-    finalOpenRef = useRef(finalOpen),
-    changingPasswordRef = useRef(changingPassword);
-  modalRef.current = modal;
-  finalOpenRef.current = finalOpen;
-  changingPasswordRef.current = changingPassword;
+    carmenWindow = useRef<Window | null>(null);
   const previousNavigation = useRef<
     | { tab: string; selected?: string; view: string }
     | undefined
@@ -507,16 +492,12 @@ export default function App({
     }
   }
   function dismissScoreDialog() {
-    saveFailed.current = false;
     setModal(undefined);
   }
   function invalidateRefresh() {
     cacheGeneration.current++;
     flight.current = undefined;
-    setRetryRunning(false);
     setBusy(false);
-    applyingUpdateRef.current = false;
-    setApplyingUpdate(false);
     setCheckingUpdate(false);
     setUpdatingCopy(undefined);
   }
@@ -649,7 +630,6 @@ export default function App({
     verifySession = false,
   ) {
     if (flight.current) return flight.current;
-    if (applyingUpdateRef.current) return;
     const queuedAt = Date.now();
     const operation = cacheGeneration.current;
     const current = () => operation === cacheGeneration.current;
@@ -874,8 +854,12 @@ export default function App({
           latest.courses.length &&
           latest.courses.every((c) => c.fetched >= queuedAt)
         ) {
-          if (await publishVerified(s, generation, current, true))
+          if (await publishVerified(s, generation, current, true)) {
             setError(undefined);
+            setDeadline(
+              Math.max(s.cooldown ?? 0, s.refreshAvailableAt ?? 0),
+            );
+          }
           return;
         }
         let schoologyError:
@@ -915,7 +899,6 @@ export default function App({
               if (onlineAndVisible()) {
                 retryClaimed = true;
                 setRefreshRetry({ ...retry, phase: "attempted" });
-                setRetryRunning(true);
               } else {
                 await repository.releaseRetry(s.account, retry.due, generation);
               }
@@ -1053,7 +1036,10 @@ export default function App({
               ? Date.now() + rateLimit.retryAfter * 1000
               : baseStatus.cooldown
             : portalOnly || deferSchoology
-              ? baseStatus.cooldown
+              ? Math.max(
+                  baseStatus.cooldown ?? 0,
+                  baseStatus.refreshAvailableAt ?? 0,
+                ) || undefined
               : schoologyCooldown;
         if (credentials || latest.account !== next.account)
           await receiveVisibility(next, baseStatus);
@@ -1119,7 +1105,6 @@ export default function App({
       : run();
     task = work.then(() => {}).finally(() => {
       if (flight.current !== task) return;
-      setRetryRunning(false);
       setBusy(false);
       flight.current = undefined;
     });
@@ -1201,6 +1186,9 @@ export default function App({
               (event.data === "saved" || saved.courses.length > 0),
           )
         ) {
+          setDeadline(
+            Math.max(remote.cooldown ?? 0, remote.refreshAvailableAt ?? 0),
+          );
           setRefreshRetry(
             retry?.account === remote.account ? retry : undefined,
           );
@@ -1496,19 +1484,27 @@ export default function App({
     const timer = setTimeout(() => setCopied(false), 2500);
     return () => clearTimeout(timer);
   }, [copied]);
+  const refreshBlockedUntil = Math.max(
+    deadline,
+    refreshRetry?.phase === "waiting" ? refreshRetry.due : 0,
+  );
   useEffect(() => {
-    if (!deadline) return;
-    const remaining = deadline - Date.now();
+    if (!refreshBlockedUntil) return;
+    const remaining = refreshBlockedUntil - Date.now();
     if (remaining <= 0) {
-      setDeadline(0);
+      if (deadline) setDeadline(0);
       return;
     }
-    const timer = setTimeout(
-      () => setDeadline(0),
-      Math.min(remaining, 2_147_000_000),
-    );
+    const timer = setTimeout(() => {
+      setDeadline((current) => (current <= Date.now() ? 0 : current));
+      setRefreshRetry((current) =>
+        current && current.phase === "waiting" && current.due <= Date.now()
+          ? { ...current }
+          : current,
+      );
+    }, Math.min(remaining, 2_147_000_000));
     return () => clearTimeout(timer);
-  }, [deadline]);
+  }, [refreshBlockedUntil, deadline]);
   useEffect(() => {
     if (
       !refreshRetry ||
@@ -1549,7 +1545,6 @@ export default function App({
   ) {
     const operation = cacheGeneration.current;
     const account = stateRef.current.account;
-    pendingSaves.current++;
     try {
       const generation = await repository.generation();
       await flight.current?.catch(() => {});
@@ -1561,18 +1556,12 @@ export default function App({
       beforeApply?.();
       apply(saved);
       broadcast("local");
-      saveFailed.current = false;
       return true;
     } catch (e) {
       if (operation === cacheGeneration.current) {
-        saveFailed.current = true;
         if (!dialog) setError(requestFeedback(e));
       }
       return false;
-    } finally {
-      pendingSaves.current--;
-      if (pendingSaves.current === 0 && saveWaiters.current.length > 0)
-        for (const resolve of saveWaiters.current.splice(0)) resolve();
     }
   }
   const saveDublinGpa = useCallback(
@@ -1719,7 +1708,6 @@ export default function App({
   ) {
     if (visibilitySaving) return;
     setVisibilitySaving(true);
-    pendingSaves.current++;
     setVisibilityError("");
     try {
       const local = stateRef.current;
@@ -1767,19 +1755,33 @@ export default function App({
         "Couldn’t sync this change. Connect and try again; your existing choices are retained.",
       );
     } finally {
-      pendingSaves.current--;
-      if (pendingSaves.current === 0 && saveWaiters.current.length > 0)
-        for (const resolve of saveWaiters.current.splice(0)) resolve();
       setVisibilitySaving(false);
     }
   }
+  const archivedByPhysical = useMemo(() => {
+    const map = new Map<string, Course[]>();
+    for (const c of state.archivedSchoology ?? []) {
+      if (schoologyHidden(c, state.hiddenSchoology)) continue;
+      const key = physicalKey(c);
+      const list = map.get(key);
+      if (list) list.push(c);
+      else map.set(key, [c]);
+    }
+    return map;
+  }, [state.archivedSchoology, state.hiddenSchoology]);
   const original = workspaceCourses.find((c) => c.id === selected);
   const selectedPeriod =
     period && original
       ? workspaceCourses.find(
           (c) => c.id === period && physicalKey(c) === physicalKey(original),
-        )
+        ) ??
+        archivedByPhysical
+          .get(physicalKey(original))
+          ?.find((c) => c.id === period)
       : undefined;
+  const selectedPeriodArchived = Boolean(
+    selectedPeriod && !workspaceCourses.some((c) => c.id === selectedPeriod.id),
+  );
   const course = view === "detail" ? original : selectedPeriod;
   const activeSiblings = useMemo(
     () =>
@@ -1788,21 +1790,34 @@ export default function App({
         : state.courses,
     [course, coursesByPhysical, state.courses],
   );
+  const periodSiblings = useMemo(() => {
+    if (!original) return activeSiblings;
+    const archived = archivedByPhysical.get(physicalKey(original));
+    return archived?.length ? [...activeSiblings, ...archived] : activeSiblings;
+  }, [original, activeSiblings, archivedByPhysical]);
+  const summarySiblings = selectedPeriodArchived
+    ? periodSiblings
+    : activeSiblings;
   const courseGrades = useMemo(
     () =>
-      course && projectCourse(course, state.scenarios, activeSiblings),
-    [course, state.scenarios, activeSiblings],
+      course &&
+      projectCourse(
+        course,
+        selectedPeriodArchived ? {} : state.scenarios,
+        summarySiblings,
+      ),
+    [course, selectedPeriodArchived, state.scenarios, summarySiblings],
   );
   const activeCourseSummary = useMemo(
     () =>
       course
         ? {
             scope: descriptor(course),
-            est: estimateQuarter(course, activeSiblings),
-            age: updateAge(latestGradeUpdate(course, activeSiblings)),
+            est: estimateQuarter(course, summarySiblings),
+            age: updateAge(latestGradeUpdate(course, summarySiblings)),
           }
         : undefined,
-    [course, activeSiblings],
+    [course, summarySiblings],
   );
   const modalCourse =
     modal &&
@@ -1893,34 +1908,35 @@ export default function App({
     readOnly = false,
     subset?: Assignment[],
   ) {
-    const s = scenario(c),
+    const s = readOnly ? emptyScenario() : scenario(c),
       addedIDs = new Set(readOnly ? [] : s.added.map((a) => a.id)),
       rows =
         subset ??
         (readOnly
-          ? c.assignments
+          ? c.assignments.filter((a) => !c.removed.includes(a.id))
           : [
               ...s.added,
               ...c.assignments.filter((a) => !c.removed.includes(a.id)),
             ]),
       added = rows.filter((a) => addedIDs.has(a.id)).reverse(),
       actual = rows.filter((a) => !addedIDs.has(a.id)),
-      items = readOnly
-        ? recent(rows)
-        : all
-          ? [
-              ...added,
-              ...recent(actual),
-              ...actual
-                .filter((a) => !graded(a) && hasTitle(a))
-                .sort(
-                  (a, b) =>
-                    (a.due ?? Infinity) - (b.due ?? Infinity) ||
-                    a.title.localeCompare(b.title) ||
-                    a.id.localeCompare(b.id),
-                ),
-            ]
-          : [...added, ...recent(actual)].slice(0, 5);
+      items =
+        readOnly && !subset
+          ? recent(rows)
+          : all
+            ? [
+                ...added,
+                ...recent(actual),
+                ...actual
+                  .filter((a) => !graded(a) && hasTitle(a))
+                  .sort(
+                    (a, b) =>
+                      (a.due ?? Infinity) - (b.due ?? Infinity) ||
+                      a.title.localeCompare(b.title) ||
+                      a.id.localeCompare(b.id),
+                  ),
+              ]
+            : [...added, ...recent(actual)].slice(0, 5);
     return items.length ? (
       <div className="rows">
         {items.map((a) => {
@@ -2056,20 +2072,20 @@ export default function App({
       </div>
     ) : (
       <p className="muted">
-        {readOnly
-          ? "No graded exam assignments."
-          : subset
-            ? "No assignments yet."
+        {subset
+          ? "No assignments yet."
+          : readOnly
+            ? "No graded exam assignments."
             : `No ${all ? "assignments" : "graded assignments"} in this period.`}
       </p>
     );
   }
-  function groupedAssignments(c: Course) {
+  function groupedAssignments(c: Course, readOnly = false) {
     const assignments = [
       ...c.assignments.filter(
         (a) => !c.removed.includes(a.id) && (graded(a) || hasTitle(a)),
       ),
-      ...scenario(c).added,
+      ...(readOnly ? [] : scenario(c).added),
     ];
     const { weights, total } = configuredCategoryWeights(c);
     const groups: {
@@ -2150,7 +2166,7 @@ export default function App({
                   />
                 )}
               </button>
-              {group.add && (
+              {!readOnly && group.add && (
                 <button
                   type="button"
                   className="icon category-add"
@@ -2179,7 +2195,7 @@ export default function App({
               inert={phase === "closing"}
             >
               <div className="disclosure-body">
-                {phase && list(c, true, false, group.rows)}
+                {phase && list(c, true, readOnly, group.rows)}
               </div>
             </div>
             <div className="disclosure-surface" aria-hidden="true">
@@ -2286,7 +2302,7 @@ export default function App({
             <RotateCcw size={15} aria-hidden="true" />
             Reset All Changes
           </button>
-          {!!c.removed.length && (
+          {!selectedPeriodArchived && !!c.removed.length && (
             <button onClick={() => changeRemoved(c, () => [])}>
               <ArchiveRestore size={15} aria-hidden="true" />
               Restore Removed Assignments
@@ -2372,84 +2388,6 @@ export default function App({
       </>
     );
   }
-  const hasOpenEdits = () =>
-    !!modalRef.current ||
-    finalOpenRef.current ||
-    changingPasswordRef.current ||
-    saveFailed.current ||
-    !!document.querySelector(
-      ".setup-guide, .github-update-dialog, form[data-dirty='true'], .gpa-shell[data-dirty='true']",
-    );
-  const waitForActiveWork = async () => {
-    while (flight.current || pendingSaves.current > 0) {
-      if (flight.current) await flight.current.catch(() => {});
-      if (pendingSaves.current > 0)
-        await new Promise<void>((resolve) => {
-          saveWaiters.current.push(resolve);
-        });
-    }
-  };
-  async function activateUpdate() {
-    if (
-      !update ||
-      applyingUpdateRef.current ||
-      modalRef.current ||
-      finalOpenRef.current ||
-      changingPasswordRef.current
-    )
-      return;
-    if (hasOpenEdits()) {
-      setUpdateProblem("Save or close your open changes before updating.");
-      return;
-    }
-    const operation = cacheGeneration.current;
-    applyingUpdateRef.current = true;
-    setUpdateProblem("");
-    setApplyingUpdate(true);
-    try {
-      await waitForActiveWork();
-      if (operation !== cacheGeneration.current) return;
-      if (hasOpenEdits()) {
-        setUpdateProblem("Save or close your open changes before updating.");
-        applyingUpdateRef.current = false;
-        setApplyingUpdate(false);
-        return;
-      }
-      await activateAppUpdate(
-        update,
-        () => location.reload(),
-        undefined,
-        () => !hasOpenEdits() && !flight.current && !pendingSaves.current,
-      );
-    } catch (e) {
-      if (operation !== cacheGeneration.current) return;
-      if (e instanceof Error && e.message === "Update activation postponed.") {
-        if (!hasOpenEdits()) {
-          await waitForActiveWork();
-          if (operation !== cacheGeneration.current) return;
-          if (!hasOpenEdits()) {
-            location.reload();
-            return;
-          }
-        }
-        setUpdateProblem("Save or close your open changes before updating.");
-        applyingUpdateRef.current = false;
-        setApplyingUpdate(false);
-        return;
-      }
-      setUpdateProblem(
-        "The update could not activate. Your data is retained. Check again and retry.",
-      );
-      applyingUpdateRef.current = false;
-      setApplyingUpdate(false);
-      if (update.state === "redundant") {
-        setUpdate(undefined);
-        setUpdateMessage(
-          "The update could not activate. Check again and retry.",
-        );
-      }
-    }
-  }
   function setUpdateDispatch(dispatch: UpdateDispatchInfo) {
     setStatus((current) => current?.authenticated ? { ...current, updateDispatch: dispatch } : current);
   }
@@ -2460,12 +2398,15 @@ export default function App({
     setCheckingUpdate(true);
     setUpdateMessage("");
     setUpdateWorkflowUrl(undefined);
-    setUpdateProblem("");
     const current = () => operation === cacheGeneration.current;
     // Allow the Worker's ten-second GitHub check to finish before giving up.
-    const deadline = AbortSignal.timeout(12_000);
+    const deadlineController = new AbortController();
+    const deadline = deadlineController.signal;
+    const deadlineTimer = setTimeout(
+      () => deadlineController.abort(new DOMException("Timed out", "TimeoutError")),
+      12_000,
+    );
     try {
-      if (!navigator.onLine) throw new RequestError("networkUnavailable");
       const shell = navigator.serviceWorker
         ?.getRegistration()
         .then((registration) => registration && checkForAppUpdate(registration))
@@ -2484,14 +2425,20 @@ export default function App({
       const transientFailure = (error: unknown) =>
         isOffline(error) ||
         error instanceof TypeError ||
+        error instanceof SyntaxError ||
+        (error instanceof DOMException && error.name === "TimeoutError") ||
         (error instanceof RequestError &&
-          (error.code === "releaseCheckUnavailable" ||
+          (error.code === "invalidResponse" ||
+            error.code === "releaseCheckUnavailable" ||
             error.code === "requestFailed" ||
             (error.status !== undefined && error.status >= 500))) ||
         (error instanceof Error &&
           error.message === "Deployment information unavailable.");
       const loadMetadata = async () => {
         let savedDeployment: Installation | undefined;
+        let savedOfficial:
+          | { channel: Installation["channel"]; value: OfficialRelease }
+          | undefined;
         let lastDeployed: PromiseSettledResult<Installation> = {
           status: "rejected",
           reason: new Error("Deployment information unavailable."),
@@ -2500,21 +2447,38 @@ export default function App({
           status: "rejected",
           reason: new RequestError("releaseCheckUnavailable"),
         };
-        const delays = [450, 900];
+        const delays = [450, 900, 1800, 3000];
         for (let attempt = 0; attempt <= delays.length; attempt++) {
           const deployment = savedDeployment
             ? Promise.resolve(savedDeployment)
             : readInstallation(deadline);
+          const canReuseOfficial =
+            savedOfficial !== undefined &&
+            savedDeployment !== undefined &&
+            savedOfficial.channel === savedDeployment.channel;
           const [deployed, official] = await Promise.allSettled([
             deployment,
-            readOfficialRelease(installation, deployment, (path) =>
-              api<OfficialRelease>(path, undefined, deadline),
-            ),
+            canReuseOfficial
+              ? Promise.resolve(savedOfficial!.value)
+              : readOfficialRelease(
+                  savedDeployment ?? installation,
+                  deployment,
+                  (path) => api<OfficialRelease>(path, undefined, deadline),
+                ),
           ]);
           if (deployed.status === "fulfilled") {
             savedDeployment = deployed.value;
             lastDeployed = deployed;
           } else lastDeployed = deployed;
+          if (official.status === "fulfilled") {
+            savedOfficial = {
+              channel:
+                deployed.status === "fulfilled"
+                  ? deployed.value.channel
+                  : (savedDeployment ?? installation)?.channel,
+              value: official.value,
+            };
+          }
           lastOfficial = official;
           const retryDeployment =
             deployed.status === "rejected" && transientFailure(deployed.reason);
@@ -2527,12 +2491,11 @@ export default function App({
             attempt === delays.length ||
             (!retryDeployment && !retryOfficial) ||
             !current() ||
-            !navigator.onLine ||
             deadline.aborted
           )
             break;
           await waitSignal(delays[attempt]);
-          if (!current() || !navigator.onLine || deadline.aborted) break;
+          if (!current() || deadline.aborted) break;
         }
         return [lastDeployed, lastOfficial] as const;
       };
@@ -2672,13 +2635,14 @@ export default function App({
       setUpdateMessage(
         deadline.aborted
           ? "The update check timed out. Try again."
-          : isOffline(error)
+          : isOffline(error) || error instanceof TypeError
             ? "Couldn’t check for updates. Try again later."
             : error instanceof RequestError && error.code === "releaseCheckUnavailable"
               ? "Couldn’t check official releases right now. Try again later."
               : "Couldn’t verify update information. Try again later.",
       );
     } finally {
+      clearTimeout(deadlineTimer);
       if (current()) {
         updateCheckInFlight.current = undefined;
         setCheckingUpdate(false);
@@ -2712,6 +2676,7 @@ export default function App({
           ),
         ),
         metadata: undefined,
+        archivedSchoology: undefined,
         gpa: undefined,
         hiddenSchoology: undefined,
         schoologyVisibility: undefined,
@@ -2809,7 +2774,7 @@ export default function App({
       appearance.reducedMotion
     )
       return;
-    const options = original ? assignmentPeriods(original, activeSiblings) : [];
+    const options = original ? assignmentPeriods(original, periodSiblings) : [];
     const index = (id?: string) => options.findIndex((item) => item.id === id);
     const offset = index(period) > index(previous.period) ? 14 : -14;
     const animation = body.animate(
@@ -2853,7 +2818,7 @@ export default function App({
     updatingCopy.account === status.account
       ? updatingCopy
       : undefined;
-  const updateBusy = checkingUpdate || applyingUpdate || !!updateProgress;
+  const updateBusy = checkingUpdate || !!updateProgress;
   const githubUpdates = status?.updateDispatch?.github;
   const canConnectSetupUpdates =
     !!githubUpdates &&
@@ -2975,11 +2940,6 @@ export default function App({
   const gradesHome = tab === "grades" && !selected && gradesReady;
   const offline = error?.tone === "offline" || !online;
   const offlineGrades = offline && tab === "grades";
-  const cooldown =
-    !offlineGrades &&
-    (error?.tone === "cooldown" ||
-      retryRunning ||
-      (!!refreshRetry && !usingCarmen));
   const showRetry = !setupOpen && gradesReady && tab === "grades";
   const cachedSchoology =
     cachedUnlocked &&
@@ -3028,7 +2988,8 @@ export default function App({
     !busy &&
     !locked &&
     (!!status?.connected || cachedUnlocked) &&
-    (usingCarmen || deadline <= Date.now());
+    (usingCarmen || (deadline <= Date.now() &&
+      !(refreshRetry?.phase === "waiting" && refreshRetry.due > Date.now())));
   async function retrySavedGrades() {
     if (!canRefresh || flight.current) return;
     setRetryingStatus(true);
@@ -3041,52 +3002,16 @@ export default function App({
       setRetryingStatus(false);
     }
   }
-  const refreshStrip = (cooldown ||
-    (showRetry && (offline || error || retryingStatus))) && (
-    <div
-      className={
-        cooldown
-          ? "refresh-status cooldown"
-          : offline
-            ? "refresh-status offline"
-            : "refresh-status"
-      }
-      role="status"
-      data-refresh-retry={cooldown || undefined}
-    >
-      {cooldown ? (
-        <Clock size={16} aria-hidden="true" />
-      ) : (
-        offline && <WifiOff size={16} aria-hidden="true" />
-      )}
+  const refreshStrip = showRetry &&
+    (offline || (error && error.tone !== "cooldown") || retryingStatus) && (
+    <div className={offline ? "refresh-status offline" : "refresh-status"} role="status">
+      {offline && <WifiOff size={16} aria-hidden="true" />}
       <span>
-        {cooldown ? (
-          retryRunning ? (
-            "Checking Schoology for fresh grades…"
-          ) : refreshRetry?.phase === "waiting" ? (
-            <>
-              Schoology is busy — refreshing automatically in{" "}
-              <CountdownSeconds until={refreshRetry.due} />
-              s. Saved grades stay visible.
-            </>
-          ) : refreshRetry?.phase === "attempted" ? (
-            "Automatic Schoology refresh already started. Saved grades stay visible."
-          ) : refreshRetry?.phase === "failed" ? (
-            "Schoology is still busy. Auto-retry paused — use Retry in a moment."
-          ) : (
-            "Schoology is busy. Saved grades stay visible."
-          )
-        ) : error?.tone === "portal-offline" && !offline ? (
-          error.message
-        ) : (
-          "Showing saved grades."
-        )}
+        {error?.tone === "portal-offline" && !offline
+          ? error.message
+          : "Showing saved grades."}
       </span>
-      {showRetry &&
-        (!cooldown &&
-        !retryingStatus &&
-        !offline &&
-        !usingCarmen &&
+      {!retryingStatus && !offline && !usingCarmen &&
         schoologyHealth === "reconnect" ? (
           <button
             onClick={() => {
@@ -3105,7 +3030,7 @@ export default function App({
           >
             Retry
           </button>
-        ))}
+        )}
     </div>
   );
   async function refreshStatus() {
@@ -3121,7 +3046,10 @@ export default function App({
       return;
     }
     await receiveVisibility(saved, remote);
-    await publishVerified(remote, generation, eligible);
+    if (await publishVerified(remote, generation, eligible))
+      setDeadline(
+        Math.max(remote.cooldown ?? 0, remote.refreshAvailableAt ?? 0),
+      );
   }
   async function saveCampusSelection(selected: string[]) {
     const operation = cacheGeneration.current;
@@ -3234,25 +3162,6 @@ export default function App({
       </div>
     </PortalConnection>
   );
-  const updateNotice = update && tab !== "profile" && (
-    <aside className="update" aria-label="App update">
-      <strong>{applyingUpdate ? "Installing…" : "Update ready"}</strong>
-      <button
-        aria-label="Reload to update"
-        aria-busy={applyingUpdate}
-        disabled={applyingUpdate || !!modal || finalOpen}
-        onClick={activateUpdate}
-      >
-        <RefreshIcon size={16} loading={applyingUpdate} />
-        {applyingUpdate ? "Updating…" : "Reload"}
-      </button>
-      {updateProblem && (
-        <p className="update-result" role="status">
-          {updateProblem}
-        </p>
-      )}
-    </aside>
-  );
   if (locked && status?.needsPassword) {
     return (
       <div className="onboarding-screen app-scroll" ref={app}>
@@ -3336,7 +3245,6 @@ export default function App({
                 {!compact && closeButton}
                 {!selected && (
                   <div className="header-actions">
-                    {gradesHome && updateNotice}
                     {gradesHome &&
                       (!usingCarmen ? (
                         <GpaSummary
@@ -3371,7 +3279,6 @@ export default function App({
                   </div>
                 )}
               </header>
-              {!gradesHome && updateNotice}
               {error?.tone === "error" && !offlineGrades && (
                   <p role="alert" className="notice error">
                     {error.message}
@@ -3742,43 +3649,24 @@ export default function App({
                                 )}
                               </span>
                               <div className="app-update-copy">
-                                <button
-                                  className="update-action"
-                                  aria-disabled={updateBusy || !!modal}
-                                  onClick={(event) => {
-                                    if (
-                                      event.currentTarget.getAttribute(
-                                        "aria-disabled",
-                                      ) === "true"
-                                    )
-                                      return;
-                                    if (update) void activateUpdate();
-                                    else void checkUpdates();
-                                  }}
-                                  aria-busy={updateBusy}
-                                  aria-label={
-                                    update
-                                      ? "Update now"
-                                      : updateProgress
-                                        ? "Preparing update"
-                                        : "Check for updates"
-                                  }
-                                >
-                                  {update
-                                    ? "Update now"
-                                    : updateProgress
-                                      ? "Preparing"
-                                      : "Check"}
-                                </button>
-                                <strong>
-                                  {update ? "Update ready" : "App updates"}
-                                </strong>
+                                {!update && (
+                                  <button
+                                    className="update-action"
+                                    aria-disabled={updateBusy || !!modal}
+                                    onClick={() => {
+                                      if (!updateBusy && !modal) void checkUpdates();
+                                    }}
+                                    aria-busy={updateBusy}
+                                    aria-label={updateProgress ? "Preparing update" : "Check for updates"}
+                                  >
+                                    {updateProgress ? "Preparing" : "Check"}
+                                  </button>
+                                )}
+                                <strong>App updates</strong>
                                 <div className="update-feedback">
                                   <p className="update-result" role="status">
-                                    {applyingUpdate
-                                      ? "Installing your update…"
-                                      : update
-                                        ? updateProblem || "Reload to install."
+                                    {update
+                                      ? "Updated automatically. This window will use the new version next time it opens."
                                         : checkingUpdate
                                           ? "Checking for updates…"
                                           : updateProgress
@@ -3886,15 +3774,9 @@ export default function App({
                               ? "Your saved data is retained. Retry or check your connection in Settings."
                               : "Retry to load grades or check your connection in Settings."}
                         </p>
-                        {deadline > Date.now() && (
-                          <p>
-                            Retry available in{" "}
-                            <CountdownSeconds until={deadline} />s
-                          </p>
-                        )}
                         <button
                           className="primary"
-                          disabled={deadline > Date.now()}
+                          disabled={!(locked && status) && deadline > Date.now()}
                           onClick={() => {
                             if (locked && status) {
                               nextFocus.current = 'input[name="password"]';
@@ -3989,7 +3871,7 @@ export default function App({
                     <PeriodPills
                       periods={assignmentPeriods(
                         original ?? course,
-                        activeSiblings,
+                        periodSiblings,
                       )}
                       active={course.id}
                       select={(id) => {
@@ -4000,8 +3882,8 @@ export default function App({
                     />
                     <div className="quarter-body" ref={quarterBody}>
                       {summary(course, true, courseGrades)}
-                      {groupedAssignments(course)}
-                      {exams(course, activeSiblings).map((exam) => (
+                      {groupedAssignments(course, selectedPeriodArchived)}
+                      {exams(course, periodSiblings).map((exam) => (
                         <section key={exam.id}>
                           <div className="section-heading">
                             <h2>Exam</h2>
@@ -4127,7 +4009,6 @@ export default function App({
           busy={busy}
           connection={
             <>
-              {cooldown && refreshStrip}
               {schoologyForm}
             </>
           }

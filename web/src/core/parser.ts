@@ -354,6 +354,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
       ids.add(id);
     }
   }
+  const reportedCount = periods.length;
   for (const m of p.periods) {
     const id = nonempty(m.id);
     if (id && !ids.has("p" + id)) {
@@ -361,7 +362,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
       ids.add("p" + id);
     }
   }
-  return periods.map((period) => {
+  return periods.map((period, index) => {
     const id = nonempty(period.period_id);
     if (!id) throw new ProviderError("malformed");
     const final = finals.find((r) => nonempty(r.period_id) === id),
@@ -377,6 +378,7 @@ export function parseSection(p: SectionPayload): SourceCourse[] {
       section_id: sectionID,
       grade_section_id: p.owner,
       period_id: id,
+      ...(index >= reportedCount && { schedule_only: "true" }),
       course_name:
         nonempty(p.section.course_title) ??
         nonempty(p.section.section_title) ??

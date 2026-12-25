@@ -23,6 +23,7 @@ describe("complete snapshot and cache integration", () => {
     changedGrades = false,
     cookie = "",
     omitBulkOwner = false,
+    omitPeriod = false,
     slow = false,
     redirects = false,
     large = false,
@@ -44,7 +45,7 @@ describe("complete snapshot and cache integration", () => {
     appRequests = [];
     legacyWorker = changedGrades = false;
     cookie = "";
-    omitBulkOwner = false;
+    omitPeriod = omitBulkOwner = false;
     slow = limited = redirects = large = false;
     limitSeconds = 30;
     active = maximumActive = 0;
@@ -62,6 +63,7 @@ describe("complete snapshot and cache integration", () => {
     class RecordingVault extends FixtureVault {
       constructor(ctx: DurableObjectState, env: Env) {
         super(ctx, env);
+        this.schoologyRefillMs = 1;
         const original = this.upstream;
         this.upstream = async (req) => {
           requests++;
@@ -117,6 +119,14 @@ describe("complete snapshot and cache integration", () => {
               metadataCompleted++;
           }
           const url = new URL(req.url);
+          if (omitPeriod && url.pathname.endsWith("/grades")) {
+            const value = await response.json() as {
+              section: { period: unknown[]; final_grade: unknown[] }[];
+            };
+            value.section[0].period.shift();
+            value.section[0].final_grade.shift();
+            return Response.json(value);
+          }
           if (scaledSection && url.pathname.endsWith("/grades")) {
             const value = (await response.json()) as {
               section: {
@@ -518,7 +528,7 @@ describe("complete snapshot and cache integration", () => {
       5,
     );
   });
-  it("defers optional title traversal on returning opens and retries it on manual refresh", async () => {
+  it("defers optional title traversal on returning opens and retries it on manual refresh", { timeout: 25000 }, async () => {
     const cold = await readSnapshot(emptyState(), await status(), {
       key: "fixture",
       secret: "fixture-secret",
@@ -581,7 +591,7 @@ describe("complete snapshot and cache integration", () => {
     expect((await status()).revision).toBe(before.revision);
     expect(await repository.pending()).toBeUndefined();
   });
-  it("reuses only recent server-verified aliases with fresh bulk grades and renews them on manual refresh", async () => {
+  it("reuses only recent server-verified aliases with fresh bulk grades and renews them on manual refresh", { timeout: 15000 }, async () => {
     const cold = await readSnapshot(emptyState(), await status(), {
       key: "fixture-aliases",
       secret: "fixture-secret",
@@ -637,7 +647,7 @@ describe("complete snapshot and cache integration", () => {
     expect(next.scenarios[id].ignored).toEqual(["synthetic"]);
     expect(next.hiddenSchoology).toEqual(latest.hiddenSchoology);
   });
-  it("accepts a verified schema-valid empty account without resurrecting old records", async () => {
+  it("accepts a verified schema-valid empty account without resurrecting old records", { timeout: 15000 }, async () => {
     const cold = await readSnapshot(emptyState(), await status(), {
       key: "fixture",
       secret: "fixture-secret",
@@ -647,7 +657,32 @@ describe("complete snapshot and cache integration", () => {
       secret: "fixture-secret",
     });
     expect(next.courses).toEqual([]);
+    expect(next.archivedSchoology).toEqual(cold.courses);
+    const again = await readSnapshot(next, await status());
+    expect(again.archivedSchoology).toEqual(cold.courses);
+    expect(repository.schoologyState(again, "different").archivedSchoology).toBeUndefined();
+    const saved = cold.courses.find((c) => c.history.length)!;
+    const restored = await readSnapshot(again, await status(), {
+      key: "fixture", secret: "fixture-secret",
+    });
+    expect(restored.archivedSchoology).toBeUndefined();
+    expect(restored.courses.find((c) => c.id === saved.id)?.history)
+      .toEqual(saved.history);
     expect((await status()).connected).toBe(true);
+  });
+  it("preserves a missing period even when schedule metadata remains and restores its observations", async () => {
+    const cold = await readSnapshot(emptyState(), await status(), {
+      key: "fixture", secret: "fixture-secret",
+    });
+    const course = cold.courses.find((c) => c.id === "schoology:100:p1")!;
+    omitPeriod = true;
+    const partial = await readSnapshot(cold, await status());
+    expect(partial.archivedSchoology).toEqual([course]);
+    expect(partial.courses).toHaveLength(cold.courses.length - 1);
+    omitPeriod = false;
+    const restored = await readSnapshot(partial, await status());
+    expect(restored.archivedSchoology).toBeUndefined();
+    expect(restored.courses.find((c) => c.id === course.id)?.history).toEqual(course.history);
   });
   it("keeps the active grades until the Worker confirms a prepared replacement", async () => {
     const cold = await readSnapshot(emptyState(), await status(), {

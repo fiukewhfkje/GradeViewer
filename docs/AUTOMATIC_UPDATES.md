@@ -26,7 +26,7 @@ The installed workflow is a stable permission boundary. Ordinary releases update
 
 An unchanged installation records a check receipt at most every 28 days to avoid idle-repository schedule expiry without rebuilding daily. Actual Cloudflare failed check runs trigger up to three later source-push retries. Missing/unknown checks are never invented as failures.
 
-The app compares its running version with deployed installation metadata and official stable release metadata from its own Worker. The Worker caches successful checks for 15 minutes per isolate. If GitHub denies or throttles the manifest download, the Worker checks GitHub’s release API for the published stable tag and the expected assets. The signed source is still verified by the update workflow before any writes. Static-only service-worker updates cache before offering activation. Reload requires explicit consent in each tab and blocks while forms or pending saves are open. API responses, credentials and grades never enter the app-shell cache.
+The app compares its running version with deployed installation metadata and official stable release metadata from its own Worker. The Worker caches successful checks for 15 minutes per isolate. If GitHub denies or throttles the manifest download, the Worker checks GitHub’s release API for the published stable tag and the expected assets. The signed source is still verified by the update workflow before any writes. Static-only service-worker updates validate and cache all required assets before activating immediately, while retaining older hashed assets until every open tab has moved to the new build. Open windows never auto-reload and keep their forms and local edits intact; new launches load the updated shell automatically. API responses, credentials and grades never enter the app-shell cache.
 
 ## Optional updates at release time
 
@@ -36,7 +36,7 @@ The GitHub App requests Actions access for the repository you select. Your Worke
 
 **Check** stays disabled during an active check and allows up to twelve seconds for release metadata. Settings shows **Preparing** while GitHub Actions and Cloudflare Builds work. You can keep using GradeViewer during that time. Settings looks for the live deployment every three seconds and checks GitHub progress at most every 15 seconds. This progress check pauses while the app is hidden or offline and stops after four minutes. The deployment can finish after that window.
 
-GradeViewer looks for a deployed app on open, on return to the app, after reconnecting, and once a minute while visible and online. These checks only contact your Worker. **Update ready** appears once the new app is cached. Choose **Update now** to reload. Older copies can run **Actions → Update GradeViewer → Run workflow** in their own GitHub repository to get the new Settings flow.
+GradeViewer looks for a deployed app on open, on return to the app, after reconnecting, and once a minute while visible and online. These checks only contact your Worker. Once the new app is validated and cached, it activates silently for the next launch without reloading open tabs or prompting with **Update now**. Older copies can run **Actions → Update GradeViewer → Run workflow** in their own GitHub repository to get the new Settings flow.
 
 The workflow verifies official release provenance and SHA-256 hashes before updating the copy. Your nightly midnight Eastern updates require no extra setup.
 

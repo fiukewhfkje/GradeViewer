@@ -65,25 +65,25 @@ export function releaseReader(
     if (state.cached && state.cached.until > now()) return state.cached.value;
     if (state.flight) return state.flight;
     state.flight = (async () => {
-      const options = {
+      const requestOptions = () => ({
         headers: {
           Accept: "application/vnd.github+json",
           "User-Agent": "GradeViewer-update-check",
         },
         signal: AbortSignal.timeout(10000),
-      };
+      });
       const response = await upstreamFetch(
         channel === "preview"
           ? `https://api.github.com/repos/${upstream}/releases?per_page=100`
           : `https://github.com/${upstream}/releases/latest/download/manifest.json`,
-        options,
+        requestOptions(),
       );
       if (channel === "stable" && [403, 429].includes(response.status)) {
         void cancelBody(response.body);
         const data = await readUpdateJson(
           await upstreamFetch(
             `https://api.github.com/repos/${upstream}/releases/latest`,
-            options,
+            requestOptions(),
           ),
         );
         const value = officialRelease(data);

@@ -73,6 +73,7 @@ export interface SavedState {
   primaryLms?: "schoology" | "carmen";
   account?: string;
   courses: Course[];
+  archivedSchoology?: Course[];
   campusSelected?: string[];
   hiddenSchoology?: string[];
   schoologyVisibility?: Omit<SchoologyVisibility, "hidden">;

@@ -49,7 +49,7 @@ async function cleanupCaches(build) {
   const clients = await self.clients.matchAll({type:'window',includeUncontrolled:true});
   const live = new Set(clients.map(client=>client?.id));
   for (const id of clientBuilds.keys()) if (!live.has(id)) clientBuilds.delete(id);
-  if (build ? clients.some(client=>clientBuilds.get(client.id)!==BUILD) : clients.length > 1) return;
+  if (build ? clients.some(client=>clientBuilds.get(client.id)!==BUILD) : clients.length > 0) return;
   const keys = await caches.keys();
   if (self.registration.installing || self.registration.waiting) return;
   await Promise.all(keys.filter(key=>key.startsWith('gradeviewer-')&&key!==CACHE).map(key=>caches.delete(key)));
@@ -75,9 +75,8 @@ async function cacheAssets() {
   const cache = await openAppCache();
   await Promise.all(ASSETS.map((path, index) => cache.put(path, responses[index])));
 }
-self.addEventListener('install',event=>event.waitUntil(cacheAssets()));
+self.addEventListener('install',event=>event.waitUntil(cacheAssets().then(()=>self.skipWaiting())));
 self.addEventListener('message',event=>{
-  if(event.data?.type==='ACTIVATE')event.waitUntil(self.skipWaiting());
   if(event.data?.type==='SHELL_INFO')event.ports[0]?.postMessage({build:BUILD});
   if(event.data?.type==='CLEANUP_CACHES' && event.source?.type==='window') {
     const build = event.data.build;

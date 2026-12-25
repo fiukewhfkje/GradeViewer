@@ -13,20 +13,140 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  verify:
+  check:
+    if: github.repository == 'fiukewhfkje/GradeViewer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Typecheck, unit tests, build, Wrangler dry-run, and release package
+        env:
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          log_dir=$(mktemp -d)
+          pids=() titles=()
+          start() {
+            titles+=("$1")
+            shift
+            "$@" > "$log_dir/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+
+          start "TypeScript check" npx tsc --noEmit
+          start "Unit tests" npm test
+          start "Build, Wrangler dry-run, and release package" bash -euo pipefail -c '
+            npm run build
+            npx wrangler deploy --dry-run --outdir .local-test/production
+            npm run release:package
+          '
+
+          failed=0
+          for i in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::${titles[$i]} (exit $status)"
+            cat "$log_dir/$i"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${titles[$i]} failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  chromium:
     if: github.repository == 'fiukewhfkje/GradeViewer'
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, webkit]
+        include:
+          - shard: core
+            groups: grades
+            client_regressions: "1"
+          - shard: updates-portals
+            groups: updates,portals
+            client_regressions: "0"
+          - shard: motion-auth
+            groups: motion,auth
+            client_regressions: "0"
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Resolve Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('./node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Restore Chromium headless shell
+        id: chromium_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      - name: Install Chromium headless shell
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
+        run: npx playwright-core install --only-shell chromium
+      - name: Install missing Chromium system dependencies
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            npx playwright-core install-deps chromium
+          fi
+      - name: Save Chromium headless shell cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 'core' && steps.chromium_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.chromium_cache.outputs.cache-primary-key }}
+      - run: npm run build
+      - name: Run Chromium E2E (${{ matrix.shard }})
+        run: npm run test:e2e:ci
+        env:
+          GRADEVIEWER_BROWSER: chromium
+          GRADEVIEWER_E2E_PROFILE: full
+          GRADEVIEWER_E2E_GROUPS: ${{ matrix.groups }}
+          GRADEVIEWER_CLIENT_REGRESSIONS: ${{ matrix.client_regressions }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: synthetic-browser-chromium-${{ matrix.shard }}
+          path: web/.local-test/e2e*/*.png
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+  webkit:
+    if: github.repository == 'fiukewhfkje/GradeViewer'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core
+            groups: grades,updates,motion
+          - shard: portals-auth
+            groups: portals,auth
     runs-on: ubuntu-latest
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
       options: --ipc=host --init
-    timeout-minutes: 10
-    env:
-      GRADEVIEWER_BROWSER: ${{ matrix.browser }}
-      GRADEVIEWER_E2E_PROFILE: ${{ matrix.browser == 'webkit' && 'platform' || 'full' }}
+    timeout-minutes: 8
     defaults:
       run:
         working-directory: web
@@ -41,22 +161,33 @@ jobs:
       - name: Check preinstalled Playwright compatibility
         run: node -e "if(require('playwright-core/package.json').version !== '1.64.1') throw new Error('Update the Playwright CI image to match package-lock.json')"
       - run: npm run build
-      - run: npm test
-        if: matrix.browser == 'chromium'
-      - run: npm run test:e2e:ci
-        if: matrix.browser == 'chromium'
-      - run: npm run test:e2e
-        if: matrix.browser == 'webkit'
-      - run: npx wrangler deploy --dry-run --outdir .local-test/production
-        if: matrix.browser == 'chromium'
+      - name: Run WebKit E2E (${{ matrix.shard }})
+        run: npm run test:e2e:ci
         env:
-          WRANGLER_SEND_METRICS: "false"
+          GRADEVIEWER_BROWSER: webkit
+          GRADEVIEWER_E2E_PROFILE: platform
+          GRADEVIEWER_E2E_GROUPS: ${{ matrix.groups }}
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: failure()
         with:
-          name: synthetic-browser-${{ matrix.browser }}
+          name: synthetic-browser-webkit-${{ matrix.shard }}
           path: web/.local-test/e2e*/*.png
           include-hidden-files: true
+          if-no-files-found: ignore
+
+  verify:
+    if: always() && github.repository == 'fiukewhfkje/GradeViewer'
+    needs: [check, chromium, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all verification jobs to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'all(to_entries[]; .value.result == "success")' > /dev/null
+
   release-verification:
     if: github.repository == 'fiukewhfkje/GradeViewer' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -85,6 +216,7 @@ jobs:
           --signer-workflow fiukewhfkje/GradeViewer/.github/workflows/pwa.yml
           --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
           --deny-self-hosted-runners
+
   release:
     if: startsWith(github.ref, 'refs/tags/v0.') && github.repository == 'fiukewhfkje/GradeViewer'
     needs: [verify]

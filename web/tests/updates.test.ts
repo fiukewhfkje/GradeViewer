@@ -1,7 +1,6 @@
 import { expect, it, vi } from "vitest";
 import {
   checkForAppUpdate,
-  activateAppUpdate,
   updateMessage,
   isNewAppShell,
   cleanupAppCaches,
@@ -478,23 +477,6 @@ it("cancels an update check while the service worker is still installing", async
   controller.abort();
   await stopped;
 });
-it("waits for controller takeover before reloading an activated shell", async () => {
-  const worker = Object.assign(new EventTarget(), { state: "activated" });
-  const container = Object.assign(new EventTarget(), {
-    controller: null as unknown,
-  });
-  const reload = vi.fn();
-  const result = activateAppUpdate(
-    worker as ServiceWorker,
-    reload,
-    container as ServiceWorkerContainer,
-  );
-  expect(reload).not.toHaveBeenCalled();
-  container.controller = worker;
-  container.dispatchEvent(new Event("controllerchange"));
-  await result;
-  expect(reload).toHaveBeenCalledOnce();
-});
 it("compares shell content identity without offering the running build again", async () => {
   vi.stubGlobal("document", {
     querySelector: () => ({ content: "current-build" }),
@@ -590,7 +572,7 @@ it("distinguishes official releases, pending deployments, ready shells, missing 
   ).toContain("Update stalled");
   expect(
     updateMessage("0.1.3", installed, { version: "0.1.4" }, true),
-  ).toContain("Update ready");
+  ).toContain("Updated automatically");
   expect(
     updateMessage(
       "0.1.3",
@@ -610,22 +592,6 @@ it("distinguishes official releases, pending deployments, ready shells, missing 
   expect(() =>
     updateMessage("0.1.3", installed, { version: "garbage" }, false),
   ).toThrow();
-});
-it("reloads only after this tab explicitly requests activation, including an update accepted by another tab", async () => {
-  const worker = Object.assign(new EventTarget(), {
-    state: "installed",
-    postMessage: vi.fn(),
-  });
-  const reload = vi.fn();
-  const result = activateAppUpdate(worker as unknown as ServiceWorker, reload);
-  expect(worker.postMessage).toHaveBeenCalledWith({ type: "ACTIVATE" });
-  expect(reload).not.toHaveBeenCalled();
-  worker.state = "activated";
-  worker.dispatchEvent(new Event("statechange"));
-  await result;
-  expect(reload).toHaveBeenCalledOnce();
-  await activateAppUpdate(worker as unknown as ServiceWorker, reload);
-  expect(reload).toHaveBeenCalledTimes(2);
 });
 it("reports no update only after checking the server", async () => {
   const { reg, registration } = fixture();
@@ -687,34 +653,4 @@ it("propagates network failures and bounds a stalled installation", async () => 
   } finally {
     vi.useRealTimers();
   }
-});
-
-it("rechecks whether reload is safe after the service worker takes control", async () => {
-  const worker = Object.assign(new EventTarget(), { state: "activated" });
-  const container = Object.assign(new EventTarget(), {
-    controller: null as unknown,
-  });
-  const reload = vi.fn();
-  let clean = true;
-  const canReload = vi.fn(() => clean);
-  const result = activateAppUpdate(
-    worker as ServiceWorker,
-    reload,
-    container as ServiceWorkerContainer,
-    canReload,
-  );
-  expect(canReload).not.toHaveBeenCalled();
-  clean = false;
-  container.controller = worker;
-  container.dispatchEvent(new Event("controllerchange"));
-  await expect(result).rejects.toThrow("Update activation postponed.");
-  expect(reload).not.toHaveBeenCalled();
-  clean = true;
-  await activateAppUpdate(
-    worker as ServiceWorker,
-    reload,
-    container as ServiceWorkerContainer,
-    canReload,
-  );
-  expect(reload).toHaveBeenCalledOnce();
 });

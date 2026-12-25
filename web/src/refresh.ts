@@ -102,7 +102,7 @@ export async function readSnapshotWithCooldown(
       ? repository.schoologyState(previous, schoologyAccount)
       : emptyState();
   const previousCourses = new Map(
-    previous.courses.filter(isSchoology).map((course) => [
+    [...(previous.archivedSchoology ?? []), ...previous.courses.filter(isSchoology)].map((course) => [
       course.id,
       {
         course,
@@ -461,6 +461,11 @@ export async function readSnapshotWithCooldown(
           }
         }
       }
+      parsed = parsed.filter((course) => {
+        const old = previousCourses.get(course.id)?.course;
+        return course.fields.schedule_only !== "true" || !old ||
+          (!old.history.length && !old.assignments.some(graded));
+      });
       entry.courses = parsed;
       sources.push(...parsed);
     }
@@ -619,7 +624,10 @@ export async function readSnapshotWithCooldown(
       account,
       metadata,
       courses: [
-        ...reconcile(sources, preserved.courses.filter(isSchoology)),
+        ...reconcile(sources, [
+          ...(preserved.archivedSchoology ?? []),
+          ...preserved.courses.filter(isSchoology),
+        ]),
         ...preserved.courses.filter((c) => !isSchoology(c)),
       ].sort(courseOrder),
     };
@@ -633,10 +641,13 @@ export async function readSnapshotWithCooldown(
       metadataUnchanged,
     });
     try {
-      const committed = await api<{ ok?: unknown } | null>("scan/commit", {
+      const committed = await api<{ ok?: unknown; refreshDelay?: number } | null>("scan/commit", {
         scan,
       });
       if (committed?.ok !== true) throw new RequestError("invalidResponse");
+      const delay = committed.refreshDelay;
+      if (typeof delay === "number" && delay > 0 && delay <= 5000)
+        cooldown = Math.max(cooldown ?? 0, Date.now() + delay);
     } catch (error) {
       preservePending =
         error instanceof RequestError &&

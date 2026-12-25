@@ -532,13 +532,3 @@ export function SummaryGrade({
     </div>
   );
 }
-
-export function CountdownSeconds({ until }: { until: number }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [until]);
-  return <>{Math.max(0, Math.ceil((until - now) / 1000))}</>;
-}

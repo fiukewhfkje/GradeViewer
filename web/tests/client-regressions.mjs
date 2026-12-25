@@ -610,11 +610,23 @@ try {
     "foreground Schoology retry claims once, refreshes Campus, and stops on a second 429",
     async (page) => {
       await page.getByLabel("Refresh grades", { exact: true }).click();
-      const retry = page.locator("[data-refresh-retry]");
+      const retryPhase = async (phase) => {
+        const until = Date.now() + 10_000;
+        while (Date.now() < until) {
+          const current = await page.evaluate(
+            async () =>
+              (await (await import("/src/repository.ts")).refreshRetry())
+                ?.phase,
+          );
+          if (current === phase) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        throw new Error("Timed out waiting for retry phase " + phase);
+      };
       const idle = page.locator('.desktop-refresh[aria-busy="false"]');
-      await retry.getByText(/refreshing automatically in/).waitFor();
+      await retryPhase("waiting");
       assert.equal(await page.getByRole("alert").count(), 0);
-      assert.equal(await page.locator(".refresh-status").count(), 1);
+      assert.equal(await page.locator(".refresh-status").count(), 0);
       await idle.waitFor();
       const visibility = (value) =>
         page.evaluate((value) => {
@@ -647,9 +659,9 @@ try {
       await page.clock.fastForward(16_000);
       assert.deepEqual(requests, []);
       await visibility("visible");
-      await retry.getByText(/Auto-retry paused/).waitFor();
+      await retryPhase("failed");
       assert.equal(await page.getByRole("alert").count(), 0);
-      assert.equal(await page.locator(".refresh-status").count(), 1);
+      assert.equal(await page.locator(".refresh-status").count(), 0);
       await idle.waitFor();
       const expected = [
         "/api/status",
@@ -1175,10 +1187,13 @@ try {
       );
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+      await page.evaluate(() => Object.defineProperty(navigator, "onLine", {
+        configurable: true, value: false,
+      }));
       let attempts = 0;
       await page.route("**/api/releases/latest*", (route) => {
         attempts++;
-        if (attempts === 1) return route.abort("failed");
+        if (attempts === 1) return route.fulfill({ status: 200, body: "{" });
         if (attempts === 2)
           return route.fulfill({
             status: 503,
@@ -1373,27 +1388,13 @@ try {
       let reloads = 0;
       await page.addInitScript(() => {
         const listeners = new Set();
-        const worker = {
-          state: "installed",
-          _listeners: new Set(),
-          addEventListener(type, fn) {
-            if (type === "statechange") this._listeners.add(fn);
-          },
-          removeEventListener(type, fn) {
-            if (type === "statechange") this._listeners.delete(fn);
-          },
-          postMessage(data) {
-            if (data?.type !== "ACTIVATE") return;
-            queueMicrotask(() => {
-              this.state = "activated";
-              container.controller = this;
-              for (const fn of this._listeners) fn();
-              for (const fn of listeners) fn();
-            });
-          },
+        const worker = { state: "activated", postMessage() {} };
+        window.activateShell = () => {
+          container.controller = worker;
+          for (const fn of listeners) fn();
         };
         const registration = {
-          waiting: worker,
+          waiting: null,
           active: null,
           installing: null,
           update: async () => undefined,
@@ -1401,7 +1402,7 @@ try {
           removeEventListener() {},
         };
         const container = {
-          controller: null,
+          controller: { postMessage() {} },
           register: async () => registration,
           getRegistration: async () => registration,
           addEventListener(type, fn) {
@@ -1458,7 +1459,7 @@ try {
         name: "Reload to update",
         exact: true,
       });
-      await reloadButton.waitFor();
+
       await page.locator(".courses").waitFor();
       await page.locator(".desktop-refresh:not([disabled])").waitFor();
       const reloadsBefore = reloads;
@@ -1476,22 +1477,19 @@ try {
         document.dispatchEvent(new Event("visibilitychange"));
       });
       await page.locator(".desktop-refresh[disabled]").waitFor();
-      assert.equal(await reloadButton.isDisabled(), false);
-      await reloadButton.click();
-      await page.getByRole("button", { name: "Reload to update", exact: true }).filter({ hasText: "Updating…" }).waitFor();
-      assert.equal(await page.locator(".update-result").count(), 0);
+      await page.evaluate(() => window.activateShell());
+      assert.equal(await reloadButton.count(), 0);
       assert.equal(reloads, reloadsBefore);
-      const reloaded = page.waitForEvent("load");
       releaseRefresh();
-      await reloaded;
-      assert.ok(reloads > reloadsBefore);
+      await page.locator(".desktop-refresh:not([disabled])").waitFor();
+      assert.equal(reloads, reloadsBefore);
       console.log(
-        "PASS clicking Reload to update during an active refresh waits cleanly and reloads without error",
+        "PASS automatic update during refresh preserves the open page",
       );
     } catch (error) {
       process.exitCode = 1;
       console.error(
-        "FAIL clicking Reload to update during an active refresh waits cleanly and reloads without error",
+        "FAIL automatic update during refresh preserves the open page",
         error,
       );
     } finally {
@@ -1499,6 +1497,167 @@ try {
       await context.close();
     }
   }
+
+  {
+    let armBudgetDelay = false;
+    await check(
+      "Schoology budget gray-out disables refresh without a banner and re-enables automatically",
+      async (page) => {
+        const refreshButton = page.locator("header .desktop-refresh");
+        await refreshButton.waitFor();
+        assert.equal(await refreshButton.isDisabled(), false);
+
+        armBudgetDelay = true;
+        await page.evaluate(() => {
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "visible",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.locator("header .desktop-refresh[disabled]").waitFor();
+        assert.equal(await page.getByRole("alert").count(), 0);
+        assert.equal(await page.locator(".refresh-status").count(), 0);
+
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+        const settingsRefresh = page
+          .locator(".app-actions")
+          .getByRole("button", { name: "Refresh grades", exact: true });
+        assert.equal(await settingsRefresh.isDisabled(), true);
+
+        await page.clock.fastForward(4_500);
+        assert.equal(await settingsRefresh.isDisabled(), false);
+
+        await page.getByRole("button", { name: "Grades", exact: true }).click();
+        assert.equal(await refreshButton.isDisabled(), false);
+      },
+      async (path, route) => {
+        if (path === "/api/status" && armBudgetDelay) {
+          await route.fulfill({
+            json: {
+              ...status,
+              refreshAvailableAt: +now + 4_000,
+            },
+          });
+          return true;
+        }
+        return false;
+      },
+    );
+  }
+
+  await check(
+    "year-long courses roll over to S2 overall and keep preserved S1 periods in the normal Assignments menu",
+    async (page) => {
+      const courseTitle = await page.evaluate(async () => {
+        const repository = await import("/src/repository.ts");
+        const { physicalKey } = await import("/src/core/periods.ts");
+        const current = await repository.loadActive();
+        const key = physicalKey(current.courses[0]);
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        const q1Start = now - 150 * dayMs;
+        const q1End = now - 90 * dayMs;
+        const q2Start = q1End + dayMs;
+        const q2End = now - 20 * dayMs;
+        const q3Start = now - 14 * dayMs;
+        const q3End = now + 45 * dayMs;
+        const q4Start = q3End + dayMs;
+        const q4End = q4Start + 60 * dayMs;
+        const s1Rows = current.courses
+          .filter((c) => physicalKey(c) === key)
+          .map((c) => {
+            const name = c.term.name;
+            const [start, end] = /^Quarter 1/i.test(name)
+              ? [q1Start, q1End]
+              : /^Quarter 2/i.test(name)
+                ? [q2Start, q2End]
+                : /^Exam/i.test(name)
+                  ? [q2End - 3 * dayMs, q2End]
+                  : [q1Start, q2End];
+            return {
+              ...c,
+              term: { ...c.term, start, end },
+              fields: {
+                ...c.fields,
+                period_start_date_only: "false",
+                period_end_date_only: "false",
+              },
+            };
+          });
+        const template = s1Rows.find((c) => /^Quarter 2/i.test(c.term.name)) ?? s1Rows[0];
+        const base = {
+          ...template,
+          assignments: [],
+          history: [],
+          removed: [],
+        };
+        const s2Rows = [
+          {
+            ...base,
+            id: key + ":q3",
+            term: { id: "q3", name: "Quarter 3", start: q3Start, end: q3End, weight: 45 },
+            grade: { percent: 88.5, letter: "B+" },
+            fields: { ...base.fields, period_id: "q3", period_kind: "quarter" },
+          },
+          {
+            ...base,
+            id: key + ":q4",
+            term: { id: "q4", name: "Quarter 4", start: q4Start, end: q4End, weight: 45 },
+            grade: {},
+            fields: { ...base.fields, period_id: "q4", period_kind: "quarter" },
+          },
+          {
+            ...base,
+            id: key + ":s2",
+            term: { id: "s2", name: "Semester 2", start: q3Start, end: q4End, weight: 100 },
+            grade: { percent: 88.5, letter: "B+" },
+            fields: { ...base.fields, period_id: "s2", period_kind: "semester" },
+          },
+        ];
+        await repository.save({
+          ...current,
+          courses: [
+            ...current.courses.filter((c) => physicalKey(c) !== key),
+            ...s2Rows,
+          ],
+          archivedSchoology: s1Rows,
+        });
+        return template.title;
+      });
+      await page.reload();
+      await page.locator(".courses").waitFor();
+      assert.equal(await page.locator(".past-courses-trigger").count(), 0);
+      const card = page
+        .locator(".courses .course")
+        .filter({ hasText: courseTitle })
+        .first();
+      await card.waitFor();
+      assert.match(await card.innerText(), /88\.5%/);
+      await card.click();
+      assert.match(
+        await page.locator(".summary-meta").first().innerText(),
+        /S2 overall/,
+      );
+      await page.getByRole("button", { name: /View All Assignments/i }).click();
+      const pills = await page.locator(".pills button").allInnerTexts();
+      assert.deepEqual(pills, ["Q1", "Q2", "Q3", "Q4"]);
+      await page.locator(".pills button", { hasText: /^Q2$/ }).click();
+      await page.locator(".assignment-group-trigger").first().waitFor();
+      assert.equal(await page.locator(".category-add").count(), 0);
+      assert.match(
+        await page.locator(".summary-meta").first().innerText(),
+        /S1 overall/,
+      );
+      await page.locator(".exam-card").waitFor();
+    },
+    async () => false,
+  );
 } finally {
   await browser?.close();
   await server.close();

@@ -6,7 +6,17 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdir, mkdtemp, rm, readFile, writeFile, cp } from "node:fs/promises";
 const group = process.env.GRADEVIEWER_E2E_GROUP ?? "full";
-assert.ok(["full", "functional", "motion"].includes(group));
+assert.ok(
+  [
+    "full",
+    "functional",
+    "motion",
+    "grades",
+    "updates",
+    "portals",
+    "auth",
+  ].includes(group),
+);
 const port = Number(process.env.GRADEVIEWER_E2E_PORT ?? 8901),
   base = `https://localhost:${port}`,
   engine = process.env.GRADEVIEWER_BROWSER ?? "chromium",
@@ -39,6 +49,40 @@ const motionChecks = new Set([
   "navigation motion preserves open edits and honors reduced motion",
   "loading orbit follows real work and navigation surfaces honor reduced motion",
 ]);
+const updateChecks = new Set([
+  "Settings update check reports current version and offline state",
+  "official release pending, stalled and unavailable states",
+  "Settings update check dispatches configured workflows and links personal copies",
+  "Worker process restart preserves encrypted vault and sessions",
+  "previously unlocked browser shows one offline Grades strip and keeps saved Schoology Settings",
+  "uncached Grades shows a single calm connectivity gate",
+  "service worker caches shell only",
+  "controlled service-worker update retains local changes",
+]);
+const portalChecks = new Set([
+  "IC sign-in finishes automatically and selected courses survive expiry and reconnect",
+  "Carmen experiment switches LMS views without losing sessions, grades or diagnostics",
+  "disconnect clears data and revokes sessions",
+  "Carmen standalone connection, GPA, expiry, reconnect, and independent Schoology removal",
+  "desktop grades and Settings use the normal Schoology connection",
+  "blank enrollments and legacy hidden flags do not override current visibility preferences",
+  "fresh opens coalesce and Schoology disables refresh through one silent retry",
+]);
+const authChecks = new Set([
+  "password change and dashboard reset preserve the Schoology connection",
+]);
+const nonGradeChecks = new Set([
+  ...motionChecks,
+  ...updateChecks,
+  ...portalChecks,
+  ...authChecks,
+]);
+const groupChecks = {
+  motion: motionChecks,
+  updates: updateChecks,
+  portals: portalChecks,
+  auth: authChecks,
+};
 let omittedMotion = 0;
 
 await mkdir(".local-test", { recursive: true });
@@ -261,12 +305,13 @@ async function check(name, run) {
   const filter = process.env.GRADEVIEWER_E2E_CHECK;
   if (filter && !filter.split(",").some((part) => name.includes(part.trim())))
     return;
-  if (group === "motion" && name !== bootstrap && !motionChecks.has(name))
-    return;
   if (group === "functional" && motionChecks.has(name)) {
     omittedMotion++;
     return;
   }
+  if (group in groupChecks && name !== bootstrap && !groupChecks[group].has(name))
+    return;
+  if (group === "grades" && nonGradeChecks.has(name)) return;
   if (engine === "webkit" && profile === "platform" && sharedChecks.has(name)) {
     omitted++;
     console.log(`COVERED IN CHROMIUM + UNIT: ${name}`);
@@ -842,6 +887,7 @@ try {
             });
         }
       }
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       await openConnection(page, "Schoology");
       await page
         .getByRole("button", { name: "Update connection", exact: true })
@@ -890,6 +936,7 @@ try {
         });
         await settings.goto(base);
         await settings.locator(".courses").waitFor();
+        await settings.waitForLoadState("networkidle");
         const openSettings = () =>
           settings
             .getByRole("button", { name: "Settings", exact: true })
@@ -942,6 +989,7 @@ try {
         assert.equal(await dark.isChecked(), false);
         await settings.reload();
         await settings.locator(".courses").waitFor();
+        await settings.waitForLoadState("networkidle");
         await openSettings();
         assert.equal(await dark.isChecked(), false);
         assert.equal(
@@ -971,6 +1019,7 @@ try {
         );
         await settings.reload();
         await settings.locator(".courses").waitFor();
+        await settings.waitForLoadState("networkidle");
         assert.equal(
           await settings.evaluate(
             () => document.documentElement.dataset.motion,
@@ -999,6 +1048,7 @@ try {
         );
         await settings.reload();
         await settings.locator(".courses").waitFor();
+        await settings.waitForLoadState("networkidle");
         await openSettings();
         assert.equal(await motion.isChecked(), false);
         await motion.check();
@@ -1659,6 +1709,11 @@ try {
           const refresh = view
             .locator(".app-actions")
             .getByRole("button", { name: "Refresh grades", exact: true });
+          await view
+            .locator(".app-actions button:not([disabled])", {
+              hasText: "Refresh grades",
+            })
+            .waitFor();
           for (const [control, radii] of [
             [changePassword, ["17px", "0px"]],
             [lock, ["0px", "17px"]],
@@ -3376,60 +3431,97 @@ try {
         clearOfButton: true,
         targetHeight: 44,
       });
-      await page.evaluate(() => {
-        const fetch = window.fetch;
-        window.fetch = async (url, options) => {
-          if (url === "/api/releases/latest") {
-            window.fetch = fetch;
-            await new Promise((resolve) => setTimeout(resolve, 3500));
-          }
-          return fetch(url, options);
-        };
+      const timedContext = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        ignoreHTTPSErrors: true,
+        isMobile: true,
+        hasTouch: true,
+        reducedMotion: "reduce",
+        storageState: await context.storageState(),
       });
-      const checkButton = page.getByRole("button", { name: "Check for updates", exact: true });
-      let releaseRequests = 0;
-      const countReleaseRequest = (request) => {
-        if (new URL(request.url()).pathname === "/api/releases/latest") releaseRequests++;
-      };
-      page.on("request", countReleaseRequest);
       try {
-        const slowStarted = performance.now();
-        await checkButton.click();
-        await page.getByText("Checking for updates…", { exact: true }).waitFor();
-        assert.equal(await checkButton.getAttribute("aria-disabled"), "true");
-        await checkButton.dispatchEvent("click");
-        await checkButton.dispatchEvent("click");
-        await page.getByText("You’re up to date.", { exact: true }).waitFor({ timeout: 7000 });
-        assert.equal(releaseRequests, 1);
-        console.log(`Synthetic 3.5-second release check after repeated clicks: ${Math.round(performance.now() - slowStarted)} ms, one request.`);
-      } finally {
-        page.off("request", countReleaseRequest);
-      }
-      await page.evaluate(() => {
-        const fetch = window.fetch;
-        window.fetch = (url, options) => {
-          if (url !== "/api/releases/latest") return fetch(url, options);
-          window.fetch = fetch;
-          return new Promise((_, reject) => {
-            const signal = options.signal;
-            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-          });
-        };
-      });
-      const timeoutStarted = performance.now();
-      await page.getByRole("button", { name: "Check for updates", exact: true }).click();
-      await page.getByText("The update check timed out. Try again.", { exact: true }).waitFor({ timeout: 14_000 });
-      console.log(`Synthetic timeout with release metadata held: ${Math.round(performance.now() - timeoutStarted)} ms.`);
-      await context.setOffline(true);
-      await page
-        .getByRole("button", { name: "Check for updates", exact: true })
-        .click();
-      await page
-        .getByText("Couldn’t check for updates. Try again later.", {
+        const timedPage = await timedContext.newPage();
+        await timedPage.clock.install();
+        await timedPage.goto(base);
+        await timedPage.locator(".courses").waitFor();
+        await timedPage
+          .getByRole("button", { name: "Settings", exact: true })
+          .click();
+        await timedPage.evaluate(() => {
+          const fetch = window.fetch;
+          window.fetch = async (url, options) => {
+            if (url === "/api/releases/latest") {
+              window.fetch = fetch;
+              await new Promise((resolve) => setTimeout(resolve, 3500));
+            }
+            return fetch(url, options);
+          };
+        });
+        const checkButton = timedPage.getByRole("button", {
+          name: "Check for updates",
           exact: true,
-        })
-        .waitFor();
-      await context.setOffline(false);
+        });
+        let releaseRequests = 0;
+        const countReleaseRequest = (request) => {
+          if (new URL(request.url()).pathname === "/api/releases/latest")
+            releaseRequests++;
+        };
+        timedPage.on("request", countReleaseRequest);
+        try {
+          await checkButton.click();
+          await timedPage
+            .getByText("Checking for updates…", { exact: true })
+            .waitFor();
+          assert.equal(await checkButton.getAttribute("aria-disabled"), "true");
+          await checkButton.dispatchEvent("click");
+          await checkButton.dispatchEvent("click");
+          await timedPage.clock.runFor(3_600);
+          await timedPage
+            .getByText("You’re up to date.", { exact: true })
+            .waitFor();
+          assert.equal(releaseRequests, 1);
+        } finally {
+          timedPage.off("request", countReleaseRequest);
+        }
+        await timedPage.evaluate(() => {
+          const fetch = window.fetch;
+          window.fetch = (url, options) => {
+            if (url !== "/api/releases/latest") return fetch(url, options);
+            window.fetch = fetch;
+            return new Promise((_, reject) => {
+              const signal = options.signal;
+              signal.addEventListener("abort", () => reject(signal.reason), {
+                once: true,
+              });
+            });
+          };
+        });
+        await checkButton.click();
+        await timedPage
+          .getByText("Checking for updates…", { exact: true })
+          .waitFor();
+        await timedPage.clock.runFor(12_200);
+        await timedPage
+          .getByText("The update check timed out. Try again.", { exact: true })
+          .waitFor();
+        await timedContext.setOffline(true);
+        await checkButton.click();
+        await timedPage
+          .getByText("Checking for updates…", { exact: true })
+          .waitFor();
+        const offlineResult = timedPage.getByText(
+          "Couldn’t check for updates. Try again later.",
+          { exact: true },
+        );
+        for (const step of [500, 1000, 2000, 3200]) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          await timedPage.clock.runFor(step);
+          if (await offlineResult.isVisible()) break;
+        }
+        await offlineResult.waitFor();
+      } finally {
+        await timedContext.close();
+      }
     },
   );
   await check(
@@ -3441,30 +3533,63 @@ try {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(value),
         });
-      for (const [value, message] of [
-        [
-          { version: "0.99.0", publishedAt: new Date().toISOString() },
-          "Update available:",
-        ],
-        [
-          {
-            version: "0.99.0",
-            publishedAt: new Date(Date.now() - 72 * 3600000).toISOString(),
-          },
-          "Update stalled:",
-        ],
-        [
-          { version: "0.1.3", failure: true },
-          "Couldn’t check official releases",
-        ],
-      ]) {
-        await release(value);
-        await page
-          .getByRole("button", { name: "Check for updates", exact: true })
+      const stateContext = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        ignoreHTTPSErrors: true,
+        reducedMotion: "reduce",
+        storageState: await context.storageState(),
+      });
+      try {
+        const statePage = await stateContext.newPage();
+        await statePage.clock.install();
+        await statePage.goto(base);
+        await statePage.locator(".courses").waitFor();
+        await statePage
+          .getByRole("button", { name: "Settings", exact: true })
           .click();
-        await page.getByRole("status").filter({ hasText: message }).waitFor();
+        for (const [value, message] of [
+          [
+            { version: "0.99.0", publishedAt: new Date().toISOString() },
+            "Update available:",
+          ],
+          [
+            {
+              version: "0.99.0",
+              publishedAt: new Date(Date.now() - 72 * 3600000).toISOString(),
+            },
+            "Update stalled:",
+          ],
+          [
+            { version: "0.1.3", failure: true },
+            "Couldn’t check official releases",
+          ],
+        ]) {
+          await release(value);
+          await statePage
+            .getByRole("button", { name: "Check for updates", exact: true })
+            .click();
+          if (value.failure) {
+            await statePage
+              .getByText("Checking for updates…", { exact: true })
+              .waitFor();
+            const failed = statePage
+              .getByRole("status")
+              .filter({ hasText: message });
+            for (const step of [500, 1000, 2000, 3200]) {
+              await new Promise((resolve) => setTimeout(resolve, 25));
+              await statePage.clock.runFor(step);
+              if (await failed.isVisible()) break;
+            }
+          }
+          await statePage
+            .getByRole("status")
+            .filter({ hasText: message })
+            .waitFor();
+        }
+      } finally {
+        await stateContext.close();
+        await release({ version: "0.1.3" });
       }
-      await release({ version: "0.1.3" });
     },
   );
   await check(
@@ -3843,12 +3968,8 @@ try {
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
         await page.clock.fastForward(3000);
-        await copy.getByText("Update ready", { exact: true }).waitFor();
-        await copy.getByText("Reload to install.", { exact: true }).waitFor();
-        await page.locator(".app-update-row").screenshot({ path: directory + "/settings-update-ready.png" });
-        await copy
-          .getByRole("button", { name: "Update now", exact: true })
-          .waitFor();
+        await copy.getByText(/Updated automatically/).waitFor();
+        assert.equal(await copy.getByRole("button", { name: "Update now" }).count(), 0);
         assert.equal(await copy.getByRole("link").count(), 0);
         await page.clock.fastForward(240_000);
         assert.equal(statusReads, 4);
@@ -3876,6 +3997,7 @@ try {
           };
         });
       });
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       await openConnection(page, "Schoology");
       await page
         .getByRole("button", { name: "Update connection", exact: true })
@@ -3958,6 +4080,7 @@ try {
   await check(
     "interrupted local activation recovers the prepared snapshot on reload",
     async () => {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await openConnection(page, "Schoology");
       await page
@@ -4202,6 +4325,20 @@ try {
       const originalIndex = await readFile(indexPath, "utf8");
       const installationPath = resolve(assets, "installation.json");
       const originalInstallation = await readFile(installationPath, "utf8");
+      if (group === "updates") {
+        await page.getByRole("button", { name: "Grades", exact: true }).click();
+        await page
+          .locator(".courses")
+          .getByRole("button", { name: /AP Biology/ })
+          .click();
+        await page.locator(".assignment-main").first().click();
+        await page.getByLabel("Score", { exact: true }).fill("102.25");
+        await page.getByLabel("Total points", { exact: true }).fill("110.5");
+        await page.getByRole("button", { name: "Save", exact: true }).click();
+        await page.getByLabel("What-If grade", { exact: true }).waitFor();
+        await page.getByLabel("Close course", { exact: true }).click();
+      }
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await openConnection(page, "Schoology");
       await page
@@ -4220,7 +4357,7 @@ try {
         ignoreHTTPSErrors: true,
         storageState: await context.storageState(),
       });
-      const freshPage = await firstVisit.newPage();
+      let freshPage = await firstVisit.newPage();
       await freshPage.clock.install();
       const homeScreenURL = base + "/?from=home-screen";
       const staleEndpoint = base + "/api/fixture/stale-navigation";
@@ -4255,22 +4392,20 @@ try {
           JSON.stringify({ ...JSON.parse(originalInstallation), automation: "installed" }),
         );
         await freshPage.bringToFront();
+        await freshPage.evaluate(() => {
+          window.originalController = navigator.serviceWorker.controller;
+        });
         await freshPage.clock.fastForward(60_000);
-        await freshPage.getByRole("button", { name: "Reload to update", exact: true }).waitFor({ timeout: 6000 });
-        await freshPage.reload({ waitUntil: "domcontentloaded" });
-        await freshPage
-          .getByRole("button", { name: "Settings", exact: true })
-          .click();
-        await freshPage
-          .getByRole("button", { name: "Update now", exact: true })
-          .waitFor();
+        await freshPage.waitForFunction(() =>
+          navigator.serviceWorker.controller !== window.originalController,
+          undefined, { timeout: 8000 });
+        assert.equal(await freshPage.locator(".update, [aria-label='App update']").count(), 0);
+        assert.equal(await freshPage.locator('meta[name="synthetic-update"]').count(), 0);
         await firstVisit.setOffline(true);
-        await Promise.all([
-          freshPage.waitForNavigation({ waitUntil: "load" }),
-          freshPage
-            .getByRole("button", { name: "Update now", exact: true })
-            .click(),
-        ]);
+        await freshPage.close();
+        assert.equal(await oldClient.locator('meta[name="synthetic-update"]').count(), 0);
+        freshPage = await firstVisit.newPage();
+        await freshPage.goto(homeScreenURL);
         assert.equal(
           await freshPage.locator('meta[name="synthetic-update"]').evaluateAll(
             ([marker]) => marker?.getAttribute("content"),
@@ -4299,19 +4434,9 @@ try {
         await otherTab
           .getByRole("button", { name: "Settings", exact: true })
           .click();
-        await otherTab.locator(".update-action").evaluate((button) => {
-          if (button.getAttribute("aria-label") === "Check for updates")
-            button.click();
-        });
-        await otherTab
-          .getByRole("button", { name: "Update now", exact: true })
-          .waitFor();
-        await Promise.all([
-          otherTab.waitForNavigation({ waitUntil: "load" }),
-          otherTab
-            .getByRole("button", { name: "Update now", exact: true })
-            .click(),
-        ]);
+        await otherTab.evaluate(async () => (await navigator.serviceWorker.ready).update());
+        await otherTab.getByText(/Updated automatically/).waitFor();
+        await otherTab.reload();
         assert.equal(
           await otherTab
             .locator('meta[name="synthetic-update"]')
@@ -4329,60 +4454,12 @@ try {
             .inputValue(),
           "fixture-unsaved",
         );
-        await page
-          .getByRole("button", { name: "Update now", exact: true })
-          .click();
-        await page
-          .getByText("Save or close your open changes before updating.", {
-            exact: true,
-          })
-          .waitFor();
-        assert.equal(
-          await page
-            .getByLabel("Schoology API key", { exact: true })
-            .inputValue(),
-          "fixture-unsaved",
-        );
+        await page.getByText(/Updated automatically/).waitFor();
+        assert.equal(await page.getByRole("button", { name: "Update now" }).count(), 0);
         await page.getByRole("button", { name: "Cancel", exact: true }).click();
-        await page
-          .getByRole("button", { name: "Settings", exact: true })
-          .click();
-        await page
-          .getByRole("button", { name: "Update now", exact: true })
-          .waitFor();
-        assert.equal(
-          await page.getByRole("complementary", { name: "App update" }).count(),
-          0,
-        );
-        assert.equal(await page.locator(".update-action").count(), 1);
         await page.getByRole("button", { name: "Grades", exact: true }).click();
-        await page
-          .getByRole("button", { name: "Reload to update", exact: true })
-          .waitFor();
-        const viewport = page.viewportSize();
-        for (const width of [320, 390, 768, 1440]) {
-          await page.setViewportSize({ ...viewport, width });
-          const notice = await page.locator(".update").evaluate((node) => {
-            const box = node.getBoundingClientRect();
-            const parent = node.closest("main").getBoundingClientRect();
-            const gpa = document.querySelector(".gpa-trigger").getBoundingClientRect();
-            return {
-              aboveGpa: box.bottom <= gpa.top,
-              compact: box.width < Math.min(280, parent.width * 0.9),
-              contained: box.left >= parent.left && box.right <= parent.right,
-            };
-          });
-          assert.deepEqual(
-            notice,
-            { aboveGpa: true, compact: true, contained: true },
-            `${width}px viewport`,
-          );
-        }
-        await page.setViewportSize(viewport);
-        await Promise.all([
-          page.waitForNavigation({ waitUntil: "load" }),
-          page.getByRole("button", { name: "Reload to update", exact: true }).click(),
-        ]);
+        assert.equal(await page.getByRole("complementary", { name: "App update" }).count(), 0);
+        await page.reload();
         assert.equal(
           await page
             .locator('meta[name="synthetic-update"]')
@@ -4414,6 +4491,11 @@ try {
         data: { enabled: true },
       });
       await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page
+        .locator(".app-actions button:not([disabled])", {
+          hasText: "Refresh grades",
+        })
+        .waitFor();
       await page
         .getByRole("button", { name: "Refresh grades", exact: true })
         .click();
@@ -4554,6 +4636,9 @@ try {
           .locator(".courses")
           .getByRole("button", { name: /AP Biology/ })
           .waitFor();
+        await appPage
+          .locator("header .desktop-refresh:not([disabled])")
+          .waitFor({ state: "attached" });
         assert.equal(await appPage.evaluate(() => navigator.standalone), true);
         touch =
           engine === "chromium"
@@ -4633,6 +4718,9 @@ try {
         await installed.request.post(base + "/api/fixture/failure", {
           data: { enabled: true },
         });
+        await appPage
+          .locator("header .desktop-refresh:not([disabled])")
+          .waitFor({ state: "attached" });
         await pull();
         await send("touchEnd");
         await appPage.getByRole("alert").waitFor();
@@ -4867,6 +4955,11 @@ try {
       }
       await page.locator(".gpa-trigger").click();
       const dialog = page.getByRole("dialog", { name: "Semester GPA" });
+      await dialog.waitFor();
+      const enableDublin = dialog.getByRole("button", {
+        name: "Use Dublin GPA scale",
+      });
+      if (await enableDublin.isVisible()) await enableDublin.click();
       const icGpa = dialog
         .locator(".gpa-course-list li")
         .filter({ hasText: "Synthetic IC-only course" });
@@ -5398,6 +5491,7 @@ try {
         .filter({ hasText: "AP Biology" })
         .waitFor();
       await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
       await openConnection(page, "Schoology");
       await page
         .getByRole("button", { name: "Disconnect", exact: true })
@@ -5811,7 +5905,7 @@ try {
     },
   );
   await check(
-    "fresh opens coalesce and Schoology gets one visible cooldown retry with honest feedback",
+    "fresh opens coalesce and Schoology disables refresh through one silent retry",
     async () => {
       const isolated = await browser.newContext({ ignoreHTTPSErrors: true });
       try {
@@ -5851,12 +5945,43 @@ try {
           }
         }
         await quiet.locator(".courses").waitFor();
-        const ready = () =>
-          quiet
+        const ready = async () => {
+          await quiet
+            .locator('header button[aria-label="Refresh grades"][aria-busy="false"]')
+            .waitFor();
+          await quiet.clock.fastForward(5_100);
+          await quiet
             .locator(
               'header button[aria-label="Refresh grades"]:not([disabled])',
             )
             .waitFor();
+        };
+        const waitForRetry = async (phase) => {
+          const until = Date.now() + 15_000;
+          while (Date.now() < until) {
+            const current = await quiet.evaluate(async () => {
+              const db = await new Promise((resolve) => {
+                const request = indexedDB.open("gradeviewer");
+                request.onsuccess = () => resolve(request.result);
+              });
+              const read = db.transaction("state").objectStore("state").get("refresh-retry");
+              const value = await new Promise((resolve) => {
+                read.onsuccess = () => resolve(read.result);
+              });
+              db.close();
+              return value?.phase;
+            });
+            if (current === phase) {
+              if (phase !== "attempted")
+                await quiet
+                  .locator('header button[aria-label="Refresh grades"][aria-busy="false"]')
+                  .waitFor();
+              return;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          throw new Error("Timed out waiting for retry phase " + phase);
+        };
         await ready();
         assert.equal(scans, 1);
         await quiet.clock.fastForward("30:00");
@@ -5882,14 +6007,14 @@ try {
         await isolated.request.post(base + "/api/fixture/rate-limit", {
           data: { enabled: true },
         });
-        await quiet.getByLabel("Refresh grades", { exact: true }).click();
-        await quiet
-          .locator("[data-refresh-retry]")
-          .filter({ hasText: "refreshing automatically in" })
-          .waitFor();
+        await Promise.all([
+          quiet.waitForRequest((request) => startsProvider(request)),
+          quiet.getByLabel("Refresh grades", { exact: true }).click(),
+        ]);
+        await waitForRetry("waiting");
         assert.equal(scans, 3);
         assert.equal(await quiet.getByRole("alert").count(), 0);
-        assert.equal(await quiet.locator(".refresh-status").count(), 1);
+        assert.equal(await quiet.locator(".refresh-status").count(), 0);
         await quiet.screenshot({ path: directory + "/retry-waiting.png" });
         await quiet.setViewportSize({ width: 390, height: 844 });
         assert.equal(
@@ -5901,24 +6026,13 @@ try {
         await quiet.screenshot({ path: directory + "/retry-phone.png" });
         await quiet.setViewportSize({ width: 1280, height: 720 });
         await quiet.clock.fastForward(2000);
-        await quiet
-          .getByRole("button", { name: "Retry", exact: true })
-          .waitFor();
-        assert.equal(
-          await quiet
-            .getByRole("button", { name: "Retry", exact: true })
-            .isEnabled(),
-          true,
-        );
+        assert.equal(await quiet.getByLabel("Refresh grades", { exact: true }).isDisabled(), true);
         assert.equal(scans, 3);
         const retryGate = await holdFixture(isolated.request, "scan");
         try {
           await quiet.clock.fastForward(5000);
           await retryGate.received();
-          await quiet
-            .locator("[data-refresh-retry]")
-            .filter({ hasText: "Checking Schoology for fresh grades" })
-            .waitFor();
+          await waitForRetry("attempted");
           assert.equal(
             await quiet
               .locator(
@@ -5931,19 +6045,13 @@ try {
         } finally {
           await retryGate.close();
         }
-        await quiet
-          .locator("[data-refresh-retry]")
-          .filter({ hasText: "Auto-retry paused" })
-          .waitFor();
+        await waitForRetry("failed");
         assert.equal(scans, 4);
         await quiet.screenshot({ path: directory + "/retry-failed.png" });
         await quiet.clock.fastForward("30:00");
         assert.equal(scans, 4);
         await quiet.reload();
-        await quiet
-          .locator("[data-refresh-retry]")
-          .filter({ hasText: "Auto-retry paused" })
-          .waitFor();
+        await waitForRetry("failed");
         await quiet.clock.fastForward("30:00");
         assert.equal(scans, 5);
         assert.equal(await quiet.locator(".courses .course").count(), 5);
@@ -5953,11 +6061,11 @@ try {
         const retried = quiet.waitForResponse(
           (r) => r.url().endsWith("/api/scan/commit") && r.ok(),
         );
-        await quiet.getByRole("button", { name: "Retry", exact: true }).click();
+        await quiet.getByLabel("Refresh grades", { exact: true }).click();
         await retried;
         await ready();
         assert.equal(scans, 6);
-        assert.equal(await quiet.locator("[data-refresh-retry]").count(), 0);
+        assert.equal(await quiet.locator(".refresh-status").count(), 0);
         await quiet.clock.fastForward(10);
         const reopened = quiet.waitForResponse(
           (r) => r.url().endsWith("/api/scan/commit") && r.ok(),
@@ -5970,11 +6078,11 @@ try {
         await isolated.request.post(base + "/api/fixture/rate-limit", {
           data: { enabled: true },
         });
-        await quiet.getByLabel("Refresh grades", { exact: true }).click();
-        await quiet
-          .locator("[data-refresh-retry]")
-          .filter({ hasText: "refreshing automatically in" })
-          .waitFor();
+        await Promise.all([
+          quiet.waitForRequest((request) => startsProvider(request)),
+          quiet.getByLabel("Refresh grades", { exact: true }).click(),
+        ]);
+        await waitForRetry("waiting");
         await isolated.request.post(base + "/api/fixture/rate-limit", {
           data: { enabled: false },
         });
@@ -6011,24 +6119,21 @@ try {
         await autoRecovered;
         await ready();
         assert.equal(scans, 9);
-        assert.equal(await quiet.locator("[data-refresh-retry]").count(), 0);
+        assert.equal(await quiet.locator(".refresh-status").count(), 0);
 
         await isolated.request.post(base + "/api/fixture/rate-limit", {
           data: { enabled: true },
         });
-        await quiet.getByLabel("Refresh grades", { exact: true }).click();
-        await quiet
-          .locator("[data-refresh-retry]")
-          .filter({ hasText: "refreshing automatically in" })
-          .waitFor();
+        await Promise.all([
+          quiet.waitForRequest((request) => startsProvider(request)),
+          quiet.getByLabel("Refresh grades", { exact: true }).click(),
+        ]);
+        await waitForRetry("waiting");
         await isolated.request.post(base + "/api/fixture/status-failure", {
           data: { enabled: true },
         });
         await quiet.clock.fastForward(7000);
-        await quiet
-          .locator("[data-refresh-retry]")
-          .filter({ hasText: "Auto-retry paused" })
-          .waitFor();
+        await waitForRetry("failed");
         assert.equal(scans, 10);
         await quiet.clock.fastForward("30:00");
         assert.equal(scans, 10);
@@ -6260,17 +6365,32 @@ try {
   if (
     engine === "webkit" &&
     profile === "platform" &&
-    group !== "motion" &&
     !process.env.GRADEVIEWER_E2E_CHECK
-  )
+  ) {
+    const expectedOmitted =
+      group in groupChecks
+        ? [...groupChecks[group]].filter((name) => sharedChecks.has(name)).length
+        : group === "grades"
+          ? [...sharedChecks].filter((name) => !nonGradeChecks.has(name)).length
+          : sharedChecks.size;
     assert.equal(
       omitted,
-      sharedChecks.size,
+      expectedOmitted,
       "Browser coverage exclusions must match actual checks",
     );
+  }
   if (!process.env.GRADEVIEWER_E2E_CHECK) {
-    if (group === "motion") assert.equal(completed, motionChecks.size + 1);
+    if (group in groupChecks) {
+      const skipped =
+        engine === "webkit" && profile === "platform" ? omitted : 0;
+      assert.equal(completed, groupChecks[group].size + 1 - skipped);
+    }
     if (group === "functional") assert.equal(omittedMotion, motionChecks.size);
+    if (group === "grades") {
+      const skipped =
+        engine === "webkit" && profile === "platform" ? omitted : 0;
+      assert.equal(completed, 25 - skipped);
+    }
   }
   console.log(`Completed ${completed} browser/integration checks.`);
 } catch (e) {

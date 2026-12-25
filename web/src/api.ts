@@ -56,6 +56,7 @@ export interface Status {
   revision?: string;
   committedScan?: string;
   cooldown?: number;
+  refreshAvailableAt?: number;
 }
 export async function api<T>(
   path: string,

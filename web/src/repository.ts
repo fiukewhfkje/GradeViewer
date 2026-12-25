@@ -351,6 +351,7 @@ export function schoologyState(
     student &&
     (!current.schoologyVisibility ||
       current.schoologyVisibility.account === student) &&
+    !current.archivedSchoology?.some((c) => c.fields.user_id !== student) &&
     !current.courses.some(
       (c) => isSchoology(c) && c.fields.user_id && c.fields.user_id !== student,
     )
@@ -358,6 +359,7 @@ export function schoologyState(
     return current;
   return {
     ...current,
+    archivedSchoology: undefined,
     courses: current.courses.filter((c) => !isSchoology(c)),
     metadata: undefined,
     gpa: undefined,
@@ -668,10 +670,26 @@ export async function activate(s: SavedState, options?: ActivationOptions) {
           student === undefined
             ? restoreCourseList(current)
             : schoologyState(restoreCourseList(current), student);
-        const courses = new Map(local.courses.map((c) => [c.id, c]));
+        const courses = new Map(
+          [...(local.archivedSchoology ?? []), ...local.courses.filter(isSchoology)]
+            .map((c) => [c.id, c]),
+        );
+        const incoming = new Set(s.courses.filter(isSchoology).map((c) => c.id));
+        const archivedSchoology = [...courses.values()].flatMap((c) => {
+          if (
+            !student ||
+            (c.fields.user_id && c.fields.user_id !== student) ||
+            incoming.has(c.id)
+          )
+            return [];
+          return c.fields.user_id === student
+            ? [c]
+            : [{ ...c, fields: { ...c.fields, user_id: student } }];
+        });
         const scenarios = { ...local.scenarios };
         next = {
           ...s,
+          archivedSchoology: archivedSchoology.length ? archivedSchoology : undefined,
           courses: [
             ...s.courses.filter(isSchoology).map((c) => {
               const old = courses.get(c.id);

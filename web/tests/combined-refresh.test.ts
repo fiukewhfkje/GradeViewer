@@ -86,6 +86,7 @@ describe("verified combined refresh", () => {
           { storage } as unknown as DurableObjectState,
           { APP_PASSWORD: password } as Env,
         );
+        this.schoologyRefillMs = 1;
         const fixture = this.upstream;
         this.upstream = async (request) => {
           const url = new URL(request.url);
@@ -504,7 +505,7 @@ describe("verified combined refresh", () => {
     expect(locked.status.portals).toBeUndefined();
     expect(calls).toEqual([]);
   });
-  it("reserves the IC allowance within the shared 44-subrequest budget and completes deferred Schoology reads", async () => {
+  it("reserves the IC allowance within the shared 44-subrequest budget and completes deferred Schoology reads", { timeout: 15000 }, async () => {
     redirects = true;
     const start = await beginRefresh(previous, true);
     expect(calls).toHaveLength(44);

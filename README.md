@@ -104,15 +104,15 @@ In **Grades → Estimated semester GPA**, choose **Use Dublin GPA scale** to see
 - **Infinite Campus.** Go to **Settings → Connections → Infinite Campus**, sign in to your district’s student portal, and select the classes to show. You can hide a matching Schoology course from its **Course options** menu. Restore it under **Settings → Hidden Schoology courses**. District support varies.
 - **CarmenCanvas (experimental).** Go to **Settings → Connections → CarmenCanvas**, turn on **Use Carmen as main LMS**, and sign in with your Ohio State account. You can switch back to your other grade sources from Settings. [Carmen integration details](docs/CARMEN_INTEGRATION.md).
 
-If Schoology limits requests, GradeViewer keeps saved grades visible and announces one automatic refresh after the server’s cooldown plus a short buffer. It retries only while the app is visible, online and unlocked. A failed automatic attempt stops further retries; the message explains when to try manually. Successful refresh clears the message.
+If Schoology limits requests or a refresh would exceed Schoology’s 50-requests-per-5-seconds budget, GradeViewer keeps saved grades visible and grays out refresh controls until enough credits refill. After a real Schoology rate limit, GradeViewer also runs one silent automatic refresh after the server’s cooldown plus a short buffer while the app is visible, online, and unlocked. Year-long Schoology classes roll over automatically to the active semester while keeping earlier grading periods accessible in that class’s normal Assignments period switcher—even if Schoology stops returning them—and finished classes can be hidden from **Course options** and restored in Settings. GradeViewer also keeps omitted Schoology courses and history preserved locally so transient API glitches restore observations automatically when the class returns.
 
 ## Updates
 
-GradeViewer checks for updates every night at **midnight Eastern**. No extra setup is needed. When **Update ready** appears, select **Update now**.
+GradeViewer checks for updates every night at **midnight Eastern**. No extra setup is needed. Once an update is cached, GradeViewer installs it silently in the background without interrupting open tabs; the next time you open GradeViewer, it loads the new version automatically.
 
 ### Get updates when they’re released
 
-Connect GitHub during onboarding or in Settings to start deployments automatically when a stable release is published. Installing the GitHub App on your private copy opts it in. Once Cloudflare deploys the update, GradeViewer shows **Update ready** when you open the app or return to it. If you skip this setup, your copy still checks for updates at **midnight Eastern**.
+Connect GitHub during onboarding or in Settings to start deployments automatically when a stable release is published. Installing the GitHub App on your private copy opts it in. Once Cloudflare deploys the update, GradeViewer caches it in the background and switches automatically on your next launch without reloading open windows. If you skip this setup, your copy still checks for updates at **midnight Eastern**.
 
 1. On an existing install, unlock GradeViewer and open **Settings → App updates → Connect GitHub**. During onboarding, use **App updates → Connect GitHub** after Appearance.
 2. Select **Install on GitHub**. On GitHub, use the account that owns your private copy. Choose **Only select repositories**, select `gradeviewer`, then select **Install**.
@@ -122,7 +122,7 @@ If you’ve already installed the GitHub App on your copy, start with **Get appr
 
 GitHub uses the short approval code to match your approval to the GradeViewer session that asked for it. GradeViewer copies the code when it opens GitHub. [GitHub’s code and approval steps](https://docs.github.com/en/apps/creating-github-apps/writing-code-for-a-github-app/building-a-cli-with-a-github-app#testing).
 
-**Check** is available if you want to look manually. A connected copy can start a deployment from Settings. If you skipped GitHub setup, you can connect from Settings or let the nightly updater run. Select **Update now** when the new version is ready.
+**Check** is available if you want to look manually. A connected copy can start a deployment from Settings. If you skipped GitHub setup, you can connect from Settings or let the nightly updater run. Downloaded updates apply automatically the next time you open GradeViewer.
 
 If **Connect GitHub** is missing on an older copy, let the nightly update run or open **Actions → Update GradeViewer → Run workflow** in your private repository. Once it deploys, reload GradeViewer and open Settings. [How automatic updates work](docs/AUTOMATIC_UPDATES.md).
 

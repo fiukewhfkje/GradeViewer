@@ -1,3 +1,10 @@
+import {
+  SCHOOLOGY_CREDITS,
+  SCHOOLOGY_REFILL_MS,
+  reserveSchoologyRead,
+  schoologyDelay,
+  type SchoologyBudget,
+} from "./schoology-budget";
 import { PortalService } from "./portal";
 import type { PortalBinding } from "./portal-browser";
 import {
@@ -68,6 +75,7 @@ interface Scan {
   replacement: boolean;
   cachedOwners?: string[];
   freshMetadata?: boolean;
+  initialRequests?: number;
 }
 interface Vault {
   visibility?: Envelope;
@@ -79,6 +87,7 @@ interface Vault {
   revision: string;
   scans: Record<string, Scan>;
   cooldown: number;
+  schoologyBudget?: SchoologyBudget;
   sessions: Record<string, number>;
   failures: number;
   blockedUntil: number;
@@ -379,14 +388,35 @@ export class CredentialVault {
     this.queue = result.catch(() => {});
     return result;
   }
+  protected schoologyRefillMs = SCHOOLOGY_REFILL_MS;
+  private schoologyRefreshDelay(vault: Vault, now: number) {
+    const budget = vault.schoologyBudget;
+    if (!budget || !vault.credentials) return 0;
+    const sections = Object.keys(vault.gradeLinks ?? {}).length;
+    const estimate = Math.min(
+      SCHOOLOGY_CREDITS,
+      Math.max(budget.fullScan ?? 0, 3 + 4 * sections),
+    );
+    return schoologyDelay(budget, estimate, now, this.schoologyRefillMs);
+  }
   private schoologyFetcher(vault: Vault) {
-    return cooldownFetcher(
+    const upstream = cooldownFetcher(
       this.upstream,
       () => vault.cooldown,
       (until) => {
         vault.cooldown = until;
       },
     );
+    return async (request: Request) => {
+      const budget = vault.schoologyBudget ??= { requests: [], total: 0 };
+      if (Date.now() >= vault.cooldown)
+        await reserveSchoologyRead(
+          budget,
+          request.signal,
+          this.schoologyRefillMs,
+        );
+      return upstream(request);
+    };
   }
   private async revokePortalSignIns() {
     const campus = await this.portals("campus").revokeSignIn();
@@ -1006,6 +1036,8 @@ export class CredentialVault {
         "rateLimited",
         Math.ceil((vault.cooldown - now) / 1000),
       );
+    const budget = vault.schoologyBudget;
+    const initialRequests = budget?.total ?? 0;
     const me = await readProvider("users/me", credentials, upstream),
       account = String(me.uid ?? me.id ?? "");
     if (!validID(account)) throw new ApiError(502, "malformedProvider");
@@ -1031,6 +1063,7 @@ export class CredentialVault {
       fingerprints: {},
       reused: [],
       replacement: b.key !== undefined,
+      initialRequests,
       freshMetadata: b.refreshMetadata === true || b.key !== undefined,
       cachedOwners: [],
     };
@@ -1136,6 +1169,10 @@ export class CredentialVault {
     if (carmen?.connected && !vault.workspace)
       vault.workspace = vault.account ?? "workspace:" + random();
 
+    const now = Date.now();
+    const refreshDelay = authenticated
+      ? this.schoologyRefreshDelay(vault, now)
+      : 0;
     return {
       ...(visibility ? { schoologyVisibility: visibility } : {}),
       ...(authenticated
@@ -1150,6 +1187,7 @@ export class CredentialVault {
       revision: authenticated ? vault.revision : undefined,
       committedScan: authenticated ? vault.lastCommittedScan : undefined,
       cooldown: authenticated ? vault.cooldown : undefined,
+      ...(refreshDelay > 0 ? { refreshAvailableAt: now + refreshDelay } : {}),
     };
   }
   private async prepareUpdateDispatch({
@@ -1651,6 +1689,7 @@ export class CredentialVault {
           delete vault.credentials;
           delete vault.account;
           delete vault.lastCommittedScan;
+          delete vault.schoologyBudget;
           vault.scans = {};
           vault.metadata = {};
           vault.gradeLinks = {};
@@ -1762,7 +1801,14 @@ export class CredentialVault {
           vault.lastCommittedScan = scan.id;
           vault.revision = random();
           vault.scans = {};
-          result = json({ ok: true, revision: vault.revision });
+          const budget = vault.schoologyBudget;
+          if (budget && scan.freshMetadata && scan.initialRequests !== undefined)
+            budget.fullScan = Math.min(
+              SCHOOLOGY_CREDITS,
+              Math.max(1, budget.total - scan.initialRequests),
+            );
+          const refreshDelay = this.schoologyRefreshDelay(vault, Date.now());
+          result = json({ ok: true, revision: vault.revision, refreshDelay });
         } else if (route === "scan/cancel" && post) {
           const b = body();
           delete vault.scans[String(b.scan)];

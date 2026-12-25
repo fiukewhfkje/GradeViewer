@@ -264,9 +264,14 @@ it("validates the shell build and all asset media types before writing the servi
     const put = new Map<string, Response>();
     let badPath = "",
       custom: Response | undefined;
+    let activations = 0;
     let install: (event: { waitUntil(work: Promise<void>): void }) => void;
     runInNewContext(script, {
       self: {
+        skipWaiting: async () => {
+          expect(put.size).toBe(9);
+          activations++;
+        },
         addEventListener: (name: string, listener: typeof install) => {
           if (name === "install") install = listener;
         },
@@ -333,8 +338,10 @@ it("validates the shell build and all asset media types before writing the servi
       await expect(run()).rejects.toThrow("Invalid GradeViewer asset: " + path);
       expect(put.size).toBe(0);
     }
+    expect(activations).toBe(0);
     badPath = "";
     await run();
+    expect(activations).toBe(1);
     expect(put.size).toBe(9);
     expect(await put.get("/")?.text()).toBe(html);
   } finally {
@@ -343,7 +350,7 @@ it("validates the shell build and all asset media types before writing the servi
 });
 
 it.each([
-  ["one tab reports without a build", false],
+  ["the last unidentified tab closes", false],
   ["every open tab reports the current build", true],
 ] as const)("retains old hashed assets until %s", async (_, coordinated) => {
   const cwd = await mkdtemp(join(tmpdir(), "gradeviewer-sw-test-"));
@@ -433,6 +440,11 @@ it.each([
     await cleanup("message", "first", coordinated ? build : undefined);
     expect(deleted).toEqual([]);
     waiting = false;
+    if (!coordinated) {
+      await cleanup("activate");
+      expect(deleted).toEqual([]);
+      tabs = [];
+    }
     await cleanup("message", "first", coordinated ? build : undefined);
     expect(deleted).toEqual(["gradeviewer-obsolete"]);
   } finally {
