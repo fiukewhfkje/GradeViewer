@@ -27,6 +27,8 @@ export interface GraphPoint {
   percent: number;
   calculated: boolean;
 }
+const BASELINE_TOLERANCE = 0.15 + 1e-9;
+
 export function calculatedPoints(
   c: SourceCourse,
   includeCurrent = true,
@@ -36,7 +38,7 @@ export function calculatedPoints(
   if (
     baseline === undefined ||
     reported === undefined ||
-    Math.abs(baseline - reported) > 0.15
+    Math.abs(baseline - reported) > BASELINE_TOLERANCE
   )
     return [];
   const current: GraphPoint[] =
@@ -193,7 +195,7 @@ export function progression(c: Course, all: Course[]): GraphPoint[] {
     baseline =
       children.reduce((n, p) => n + p.grade.percent! * p.term.weight!, 0) /
       total;
-  if (Math.abs(baseline - basis.grade.percent) > 0.15) return sortedPoints(own);
+  if (Math.abs(baseline - basis.grade.percent) > BASELINE_TOLERANCE) return sortedPoints(own);
   const events = children
     .flatMap((period) =>
       sortedPoints(periodPoints(period, false))

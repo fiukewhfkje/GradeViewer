@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  calculatedPoints,
   gradeCurve,
   progression,
   recentProgression,
@@ -390,4 +391,29 @@ it("uses only dated contributing assignments in calculated graph prefixes", asyn
   ]);
   dated.updated = undefined;
   expect(calculatedPoints(c)).toEqual([]);
+});
+
+it("accepts exact 0.15 percentage-point baseline differences despite floating-point error", () => {
+  const course = period(
+    "fp",
+    "Quarter 1",
+    "2026-08-01",
+    "2026-12-31T23:59:59Z",
+    80.15,
+    100,
+  );
+  course.assignments = [
+    {
+      id: "a1",
+      title: "Synthetic",
+      updated: Date.parse("2026-09-10T12:00:00Z"),
+      score: { earned: 80, possible: 100, excused: false },
+      multiplier: 1,
+      excluded: false,
+      fields: {},
+    },
+  ];
+  expect(calculatedPoints(course).map((point) => point.percent)).toEqual([80.15]);
+  course.grade.percent = 80.16;
+  expect(calculatedPoints(course)).toEqual([]);
 });

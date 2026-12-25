@@ -1,5 +1,9 @@
 # Project status
 
+## Slop cleanup & graph tolerance fix on main · December 25, 2026
+
+Pushed to `main` for the owner's Worker (no stable tag or release cut): aligned `progression.ts` baseline reconciliation with `0.15 + 1e-9` (matching `periods.ts`) so exact 0.15-point differences such as `80` vs `80.15` are not rejected by binary floating-point error, added boundary regression coverage in `tests/graph.test.ts`, and removed dead code (`COMPACT_MOTION_QUERY` in `Appearance.tsx` and unused `reliable()` in `calculator.ts`). Verified locally with production build, 530 unit tests, 48 Chromium browser E2E checks, 21 Chromium client regressions, Wrangler dry-run, and isolated release packaging; live accounts and physical devices remain unverified.
+
 ## Worker and grade audit on main · December 23, 2026
 
 Merged to `main` for the owner's Worker (no stable tag or release cut): rejects partial provider reads, unconfirmed Schoology commits, malformed unlock receipts and invalid installation metadata. Campus and Carmen now timestamp empty snapshots so late replies cannot replace newer browser data. Older Workers remain compatible, though their empty replies lack ordering information. Campus honors either excusal flag. Calculations reject overflow and use the same credit range as the GPA form.

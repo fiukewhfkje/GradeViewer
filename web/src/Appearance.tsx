@@ -10,8 +10,6 @@ import {
 import { Grade } from "./GradePrimitives";
 import { followingRows } from "./useDisclosureMotion";
 
-export const COMPACT_MOTION_QUERY = "(max-width: 760px)";
-
 type Theme = "system" | "light" | "dark";
 type Motion = "system" | "reduce" | "full";
 

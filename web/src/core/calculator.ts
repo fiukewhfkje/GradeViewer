@@ -347,14 +347,6 @@ export function reportedGradeSupportsTotalPoints(c: SourceCourse) {
         (!Number.isInteger(reported) || Math.round(categoryGrade) !== reported)))
   );
 }
-export function reliable(c: SourceCourse) {
-  const n = safelyCalculate(c);
-  return (
-    n !== undefined &&
-    c.grade.percent !== undefined &&
-    Math.abs(n - c.grade.percent) <= 0.15
-  );
-}
 function projectAssignments(c: SourceCourse, h: Scenario) {
   let edited: number;
   try {
