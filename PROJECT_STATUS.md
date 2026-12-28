@@ -1,5 +1,11 @@
 # Project status
 
+## v0.3.7 migration export & hosted branch · December 28, 2026
+
+- **Stable v0.3.6 verified:** Tag `v0.3.6` (`c7806e5`) passed all GitHub Actions jobs, SLSA attestation (`gh attestation verify`), and archive checksum (`acf6d854...`). `release-rollout.yml` dispatched cleanly (`{"version":"v0.3.6","dispatched":3,"skipped":0,"failed":0}`), and both the main (`gradeviewer.fiukewhfkje.workers.dev`) and alternate (`gradeviewer.fiukewhfkje-168.workers.dev`, version `cfb064fa-7f16-4f23-9f69-400ce7e49ab4`) Workers served matching build `a1fcd938d9e1e898` with 9/9 cached assets and locked `/api/status`.
+- **Hosted branch (`hosted`):** Added the multi-user invite-only hosted GradeViewer app in `web/` on the separate `hosted` branch (`ca3ed8b`), including isolated per-user `UserVault` SQLite Durable Objects, `Directory` allowlist/OTP/feature-flag/browser-budget coordination, `ADMIN_ENABLED=1` + `ALLOWED_ORIGIN` host lock, lazy-split Host Admin UI, and encrypted `.gvpack` backup import (261/261 unit tests + live `wrangler dev` Chromium E2E passed locally; live email delivery, real provider accounts, and production Cloudflare deployment remain unverified).
+- **Migration export (`v0.3.7-migration`):** Added password-gated `POST /api/migration/export`, `PortalService.exportBackup()`, client-side PBKDF2-SHA256 + AES-256-GCM `.gvpack` export (`web/src/core/migration.ts`), a dismissible migration banner on **My grades**, and the 3-step `MigrationExport` dialog (download `.gvpack`, open new GradeViewer, optional safe disconnect of the old Worker + direct Cloudflare/GitHub links). Not yet merged to `main`, pushed, or released; update `HOSTED_APP_URL` to the final live hosted origin before cutting `v0.3.7`.
+
 ## v0.3.6 release preparation · December 28, 2026
 
 Main passed PWA verification at `493abf2`. The release bumps the package version for the existing personal Worker app. Tag verification, publication and rollout remain unconfirmed at handoff.

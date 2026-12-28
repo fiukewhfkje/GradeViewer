@@ -147,6 +147,8 @@ import { FinalCalculator } from "./FinalCalculator";
 import { ChoosePassword, Connection, PasswordChange, ResetAppData, Unlock } from "./SettingsAuth";
 import { SetupGuide } from "./SetupGuide";
 import { SetupCourses } from "./SetupCourses";
+import { MigrationExport } from "./MigrationExport";
+import { MIGRATION_BANNER_DISMISSED_KEY } from "./core/migration";
 
 const setupPreference = "gradeviewer:setup-seen";
 type SetupStage = "open" | "carmen" | "courses" | "appearance" | "updates" | "install";
@@ -265,6 +267,14 @@ export default function App({
     [modal, setModal] = useState<Modal>(),
     [changingPassword, setChangingPassword] = useState(false),
     [resetOpen, setResetOpen] = useState(false),
+    [migrationOpen, setMigrationOpen] = useState(false),
+    [migrationDismissed, setMigrationDismissed] = useState(() => {
+      try {
+        return localStorage.getItem(MIGRATION_BANNER_DISMISSED_KEY) === "1";
+      } catch {
+        return false;
+      }
+    }),
     [passwordChanged, setPasswordChanged] = useState(false),
     [openConnections, setOpenConnections] = useState({
       schoology: false,
@@ -3274,6 +3284,42 @@ export default function App({
                 </p>
               )}
               {refreshStrip}
+              {gradesHome &&
+                status?.authenticated &&
+                !offline &&
+                !migrationDismissed && (
+                  <div className="migration-banner" role="region" aria-label="GradeViewer migration">
+                    <span>
+                      <strong>GradeViewer moved</strong> — export your backup and
+                      switch in 30 seconds.
+                    </span>
+                    <div className="migration-banner-actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setMigrationOpen(true)}
+                      >
+                        Move now
+                      </button>
+                      <button
+                        type="button"
+                        className="icon"
+                        aria-label="Dismiss migration notice"
+                        onClick={() => {
+                          setMigrationDismissed(true);
+                          try {
+                            localStorage.setItem(
+                              MIGRATION_BANNER_DISMISSED_KEY,
+                              "1",
+                            );
+                          } catch {}
+                        }}
+                      >
+                        <X size={16} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               {tab === "grades" && !offline && campusNeedsSignIn && (
                 <div className="refresh-status campus-sign-in">
                   <span role="status">Infinite Campus sign-in needed.</span>
@@ -3536,6 +3582,14 @@ export default function App({
                           <section className="settings-group app-actions">
                             <h2>App data</h2>
                             <div className="settings-card">
+                              <button
+                                className="secondary"
+                                disabled={busy}
+                                onClick={() => setMigrationOpen(true)}
+                              >
+                                <ArrowRight size={18} aria-hidden="true" /> Move
+                                to new GradeViewer
+                              </button>
                               <button className="secondary danger" disabled={busy} onClick={() => setResetOpen(true)}>
                                 <Trash2 size={18} aria-hidden="true" /> Reset app data
                               </button>
@@ -4081,6 +4135,22 @@ export default function App({
             setUpdateDispatch(dispatch);
             setGitHubUpdate(undefined);
             void checkUpdates(dispatch);
+          }}
+        />
+      )}
+      {migrationOpen && (
+        <MigrationExport
+          workflowUrl={status?.updateDispatch?.workflowUrl}
+          onCleanupOldCopy={async () => {
+            await api("disconnect", {});
+            closePortalSignIns();
+            apply(emptyState());
+            await repository.clear();
+            broadcast("disconnect");
+          }}
+          close={() => {
+            setMigrationOpen(false);
+            if (!stateRef.current.account && !status?.connected) hideCache();
           }}
         />
       )}

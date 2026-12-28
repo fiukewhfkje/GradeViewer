@@ -1594,6 +1594,35 @@ export class CredentialVault {
             throw new ApiError(409, "resetBusy");
           vault = undefined;
           return await this.resetVault(session);
+        } else if (route === "migration/export" && post) {
+          await this.requirePassword(vault, body().password, now);
+          const schoology = vault.credentials
+            ? await unseal<Credentials>(
+                vault.credentials,
+                this.currentRootKey(),
+              ).catch(() => undefined)
+            : undefined;
+          const visibility =
+            vault.account && vault.credentials
+              ? await this.visibility(vault).catch(() => undefined)
+              : undefined;
+          const [campus, carmen] = await Promise.all([
+            this.portals("campus").exportBackup().catch(() => undefined),
+            this.portals("carmen").exportBackup().catch(() => undefined),
+          ]);
+          result = json({
+            ...(schoology ? { schoology } : {}),
+            ...(visibility
+              ? {
+                  visibility: {
+                    account: visibility.account,
+                    hidden: visibility.hidden,
+                  },
+                }
+              : {}),
+            ...(campus ? { campus } : {}),
+            ...(carmen ? { carmen } : {}),
+          });
         } else if (route === "updates/dispatch" && post) {
           result = await this.prepareUpdateDispatch(body());
         } else if (

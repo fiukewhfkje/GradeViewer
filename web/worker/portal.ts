@@ -2118,4 +2118,18 @@ export class PortalService {
       reportStatus?.(this.connectionStatus(s.connection));
     }
   }
+  async exportBackup() {
+    const s = await this.load();
+    const c = s.connection;
+    if (!c) return undefined;
+    return {
+      portal: c.portal,
+      ...(c.account ? { account: c.account } : {}),
+      ...(c.subject ? { subject: c.subject } : {}),
+      ...(c.entry ? { entry: c.entry } : {}),
+      selected: [...c.selected],
+      ...(c.state ? { state: c.state } : {}),
+      ...(c.jar ? { jar: c.jar } : {}),
+    };
+  }
 }
