@@ -1,6 +1,3 @@
-import { pbkdf2 } from "@noble/hashes/pbkdf2.js";
-import { sha256 } from "@noble/hashes/sha2.js";
-
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const bytes = (s: string) => encoder.encode(s);
@@ -37,19 +34,6 @@ export async function equal(a: string, b: string) {
   for (let i = 0; i < x.length; i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i);
   return d === 0;
 }
-export interface PasswordVerifier {
-  salt: string;
-  digest: string;
-}
-export function passwordVerifier(
-  password: string,
-  salt = random(),
-): PasswordVerifier {
-  return {
-    salt,
-    digest: base64(pbkdf2(sha256, password, salt, { c: 600_000, dkLen: 32 })),
-  };
-}
 export interface Envelope {
   version: 1;
   data: string;
@@ -69,12 +53,38 @@ export async function importRootKey(password: string): Promise<CryptoKey> {
     ["encrypt", "decrypt"],
   );
 }
-async function resolveRootKey(password: string | CryptoKey): Promise<CryptoKey> {
+export async function deriveUserRootKey(
+  masterSecret: string,
+  userId: string,
+  salt: string,
+): Promise<CryptoKey> {
+  const material = bytes(
+    "GradeViewerHosted vault v1\0" + userId + "\0" + salt + "\0" + masterSecret,
+  );
+  return crypto.subtle.importKey(
+    "raw",
+    await crypto.subtle.digest("SHA-256", material),
+    "AES-GCM",
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+function aad(kind: "credentials" | "key", context?: string) {
+  return bytes(
+    context === undefined
+      ? "GradeViewer " + kind + " v1"
+      : "GradeViewerHosted " + kind + " v1:" + context,
+  );
+}
+async function resolveRootKey(
+  password: string | CryptoKey,
+): Promise<CryptoKey> {
   return typeof password === "string" ? importRootKey(password) : password;
 }
 export async function seal(
   value: unknown,
   password: string | CryptoKey,
+  context?: string,
 ): Promise<Envelope> {
   const dataKey = crypto.getRandomValues(new Uint8Array(32)),
     nonce = crypto.getRandomValues(new Uint8Array(12)),
@@ -88,7 +98,7 @@ export async function seal(
       {
         name: "AES-GCM",
         iv: nonce,
-        additionalData: bytes("GradeViewer credentials v1"),
+        additionalData: aad("credentials", context),
       },
       key,
       bytes(JSON.stringify(value)),
@@ -97,7 +107,7 @@ export async function seal(
       {
         name: "AES-GCM",
         iv: wrapNonce,
-        additionalData: bytes("GradeViewer key v1"),
+        additionalData: aad("key", context),
       },
       rootKey,
       dataKey,
@@ -114,13 +124,14 @@ export async function seal(
 export async function unseal<T>(
   e: Envelope,
   password: string | CryptoKey,
+  context?: string,
 ): Promise<T> {
   const rootKey = await resolveRootKey(password);
   const keyBytes = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
       iv: unbase64(e.wrapNonce),
-      additionalData: bytes("GradeViewer key v1"),
+      additionalData: aad("key", context),
     },
     rootKey,
     unbase64(e.wrapped),
@@ -134,7 +145,7 @@ export async function unseal<T>(
         {
           name: "AES-GCM",
           iv: unbase64(e.nonce),
-          additionalData: bytes("GradeViewer credentials v1"),
+          additionalData: aad("credentials", context),
         },
         key,
         unbase64(e.data),
@@ -156,7 +167,9 @@ const hmacKeys = new WeakMap<
   object,
   { secret: string; key: Promise<CryptoKey> }
 >();
-function signingKey(c: Pick<Credentials, "key" | "secret">): Promise<CryptoKey> {
+function signingKey(
+  c: Pick<Credentials, "key" | "secret">,
+): Promise<CryptoKey> {
   const cached = hmacKeys.get(c);
   if (cached && cached.secret === c.secret) return cached.key;
   const key = crypto.subtle

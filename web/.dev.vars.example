@@ -1,2 +1,16 @@
-# Choose a private app password with your password manager. Never use this example as a password.
-APP_PASSWORD=
+# Copy to .dev.vars for local wrangler dev testing (never commit .dev.vars)
+OWNER_EMAIL=ashtonchang20@gmail.com
+MASTER_VAULT_SECRET=dev-only-replace-with-32-plus-random-bytes-for-production
+DEV_AUTH_MODE=1
+
+# Enable Host Admin ONLY on your primary hosted Cloudflare deployment:
+ADMIN_ENABLED=1
+
+# Optional: lock this deployment strictly to your primary Cloudflare Worker origin:
+# ALLOWED_ORIGIN=https://gradeviewer-hosted.fiukewhfkje.workers.dev
+
+# Production email delivery (set one when deploying; remove DEV_AUTH_MODE):
+# RESEND_API_KEY=re_...
+# AUTH_FROM_EMAIL=GradeViewer <noreply@yourdomain.com>
+# AUTH_EMAIL_WEBHOOK_URL=https://...
+# AUTH_EMAIL_WEBHOOK_SECRET=...

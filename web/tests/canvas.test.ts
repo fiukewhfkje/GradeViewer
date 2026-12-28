@@ -12,7 +12,8 @@ import { calculate } from "../src/core/calculator";
 import { estimateGpa, gpaSemesters } from "../src/core/gpa";
 import { PortalService, browserJar } from "../worker/portal";
 import type { PortalBinding, PortalBrowser } from "../worker/portal-browser";
-import { CredentialVault, type Env } from "../worker/index";
+import type { Env } from "../worker/index";
+import { CredentialVault } from "./canvas-fixture-vault";
 import { unseal, type Envelope } from "../worker/crypto";
 import { canvasCourses, canvasDetails, canvasState } from "./canvas-fixture";
 import {
@@ -814,7 +815,7 @@ describe("encrypted Carmen session and HTTP maintenance", () => {
     } as unknown as DurableObjectState, {
       APP_PASSWORD: password,
       BROWSER: { acquire, closeSession } as unknown as PortalBinding,
-    } as Env);
+    } as unknown as Env & { APP_PASSWORD?: string });
     let cookie = "";
     const send = (route: string, data: unknown = {}) => vault.fetch(
       new Request("https://fixture.test/api/" + route, {
@@ -1069,6 +1070,7 @@ it("clears disconnected Schoology preferences in another browser while retaining
     gpa: { weighting: "equal" as const, courses: {} },
     carmenGpa: { weighting: "credits" as const, courses: {} },
   };
+  repository.bindUser("synthetic-canvas-user");
   await repository.save(state);
   try {
     const next = await readSnapshot(state, {

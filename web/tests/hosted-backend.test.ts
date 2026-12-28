@@ -1,0 +1,442 @@
+import { PortalService } from "../worker/portal";
+import { afterEach, expect, it, vi } from "vitest";
+import worker from "../worker/index";
+import { harness, ownerEmail, memberEmail } from "./hosted-harness";
+import { sendLoginCode } from "../worker/email";
+import { internal, directory } from "../worker/http";
+import { OWNER_DEFAULT_FEATURES } from "../shared/contracts";
+
+afterEach(() => vi.useRealTimers());
+it("bootstraps the owner, rotates single-use codes and revokes sessions", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { call, login } = harness();
+  const request = await call("auth/request-code", { email: ownerEmail });
+  expect(request.data).toMatchObject({
+    delivery: "dev",
+    devCode: expect.stringMatching(/^\d{6}$/),
+    resendAfterMs: 30000,
+  });
+  expect((await call("auth/request-code", { email: ownerEmail })).status).toBe(
+    429,
+  );
+  const body = { email: ownerEmail, code: request.data.devCode };
+  const first = await call("auth/verify-code", body);
+  expect(first.data.user).toMatchObject({
+    role: "owner",
+    features: OWNER_DEFAULT_FEATURES,
+    email: ownerEmail,
+  });
+  expect(first.headers.get("Set-Cookie")).toMatch(
+    /^__Host-gradeviewer-hosted=.*; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=7776000$/,
+  );
+  expect((await call("auth/verify-code", body)).status).toBe(401);
+  vi.setSystemTime(Date.now() + 30000);
+  const second = await login();
+  expect(
+    (await call("auth/logout", {}, first.cookie)).headers.get("Set-Cookie"),
+  ).toContain("Max-Age=0");
+  expect(
+    (await call("status", undefined, first.cookie)).data.authenticated,
+  ).toBe(false);
+  expect(
+    (await call("status", undefined, second.cookie)).data.authenticated,
+  ).toBe(true);
+  await call("auth/logout-all", {}, second.cookie);
+  expect(
+    (await call("status", undefined, second.cookie)).data.authenticated,
+  ).toBe(false);
+});
+it("rejects invalid addresses, uninvited users, guesses, replay and expired codes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { call } = harness();
+  const request = (email: string) => call("auth/request-code", { email });
+  expect((await request("bad")).status).toBe(400);
+  expect(await request(memberEmail)).toMatchObject({
+    status: 403,
+    data: { error: "inviteRequired" },
+  });
+  const code = (await request(ownerEmail)).data.devCode;
+  const verify = (code: string) =>
+    call("auth/verify-code", { email: ownerEmail, code });
+  for (let i = 1; i <= 5; i++)
+    expect((await verify(code === "000000" ? "111111" : "000000")).status).toBe(
+      i === 5 ? 429 : 401,
+    );
+  expect((await verify(code)).status).toBe(401);
+  vi.setSystemTime(Date.now() + 30000);
+  const next = await request(ownerEmail);
+  vi.setSystemTime(next.data.expiresAt);
+  expect(await verify(next.data.devCode)).toMatchObject({
+    status: 401,
+    data: { error: "codeExpired" },
+  });
+});
+it("fails closed without mail and delivers only through the configured sender", async () => {
+  expect(
+    await harness({ DEV_AUTH_MODE: undefined }).call("auth/request-code", {
+      email: ownerEmail,
+    }),
+  ).toMatchObject({ status: 503, data: { error: "emailDeliveryUnavailable" } });
+  const message = { email: ownerEmail, code: "012345", expiresMinutes: 10 };
+  const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}));
+  expect(
+    await sendLoginCode(
+      {
+        RESEND_API_KEY: "fixture",
+        AUTH_FROM_EMAIL: ownerEmail,
+        DEV_AUTH_MODE: "1",
+      },
+      message,
+      send,
+    ),
+  ).toEqual({ delivery: "email" });
+  const [url, init] = send.mock.calls[0];
+  expect(url).toBe("https://api.resend.com/emails");
+  expect(JSON.parse(String(init?.body))).toMatchObject({
+    html: expect.stringContaining(message.code),
+    text: expect.stringContaining(message.code),
+  });
+  expect(
+    await sendLoginCode(
+      {
+        AUTH_EMAIL_WEBHOOK_URL: "https://hook.test",
+        AUTH_EMAIL_WEBHOOK_SECRET: "fixture",
+      },
+      message,
+      send,
+    ),
+  ).toEqual({ delivery: "webhook" });
+  expect(send.mock.calls[1][1]).toMatchObject({
+    body: JSON.stringify(message),
+    headers: { Authorization: "Bearer fixture" },
+  });
+  send.mockResolvedValueOnce(new Response(null, { status: 400 }));
+  await expect(
+    sendLoginCode(
+      { AUTH_EMAIL_WEBHOOK_URL: "https://hook.test", DEV_AUTH_MODE: "1" },
+      message,
+      send,
+    ),
+  ).rejects.toMatchObject({ status: 503 });
+});
+it("enforces owner-only administration, approval limits and immediate revocation", async () => {
+  const { call, pair } = harness({ MAX_USERS: "2" });
+  const { owner, member } = await pair();
+  const admin = (route: string, b: unknown) =>
+    call("admin/users/" + route, b, owner.cookie);
+  expect(await admin("invite", { email: memberEmail })).toMatchObject({
+    status: 409,
+    data: { error: "userAlreadyExists" },
+  });
+  expect(await admin("invite", { email: "new@example.test" })).toMatchObject({
+    status: 409,
+    data: { error: "userLimitReached" },
+  });
+  for (const route of ["delete", "update"])
+    expect(
+      await admin(route, { userId: owner.user.id, approved: false }),
+    ).toMatchObject({ status: 400, data: { error: "cannotModifySelf" } });
+  expect(
+    (await admin("update", { userId: member.user.id, approved: false })).status,
+  ).toBe(200);
+  expect(
+    (await call("status", undefined, member.cookie)).data.authenticated,
+  ).toBe(false);
+  expect((await call("auth/request-code", { email: memberEmail })).status).toBe(
+    403,
+  );
+  expect(
+    (
+      await admin("invite", {
+        email: "new@example.test",
+        features: { admin: true, carmen: true },
+      })
+    ).data.user.features,
+  ).toMatchObject({ admin: false, carmen: true });
+  expect(
+    (await admin("update", { userId: member.user.id, approved: true })).status,
+  ).toBe(409);
+});
+it("serializes global leases, counts each release once and rolls over UTC months", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.parse("2026-11-30T23:59:00Z"));
+  const { login, call, env } = harness({ MONTHLY_BROWSER_LIMIT_MINUTES: "1" });
+  const owner = await login();
+  const acquire = () =>
+    internal<{ leaseId: string }>(env, "browser/acquire", {
+      userId: owner.user.id,
+      kind: "interactive",
+    });
+  const release = (leaseId: string, durationMs: number) =>
+    internal(env, "browser/release", { leaseId, durationMs, kind: "recovery" });
+  const [a, b] = await Promise.all([acquire(), acquire(), acquire()]);
+  await expect(acquire()).rejects.toMatchObject({
+    status: 503,
+    code: "portalBrowserBusy",
+  });
+  await release(a.leaseId, 1000);
+  await release(a.leaseId, 1000);
+  await acquire();
+  await release(b.leaseId, 59000);
+  await expect(acquire()).rejects.toMatchObject({
+    status: 429,
+    code: "portalBrowserMonthlyLimit",
+  });
+  const overview = async () =>
+    (await call("admin/overview", undefined, owner.cookie)).data;
+  expect((await overview()).browser).toMatchObject({
+    activeSessions: 2,
+    usedMs: 60000,
+    interactiveLogins: 2,
+    recoveries: 0,
+  });
+  vi.setSystemTime(Date.now() + 60000);
+  expect((await overview()).browser).toMatchObject({
+    month: "2026-12",
+    usedMs: 0,
+  });
+  expect(
+    (
+      await directory(env).fetch(
+        new Request("https://public.test/internal/browser/acquire", {
+          method: "POST",
+        }),
+      )
+    ).status,
+  ).toBe(404);
+});
+it("rejects unsafe origins, missing configuration, and SPA fallbacks for assets", async () => {
+  const { call, env } = harness();
+  expect(
+    (await call("status", undefined, "", { "Sec-Fetch-Site": "cross-site" }))
+      .status,
+  ).toBe(403);
+  expect(
+    (
+      await call("auth/request-code", { email: ownerEmail }, "", {
+        Origin: "https://bad.test",
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (await harness({ MASTER_VAULT_SECRET: "short" }).call("status")).status,
+  ).toBe(503);
+  const response = await worker.fetch(
+    new Request("https://fixture.test/assets/missing.js"),
+    env,
+  );
+  expect(response.status).toBe(404);
+  expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+  expect((await call("refresh/start", {})).data.status.authenticated).toBe(
+    false,
+  );
+});
+
+it("limits requests over a rolling hour and evicts only the oldest of eleven sessions", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { call, login } = harness();
+  const cookies: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    cookies.push((await login()).cookie);
+    vi.setSystemTime(Date.now() + 30000);
+  }
+  expect(await call("auth/request-code", { email: ownerEmail })).toMatchObject({
+    status: 429,
+    data: { error: "codeRateLimited" },
+  });
+  vi.setSystemTime(Date.now() + 55 * 60000);
+  const last = await login();
+  const status = async (cookie: string) =>
+    (await call("status", undefined, cookie)).data.authenticated;
+  expect(await status(cookies[0])).toBe(false);
+  expect(await status(cookies[1])).toBe(true);
+  expect(await status(last.cookie)).toBe(true);
+  vi.setSystemTime(Date.now() + 90 * 86400000);
+  expect(await status(last.cookie)).toBe(false);
+});
+it("invalidates pending OTPs on revocation even after reapproval", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { call, pair } = harness();
+  const { owner, member } = await pair();
+  vi.setSystemTime(Date.now() + 30000);
+  const { data } = await call("auth/request-code", { email: memberEmail });
+  for (const approved of [false, true])
+    expect(
+      (
+        await call(
+          "admin/users/update",
+          { userId: member.user.id, approved },
+          owner.cookie,
+        )
+      ).status,
+    ).toBe(200);
+  expect(
+    (await call("auth/verify-code", { email: memberEmail, code: data.devCode }))
+      .status,
+  ).toBe(401);
+  expect(
+    (await call("status", undefined, member.cookie)).data.authenticated,
+  ).toBe(false);
+});
+it("issues an insecure development cookie only on loopback HTTP", async () => {
+  const { call } = harness();
+  const origin = "http://localhost:8787",
+    email = ownerEmail;
+  const { data } = await call("auth/request-code", { email }, "", {}, origin);
+  const result = await call(
+    "auth/verify-code",
+    { email, code: data.devCode },
+    "",
+    {},
+    origin,
+  );
+  expect(result.headers.get("Set-Cookie")).toMatch(
+    /^gradeviewer-hosted=.*; Path=\/; HttpOnly; SameSite=Strict;/,
+  );
+  expect(
+    (await call("status", undefined, result.cookie, {}, origin)).data
+      .authenticated,
+  ).toBe(true);
+  expect(
+    (await call("status", undefined, result.cookie)).data.authenticated,
+  ).toBe(false);
+  expect(
+    (await call("status", undefined, result.cookie, {}, "http://fixture.test"))
+      .status,
+  ).toBe(403);
+});
+it("holds an interactive slot across requests until the temporary browser closes", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { call, login, env, stores } = harness();
+  const { user, cookie } = await login();
+  await call("status", undefined, cookie);
+  const storage = stores.get(
+    "user:" + user.id,
+  )! as unknown as DurableObjectStorage;
+  const closed = vi.fn(async () => {});
+  class Service extends PortalService {
+    protected async browser() {
+      return {
+        id: "fixture",
+        state: async () => ({ cookies: [], origins: [] }),
+        live: async () => "https://live.browser.run/ui/view",
+        navigate: async () => {},
+        url: () => "https://osu.instructure.com/",
+        ready: async () => {},
+        close: closed,
+      };
+    }
+  }
+  const service = () =>
+    new Service(storage, "fixture", undefined, fetch, "carmen", undefined, {
+      acquireBrowser: async (kind) =>
+        (
+          await internal<{ leaseId: string }>(env, "browser/acquire", {
+            userId: user.id,
+            kind,
+          })
+        ).leaseId,
+      releaseBrowser: async (leaseId, durationMs, kind) => {
+        await internal(env, "browser/release", { leaseId, durationMs, kind });
+      },
+    });
+  const usage = async () =>
+    (await call("admin/overview", undefined, cookie)).data.browser;
+  await service().handle("start");
+  expect((await usage()).activeSessions).toBe(1);
+  vi.setSystemTime(Date.now() + 15000);
+  await service().handle("cancel");
+  expect(closed).toHaveBeenCalledOnce();
+  expect(await usage()).toMatchObject({
+    activeSessions: 0,
+    interactiveLogins: 1,
+    usedMs: 15000,
+  });
+});
+
+it("disables admin completely unless ADMIN_ENABLED=1 and enforces ALLOWED_ORIGIN host lock", async () => {
+  const locked = harness({
+    ADMIN_ENABLED: undefined,
+    ALLOWED_ORIGIN: "https://gradeviewer-hosted.fiukewhfkje.workers.dev",
+  });
+  const wrongOrigin = await locked.call(
+    "status",
+    undefined,
+    "",
+    {},
+    "https://other-deployment.workers.dev",
+  );
+  expect(wrongOrigin.status).toBe(403);
+  expect(wrongOrigin.data.error).toBe("originRejected");
+
+  const allowedOrigin = "https://gradeviewer-hosted.fiukewhfkje.workers.dev";
+  const req = await locked.call(
+    "auth/request-code",
+    { email: ownerEmail },
+    "",
+    {},
+    allowedOrigin,
+  );
+  expect(req.status).toBe(200);
+  const ver = await locked.call(
+    "auth/verify-code",
+    { email: ownerEmail, code: req.data.devCode },
+    "",
+    {},
+    allowedOrigin,
+  );
+  expect(ver.status).toBe(200);
+  expect(ver.data.user.features.admin).toBe(false);
+
+  const status = await locked.call(
+    "status",
+    undefined,
+    ver.cookie,
+    {},
+    allowedOrigin,
+  );
+  expect(status.data.user.features.admin).toBe(false);
+
+  const adminAttempt = await locked.call(
+    "admin/overview",
+    undefined,
+    ver.cookie,
+    {},
+    allowedOrigin,
+  );
+  expect(adminAttempt.status).toBe(404);
+  expect(adminAttempt.data.error).toBe("notFound");
+
+  const enabled = harness({
+    ADMIN_ENABLED: "1",
+    ALLOWED_ORIGIN: allowedOrigin,
+  });
+  const req2 = await enabled.call(
+    "auth/request-code",
+    { email: ownerEmail },
+    "",
+    {},
+    allowedOrigin,
+  );
+  const ver2 = await enabled.call(
+    "auth/verify-code",
+    { email: ownerEmail, code: req2.data.devCode },
+    "",
+    {},
+    allowedOrigin,
+  );
+  expect(ver2.data.user.features.admin).toBe(true);
+  const overview = await enabled.call(
+    "admin/overview",
+    undefined,
+    ver2.cookie,
+    {},
+    allowedOrigin,
+  );
+  expect(overview.status).toBe(200);
+  expect(overview.data.deployment).toEqual({
+    host: "gradeviewer-hosted.fiukewhfkje.workers.dev",
+    emailDelivery: "dev",
+    originLocked: true,
+  });
+});

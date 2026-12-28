@@ -1,9 +1,16 @@
-import type {
-  CarmenDiagnostics,
-  CarmenRecoveryStep,
-} from "./core/carmen-diagnostics";
-import type { SchoologyVisibility } from "./core/model";
-import type { UpdateDispatchInfo } from "./updates";
+export type {
+  HostedStatus as Status,
+  HostedUser,
+  UserFeatures,
+  EditableUserFeatures,
+  AdminOverview,
+  AdminUserSummary,
+  BrowserUsageOverview,
+  RequestCodeResponse,
+  VerifyCodeResponse,
+  ImportBackupResponse,
+  PortalStatus,
+} from "../shared/contracts";
 export class RequestError extends Error {
   constructor(
     public code: string,
@@ -26,37 +33,6 @@ export function resultValue<T>(result: ApiResult<T>, provider?: string): T {
       provider,
     );
   return result.value;
-}
-export interface PortalStatus {
-  connected: boolean;
-  needsReconnect: boolean;
-  selected: string[];
-  maintenance?: boolean;
-  nextMaintenance?: number;
-  lastKeepalive?: number;
-  recentOutage?: "maintenance" | "unavailable";
-  diagnostics?: CarmenDiagnostics;
-  compatibilityReportAvailable?: boolean;
-  recoveryBlocked?: CarmenRecoveryStep;
-  portal?: string;
-  lastVerified?: number;
-  cooldown?: number;
-}
-export interface Status {
-  needsPassword?: true;
-  resetId?: string;
-  updateDispatch?: UpdateDispatchInfo;
-  schoologyVisibility?: SchoologyVisibility;
-  portals?: { campus?: PortalStatus; carmen?: PortalStatus };
-  schoologyConnected?: boolean;
-  authenticated: boolean;
-  connected: boolean;
-  account?: string;
-  sessionExpires?: number;
-  revision?: string;
-  committedScan?: string;
-  cooldown?: number;
-  refreshAvailableAt?: number;
 }
 export async function api<T>(
   path: string,
@@ -111,8 +87,6 @@ export const offlineMessage =
 
 const messages: Record<string, string> = {
   compatibilityUnavailable: "Connect Carmen to collect a compatibility report.",
-  invalidNewPassword: "Choose a new password between 12 and 256 characters.",
-  passwordUnchanged: "Choose a password different from your current password.",
   portalRequestBlocked:
     "Carmen rejected GradeViewer’s connection check. Your browser sign-in may still be active. Details were saved for troubleshooting.",
   portalTimeout:
@@ -164,27 +138,37 @@ const messages: Record<string, string> = {
     "Cloudflare is limiting new sign-in browsers. Wait a moment and try again.",
   browserUnavailable:
     "GradeViewer couldn’t prepare the sign-in browser. Please try again.",
-  portalPasswordChanged:
-    "Your app password changed. Reconnect Infinite Campus.",
+  portalPasswordChanged: "Your session changed. Reconnect Infinite Campus.",
   networkUnavailable: offlineMessage,
-  unlockRequired: "Unlock your app in Settings.",
-  incorrectAppPassword: "That app password was not accepted.",
-  passwordSetupRequired: "Choose an app password to continue.",
-  passwordAlreadySet: "An app password is already set. Unlock GradeViewer to continue.",
-  resetSetupBrowserRequired: "Finish choosing a password in the browser that reset GradeViewer.",
-  resetBusy: "An update or sign-in is finishing. Try resetting again in a moment.",
-  resetRequiresUpdate: "This Worker hasn’t received the data reset update. Install the latest GradeViewer update, then try again.",
-  resetUnconfirmed: "GradeViewer couldn’t confirm the reset. Reopen the app to see whether it returns to password setup before trying again.",
-  githubAuthorizationUnavailable: "Couldn’t connect to GitHub. Try again.",
+  signInRequired: "Sign in with your email to continue.",
+  inviteRequired:
+    "GradeViewer is invite-only. Ask the host to approve your email.",
+  invalidEmail: "Enter a valid email address.",
+  invalidCode:
+    "That verification code wasn’t accepted. Check the code and try again.",
+  codeExpired: "That verification code expired. Request a new code.",
+  codeRateLimited: "Wait a moment before requesting another code.",
+  featureDisabled: "This feature isn’t enabled for your account.",
+  adminRequired: "Admin access is required.",
+  userLimitReached: "The invite list has reached its user limit.",
+  userAlreadyExists: "That email is already on the invite list.",
+  cannotModifySelf: "You can’t revoke or remove your own owner account.",
+  portalBrowserBusy:
+    "Another sign-in browser is active right now. Try again in a moment.",
+  portalBrowserMonthlyLimit:
+    "The shared monthly sign-in browser limit was reached. It resets on the 1st of the month.",
+  emailDeliveryUnavailable:
+    "Email sign-in delivery isn’t configured on this server yet.",
+  serverConfigRequired:
+    "This hosted deployment is missing required server configuration.",
+  invalidBackupFile:
+    "That file isn’t a valid GradeViewer backup (.gvpack).",
+  invalidBackupPassword:
+    "That backup password wasn’t accepted. Use the app password you entered when exporting.",
+  backupTooLarge: "That backup file is too large to import (max 10 MB).",
   loginLimited: "Too many attempts. Please wait before trying again.",
-  deploymentPasswordRequired:
-    "This Worker needs its existing APP_PASSWORD secret. Restore it in Cloudflare, then reopen GradeViewer.",
-  setupPasswordTooShort:
-    "Remove the short APP_PASSWORD from this new Worker’s Cloudflare settings, then reopen GradeViewer to choose your password.",
-  setupWorkerAddressRequired:
-    "Open the workers.dev address listed under your gradeviewer Worker’s Domains & Routes to choose your first password.",
-  setupGitDeploymentRequired:
-    "Finish deploying your personal GitHub copy through Cloudflare Workers & Pages. Then open its workers.dev address to choose your password.",
+  resetBusy:
+    "A sign-in is finishing. Try clearing your data again in a moment.",
   schoologyCredentialsRejected:
     "Schoology did not accept the API keys. Verify your key and secret in Schoology and try again.",
   schoologyAccessDenied:

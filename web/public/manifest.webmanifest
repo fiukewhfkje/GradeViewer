@@ -2,7 +2,7 @@
   "id": "/",
   "name": "GradeViewer",
   "short_name": "GradeViewer",
-  "description": "Your personal Schoology grades",
+  "description": "GradeViewer for invited students",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

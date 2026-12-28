@@ -1,8 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "gradeviewer",
+  "name": "gradeviewer-hosted",
   "main": "worker/index.ts",
-  "build": { "command": "node scripts/deploy.mjs --check-wrangler" },
   "compatibility_date": "2026-10-16",
   "compatibility_flags": ["nodejs_compat"],
   "browser": { "binding": "BROWSER" },
@@ -10,12 +9,22 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/assets/*"],
+    "run_worker_first": ["/api/*", "/assets/*"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "VAULT", "class_name": "CredentialVault" }],
+    "bindings": [
+      { "name": "DIRECTORY", "class_name": "Directory" },
+      { "name": "USER_VAULT", "class_name": "UserVault" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CredentialVault"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Directory", "UserVault"] }
+  ],
+  "vars": {
+    "MAX_USERS": "20",
+    "MONTHLY_BROWSER_LIMIT_MINUTES": "570",
+    "MAX_CONCURRENT_BROWSERS": "3"
+  },
   "send_metrics": false,
-  "observability": { "enabled": false },
+  "observability": { "enabled": false }
 }

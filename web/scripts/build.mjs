@@ -1,66 +1,75 @@
-import { spawnSync } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import {
-  buildReceipt,
-  cloudflareBuildReceipt,
-  deployFields,
-  setupError,
-} from "./deploy.mjs";
-import { readPrebuilt, restorePrebuilt } from "./prebuilt.mjs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 
-function run(script, ...args) {
-  const result = spawnSync(process.execPath, [script, ...args], {
-    stdio: "inherit",
-  });
-  if (result.error)
-    console.error("GradeViewer build could not start " + script);
-  if (result.status !== 0) process.exit(result.status ?? 1);
-}
-const separateBuildCommand = process.argv.includes("--cloudflare");
-const buildId =
-  process.env.WORKERS_CI === "1" && process.env.WORKERS_CI_BUILD_UUID;
-run("scripts/deploy.mjs", "--check-config");
-if (buildId) {
-  const previousBuild = await readFile(buildReceipt, "utf8").catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  await rm(buildReceipt, { force: true });
-  if (
-    previousBuild === cloudflareBuildReceipt(buildId) ||
-    (separateBuildCommand && previousBuild === buildId)
-  ) {
-    console.error(
-      setupError(`Cloudflare ran the build command twice. ${deployFields}`)
-        .message,
-    );
-    process.exit(1);
+for (const [tool, arg] of [
+  ["tsc", "--noEmit"],
+  ["vite", "build"],
+])
+  execFileSync("node_modules/.bin/" + tool, [arg], { stdio: "inherit" });
+
+const files = (await readdir("dist", { recursive: true, withFileTypes: true }))
+  .filter((entry) => entry.isFile())
+  .map((entry) => entry.parentPath.slice(4) + "/" + entry.name)
+  .filter(
+    (path) =>
+      /^\/(assets\/|[^/]+\.(png|svg|webmanifest)$)/.test(path) &&
+      !/^\/assets\/AdminPanel-/.test(path),
+  )
+  .sort();
+const html = await readFile("dist/index.html", "utf8");
+const hash = createHash("sha256").update(html);
+for (const path of files)
+  hash.update(path).update(await readFile("dist" + path));
+const build = hash.digest("hex").slice(0, 20);
+await writeFile(
+  "dist/index.html",
+  html.replace(
+    "</head>",
+    `  <meta name="gradeviewer-build" content="${build}"/>\n  </head>`,
+  ),
+);
+await writeFile(
+  "dist/sw.js",
+  `
+const prefix = "gradeviewer-hosted-";
+const build = ${JSON.stringify(build)};
+const name = prefix + build;
+const files = ${JSON.stringify(["/", ...files])};
+const versions = new Map();
+self.addEventListener("install", event => event.waitUntil((async () => {
+  await (await caches.open(name)).addAll(files.map(path => new Request(path, {cache:"reload"})));
+  await self.skipWaiting();
+})()));
+self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
+self.addEventListener("message", event => {
+  if (event.data?.type !== "CLEANUP_CACHES" || !event.source) return;
+  versions.set(event.source.id, event.data.build);
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({type:"window", includeUncontrolled:true});
+    if (!windows.length || windows.some(client => versions.get(client.id) !== build)) return;
+    for (const key of await caches.keys())
+      if (key.startsWith(prefix) && key !== name) await caches.delete(key);
+  })());
+});
+self.addEventListener("fetch", event => {
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
+  if (request.mode === "navigate" && ["/","/index.html"].includes(url.pathname)) {
+    event.respondWith(fetch(request).catch(async () => (await caches.open(name)).match("/")));
+  } else if (files.includes(url.pathname) || url.pathname.startsWith("/assets/")) {
+    event.respondWith((async () => {
+      const cached = await (await caches.open(name)).match(url.pathname);
+      if (cached) return cached;
+      for (const key of await caches.keys()) {
+        if (!key.startsWith(prefix) || key === name) continue;
+        const prior = await (await caches.open(key)).match(url.pathname);
+        if (prior) return prior;
+      }
+      return fetch(request);
+    })());
   }
-}
-const bundle = process.argv.includes("--source")
-  ? undefined
-  : await readPrebuilt();
-const restored =
-  bundle &&
-  (await restorePrebuilt(bundle).then(
-    () => true,
-    () => false,
-  ));
-if (restored) {
-  console.log(
-    "Using prebuilt GradeViewer app assets from the verified release.",
-  );
-} else {
-  run("node_modules/typescript/bin/tsc", "--noEmit");
-  run("node_modules/vite/bin/vite.js", "build");
-}
-run("scripts/service-worker.mjs");
-if (buildId) {
-  await mkdir(".wrangler", { recursive: true });
-  await writeFile(
-    buildReceipt,
-    separateBuildCommand ? cloudflareBuildReceipt(buildId) : buildId,
-  );
-  console.log(
-    "GradeViewer compiled. Next, Cloudflare must run npm run deploy. If the log ends here, fix Deploy command in Settings → Build.",
-  );
-}
+});
+`,
+);

@@ -39,6 +39,7 @@ export function SetupCourses({
   visibilitySaving,
   visibilityError,
   setHidden,
+  allowDublinGpa,
   gpa,
   saveGpa,
   next,
@@ -48,6 +49,7 @@ export function SetupCourses({
   visibilitySaving: boolean;
   visibilityError: string;
   setHidden: (course: Course, hidden: boolean) => Promise<void>;
+  allowDublinGpa: boolean;
   gpa?: GpaSettings;
   saveGpa: (edit: GpaEdit) => Promise<boolean>;
   next: () => void;
@@ -75,7 +77,8 @@ export function SetupCourses({
       ),
     [courses, gpa],
   );
-  const [enabled, setEnabled] = useState(!!gpa);
+  const [optedIn, setEnabled] = useState(!!gpa);
+  const enabled = allowDublinGpa && optedIn;
   const [weighting, setWeighting] = useState((gpa ?? defaults).weighting);
   const [excludedCourses, setExcludedCourses] = useState(
     () =>
@@ -147,16 +150,18 @@ export function SetupCourses({
     <form className="setup-courses" onSubmit={(event) => void submit(event)}>
       <div className="setup-course-body">
         <p>
-          Choose which Schoology classes appear in Grades. Hidden classes are
-          left out of GPA.
+          Choose which Schoology classes appear in Grades.{" "}
+          {allowDublinGpa && "Hidden classes are left out of GPA."}
         </p>
-        <GpaToggle
-          checked={enabled}
-          disabled={saving}
-          onChange={(event) => setEnabled(event.currentTarget.checked)}
-        >
-          Use Dublin GPA scale
-        </GpaToggle>
+        {allowDublinGpa && (
+          <GpaToggle
+            checked={enabled}
+            disabled={saving}
+            onChange={(event) => setEnabled(event.currentTarget.checked)}
+          >
+            Use Dublin GPA scale
+          </GpaToggle>
+        )}
         {enabled && (
           <>
             <p className="muted">

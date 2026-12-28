@@ -1,24 +1,25 @@
-import { compactQuery, iosEase, useEdgeSwipeBack, useScrollHeader } from "./iosNavigation";
+import {
+  compactQuery,
+  iosEase,
+  useEdgeSwipeBack,
+  useScrollHeader,
+} from "./iosNavigation";
 import {
   ConnectionDisclosure,
   PortalConnection,
   type PortalSignIn,
 } from "./PortalConnection";
-import {
-  AppearanceSettings,
-  useAppearance,
-} from "./Appearance";
+import { AppearanceSettings, useAppearance } from "./Appearance";
 import {
   measureCategoryDisclosure,
   followingRows,
   measureRowMotion,
 } from "./useDisclosureMotion";
 import { LoadingIndicator, RefreshIcon } from "./LoadingIndicator";
+import { portalDisconnected, validPortalStatus } from "./portal-status";
 import {
-  portalDisconnected,
-  validPortalStatus,
-} from "./portal-status";
-import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useId,
@@ -42,8 +43,7 @@ import {
   ExternalLink,
   Download,
   Globe,
-  LockKeyhole,
-  KeyRound,
+  ShieldCheck,
   Plus,
   X,
   Layers,
@@ -53,6 +53,7 @@ import {
   EyeOff,
   Pencil,
   Trash2,
+  Upload,
   CircleMinus,
   CirclePlus,
   WifiOff,
@@ -63,6 +64,7 @@ import {
   requestFeedback,
   RequestError,
   type RequestFeedback,
+  type ImportBackupResponse,
   type Status,
 } from "./api";
 import * as repository from "./repository";
@@ -112,25 +114,12 @@ import {
 } from "./core/calculator";
 import { AssignmentScore } from "./AssignmentScore";
 import { GpaSummary, type GpaEdit } from "./GpaSummary";
-import { version } from "../package.json";
-import { compareVersions } from "./release";
-import {
-  checkForAppUpdate,
-  cleanupAppCaches,
-  readOfficialRelease,
-  isNewAppShell,
-  readInstallation,
-  updateMessage as describeUpdate,
-  updateDispatchMessage,
-  updatingProgressMessage,
-  type Installation,
-  type OfficialRelease,
-  type UpdateDispatchInfo,
-  type UpdateDispatchResult,
-  type UpdateWorkflowStatus,
-} from "./updates";
+import { AuthScreen } from "./AuthScreen";
+
+const AdminPanel = lazy(() => import("./AdminPanel"));
+import type { VerifyCodeResponse } from "./api";
 import { GradeGraph } from "./GradeGraph";
-import { GitHubUpdateDialog } from "./GitHubUpdateDialog";
+
 import { synchronizeVisibility } from "./course-visibility";
 import { PullRefresh } from "./PullRefresh";
 import {
@@ -144,12 +133,11 @@ import {
 } from "./GradePrimitives";
 import { ScoreDialog, Dialog, type Modal, type ScenarioEdit } from "./Dialogs";
 import { FinalCalculator } from "./FinalCalculator";
-import { ChoosePassword, Connection, PasswordChange, ResetAppData, Unlock } from "./SettingsAuth";
-import { SetupGuide } from "./SetupGuide";
+import { Connection, HostedAccountCard, ClearHostedData } from "./SettingsAuth";
+import { SetupGuide, type SetupStage } from "./SetupGuide";
 import { SetupCourses } from "./SetupCourses";
+import { MigrationImport } from "./MigrationImport";
 
-const setupPreference = "gradeviewer:setup-seen";
-type SetupStage = "open" | "carmen" | "courses" | "appearance" | "updates" | "install";
 type InstallEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<unknown>;
@@ -211,28 +199,60 @@ function UpdatedAge({
   );
 }
 
-export default function App({
+async function signedIn(response: VerifyCodeResponse) {
+  await repository.unlock(response.user.id);
+  if ("BroadcastChannel" in window) {
+    const channel = new BroadcastChannel("gradeviewer-hosted");
+    channel.postMessage("session");
+    channel.close();
+  }
+  location.reload();
+}
+
+type AppProps = { initial?: repository.WorkspaceData; initialStatus?: Status };
+export default function App({ initial, initialStatus }: AppProps) {
+  useEffect(() => {
+    const build = document.querySelector<HTMLMetaElement>(
+      'meta[name="gradeviewer-build"]',
+    )?.content;
+    if (!build || !("serviceWorker" in navigator)) return;
+    const workers = navigator.serviceWorker;
+    const cleanup = () =>
+      workers.controller?.postMessage({ type: "CLEANUP_CACHES", build });
+    workers.addEventListener("controllerchange", cleanup);
+    void workers
+      .register("/sw.js", { updateViaCache: "none" })
+      .then(cleanup)
+      .catch(() => {});
+    return () => workers.removeEventListener("controllerchange", cleanup);
+  }, []);
+  if (!initial?.userId) return <AuthScreen onSignedIn={signedIn} />;
+  return <Workspace initial={initial} initialStatus={initialStatus} />;
+}
+
+function Workspace({
   initial,
+  initialStatus,
 }: {
-  initial?: repository.WorkspaceData;
-} = {}) {
-  const initialLocked = !!initial?.receipt?.locked;
-  const initialReadable =
-    !initialLocked &&
-    !!initial &&
-    repository.canReadCache(initial.saved, initial.receipt);
+  initial: repository.WorkspaceData;
+  initialStatus?: Status;
+}) {
+  const userId = repository.currentUser();
+  const setupPreference = "gradeviewer-hosted:setup-seen:" + userId;
+  const initialReadable = repository.canReadCache(
+    initial.saved,
+    initial.receipt,
+  );
   const [state, setState] = useState<SavedState>(() =>
-      initialReadable ? initial!.saved : emptyState(),
+      initialReadable ? initial.saved : emptyState(),
     ),
     stateRef = useRef(state),
-    [status, setStatus] = useState<Status | undefined>(() =>
-      initialLocked ? { authenticated: false, connected: false } : undefined,
-    ),
+    [status, setStatus] = useState<Status | undefined>(() => initialStatus),
     [schoologyCheck, setSchoologyCheck] = useState<{
       account?: string;
       result: SchoologyCheck;
     }>(),
-    [tab, setActiveTab] = useState(() => (initialLocked ? "profile" : "grades")),
+    [tab, setActiveTab] = useState("grades"),
     [busy, setBusy] = useState(true),
     [fresh, setFresh] = useState(initialReadable),
     [setup, setSetup] = useState<"pending" | "seen" | SetupStage>(() => {
@@ -240,16 +260,18 @@ export default function App({
         const saved = localStorage.getItem(setupPreference);
         if (saved === "1") return "seen";
         if (
-          saved === "open" || saved === "carmen" ||
-          saved === "courses" || saved === "appearance" ||
-          saved === "updates" || saved === "install"
+          saved === "open" ||
+          saved === "carmen" ||
+          saved === "courses" ||
+          saved === "appearance" ||
+          saved === "extras"
         )
           return saved;
       } catch {}
       return "pending";
     }),
     [cachedUntil, setCachedUntil] = useState<number | undefined>(() =>
-      initialReadable ? initial!.cachedUntil : undefined,
+      initialReadable ? initial.cachedUntil : undefined,
     ),
     [error, setError] = useState<AppFeedback>(),
     [compact, setCompact] = useState(() => matchMedia(compactQuery).matches),
@@ -263,9 +285,8 @@ export default function App({
     [view, setView] = useState<"detail" | "assignments">("detail"),
     [period, setPeriod] = useState<string>(),
     [modal, setModal] = useState<Modal>(),
-    [changingPassword, setChangingPassword] = useState(false),
     [resetOpen, setResetOpen] = useState(false),
-    [passwordChanged, setPasswordChanged] = useState(false),
+    [importOpen, setImportOpen] = useState(false),
     [openConnections, setOpenConnections] = useState({
       schoology: false,
       campus: false,
@@ -282,23 +303,8 @@ export default function App({
     [prompt, setPrompt] = useState<InstallEvent>(),
     [copied, setCopied] = useState(false),
     [siteCopyMessage, setSiteCopyMessage] = useState(""),
-    [update, setUpdate] = useState<ServiceWorker>(),
-    [checkingUpdate, setCheckingUpdate] = useState(false),
     [switchingLms, setSwitchingLms] = useState(false),
-    [updateMessage, setUpdateMessage] = useState(""),
-    [updateWorkflowUrl, setUpdateWorkflowUrl] = useState<string>(),
-    [githubUpdate, setGitHubUpdate] = useState<{
-      github: NonNullable<UpdateDispatchInfo["github"]>;
-      workflowUrl?: string;
-    }>(),
-    [updatingCopy, setUpdatingCopy] = useState<{
-      version: string;
-      phase: "starting" | "running" | "deploying";
-      account?: string;
-      startedAt: number;
-      dispatchedAfter?: number;
-    }>(),
-    [installation, setInstallation] = useState<Installation>();
+    sessionEnded = useRef(false);
   const [finalOpen, setFinalOpen] = useState(false);
   const [categories, setCategories] = useState(
     () => new Map<string, "open" | "closing">(),
@@ -312,12 +318,11 @@ export default function App({
     setFinalOpen(false);
     setActiveTab(next);
   }, []);
-  const appearance = useAppearance();
+  const appearance = useAppearance(userId);
   const desktopInstall = matchMedia("(pointer: fine)").matches;
   const flight = useRef<Promise<void> | undefined>(undefined),
     channel = useRef<BroadcastChannel | undefined>(undefined),
     cacheGeneration = useRef(0),
-    updateCheckInFlight = useRef<number>(undefined),
     navBar = useRef<HTMLDivElement>(null),
     app = useRef<HTMLDivElement>(null),
     refreshContent = useRef<HTMLDivElement>(null),
@@ -341,8 +346,7 @@ export default function App({
     campusWindow = useRef<Window | null>(null),
     carmenWindow = useRef<Window | null>(null);
   const previousNavigation = useRef<
-    | { tab: string; selected?: string; view: string }
-    | undefined
+    { tab: string; selected?: string; view: string } | undefined
   >(undefined);
   const previousPeriod = useRef({ period, selected, view });
   useMenuDismissal(app);
@@ -408,46 +412,30 @@ export default function App({
       channel.current?.postMessage(message);
     } catch {}
   }
-  async function observeReset(remote: Status) {
-    if (!remote.resetId || !(await repository.clear(remote.resetId))) return false;
+  async function clearLocal(resetId?: string) {
+    if (!(await repository.clear(resetId, userId))) return false;
     closePortalSignIns();
-    hideCache(remote);
+    invalidateRefresh();
     apply(emptyState());
     try {
-      for (const key of [setupPreference, "theme", "motion", "gradeOrder", "courseDensity", "courseLayout"])
-        localStorage.removeItem(key);
+      localStorage.removeItem(setupPreference);
     } catch {}
     broadcast("reset");
     location.reload();
     return true;
   }
-  async function resetAppData(password: string) {
-    let remote: Status;
-    try {
-      remote = await api<Status>("reset", { password });
-      if (!remote.resetId || !remote.needsPassword)
-        throw new RequestError("invalidResponse");
-    } catch (error) {
-      if (error instanceof RequestError) {
-        if (error.status === 404 || error.status === 405)
-          throw new RequestError("resetRequiresUpdate");
-        if (error.status && error.status >= 400 && error.status < 500)
-          throw error;
-      }
-      const confirmed = await api<Status>(
-        "status",
-        undefined,
-        AbortSignal.timeout(5000),
-      ).catch(() => undefined);
-      if (
-        !confirmed?.needsPassword ||
-        !confirmed.resetId ||
-        confirmed.resetId === status?.resetId
-      )
-        throw new RequestError("resetUnconfirmed");
-      remote = confirmed;
+  async function observeReset(remote: Status) {
+    if (remote.authenticated && remote.user?.id !== userId) {
+      hideCache();
+      await repository.lock(userId);
+      location.reload();
+      return true;
     }
-    if (!(await observeReset(remote))) location.reload();
+    return (
+      !!remote.authenticated &&
+      !!remote.resetId &&
+      (await clearLocal(remote.resetId))
+    );
   }
   function closePortalSignIns(provider?: "campus" | "carmen") {
     if (!provider || provider === "campus") {
@@ -479,19 +467,6 @@ export default function App({
       return local;
     }
   }
-  async function restoreCache() {
-    const operation = cacheGeneration.current;
-    const { saved, receipt, cachedUntil } = await repository.workspace();
-    if (operation !== cacheGeneration.current) return;
-    if (receipt?.locked) {
-      setStatus({ authenticated: false, connected: false });
-      setTab("profile");
-    } else if (repository.canReadCache(saved, receipt)) {
-      apply(saved);
-      setCachedUntil(cachedUntil);
-      setFresh(true);
-    }
-  }
   function dismissScoreDialog() {
     setModal(undefined);
   }
@@ -499,15 +474,11 @@ export default function App({
     cacheGeneration.current++;
     flight.current = undefined;
     setBusy(false);
-    setCheckingUpdate(false);
-    setUpdatingCopy(undefined);
   }
-  function hideCache(remote?: Status) {
+  function hideCache() {
     invalidateRefresh();
     setError(undefined);
-    setUpdateWorkflowUrl(undefined);
-    setUpdateMessage("");
-    setGitHubUpdate(undefined);
+
     setSchoologyCheck(undefined);
     setCachedUntil(undefined);
     setFresh(false);
@@ -515,26 +486,16 @@ export default function App({
     setVisibilityError("");
     setSelected(undefined);
     setPeriod(undefined);
-    setChangingPassword(false);
+
     dismissScoreDialog();
-    setStatus(
-      remote?.needsPassword ? remote : { authenticated: false, connected: false },
-    );
-    setTab("profile");
+    apply(emptyState());
+    sessionEnded.current = true;
+    setStatus({ authenticated: false, connected: false });
+    closePortalSignIns();
   }
-  async function openAfterUnlock(keyboard: boolean) {
-    await repository.unlock();
-    invalidateRefresh();
-    if (keyboard) nextFocus.current = "#connections-heading";
-    try {
-      await refresh(undefined, false, "active", false, true);
-    } catch (error) {
-      if (nextFocus.current === "#connections-heading")
-        nextFocus.current = undefined;
-      throw error;
-    }
-  }
-  const accessUntil = status?.authenticated ? status.sessionExpires : cachedUntil;
+  const accessUntil = status?.authenticated
+    ? status.sessionExpires
+    : cachedUntil;
   const accessExpired = accessUntil !== undefined && Date.now() >= accessUntil;
   const cachedUnlocked = cachedUntil !== undefined && !accessExpired;
   const expireCache = useEffectEvent(() => {
@@ -577,9 +538,14 @@ export default function App({
     ready?: boolean,
     requireSavedAccount = remote.connected,
   ) {
-    if (!remote.authenticated || !eligible()) return false;
+    if (!remote.authenticated || !eligible() || sessionEnded.current)
+      return false;
     const verified = normalizeStatus(remote);
     const campus = verified.portals?.campus;
+    if (remote.user?.id !== userId) {
+      hideCache();
+      return false;
+    }
     const saved = await repository.confirmAccess(
       remote.account,
       remote.sessionExpires,
@@ -587,6 +553,8 @@ export default function App({
       eligible,
       requireSavedAccount,
       campus?.selected,
+      userId,
+      remote.user,
     );
     if (!eligible()) return false;
     if (!saved) {
@@ -628,21 +596,14 @@ export default function App({
     manual = false,
     scope: RefreshScope = "active",
     automaticRetry = false,
-    verifySession = false,
   ) {
     if (flight.current) return flight.current;
+    if (sessionEnded.current) return;
     const queuedAt = Date.now();
     const operation = cacheGeneration.current;
     const current = () => operation === cacheGeneration.current;
     const onlineAndVisible = () =>
       current() && document.visibilityState === "visible" && navigator.onLine;
-    const verification = verifySession
-      ? repository.generation().then(async (generation) => ({
-          generation,
-          status: await api<Status>("status"),
-        }))
-      : undefined;
-    void verification?.catch(() => {});
     let task: Promise<void>;
     const run = async () => {
       if (!current() || (automaticRetry && !onlineAndVisible())) return;
@@ -678,7 +639,16 @@ export default function App({
           !manual &&
           latest.courses.length > 0 &&
           latest.courses.every((c) => c.fetched >= queuedAt);
-        const primaryLms = latest.primaryLms ?? stateRef.current.primaryLms;
+        const access =
+          before.receipt?.user?.id === userId
+            ? before.receipt.user.features
+            : features;
+        const primaryLms =
+          access?.carmen &&
+          (!access.schoology ||
+            (latest.primaryLms ?? stateRef.current.primaryLms) === "carmen")
+            ? "carmen"
+            : "schoology";
         const target = credentials
           ? "schoology"
           : scope === "active"
@@ -710,15 +680,12 @@ export default function App({
           ? import("./refresh")
           : undefined;
         void snapshotModulePromise?.catch(() => {});
-        const verified = await verification;
-        if (!current() || (verified && verified.generation !== generation))
-          return;
         const startup: RefreshStart =
-          verified ??
-          (credentials ||
+          credentials ||
           claimSchoology ||
           deferSchoology ||
           receipt?.locked ||
+          (primaryLms === "schoology" && !access?.schoology) ||
           mayCoalesce ||
           recovered
             ? { status: await api<Status>("status") }
@@ -728,10 +695,10 @@ export default function App({
                 scope,
                 generation,
                 before.metadataSummary,
-              ));
+              );
         const s = startup.status;
         statusChecked = true;
-        if (!current() || await observeReset(s)) return;
+        if (!current() || (await observeReset(s))) return;
         const checked = await repository.refreshContext();
         if (
           !current() ||
@@ -749,7 +716,7 @@ export default function App({
             checked.receipt?.locked ||
             (await repository.revokeAccess(receipt, generation, current))
           ) {
-            if (current()) hideCache(s);
+            if (current()) hideCache();
           }
           return;
         }
@@ -802,6 +769,7 @@ export default function App({
           if (s.account && latest.account === s.account)
             for (const provider of ["campus", "carmen"] as const)
               if (
+                s.user?.features[provider] &&
                 portalDisconnected(s.portals?.[provider]) &&
                 hasProviderData(latest, provider)
               ) {
@@ -857,16 +825,14 @@ export default function App({
         ) {
           if (await publishVerified(s, generation, current, true)) {
             setError(undefined);
-            setDeadline(
-              Math.max(s.cooldown ?? 0, s.refreshAvailableAt ?? 0),
-            );
+            setDeadline(Math.max(s.cooldown ?? 0, s.refreshAvailableAt ?? 0));
           }
           return;
         }
         let schoologyError:
           { cause: unknown; result: SchoologyCheck } | undefined;
         let schoologyCooldown: number | undefined;
-        let next =
+        let next: SavedState =
           latest.account === s.account
             ? latest
             : {
@@ -874,9 +840,8 @@ export default function App({
                 primaryLms: !latest.account ? primaryLms : undefined,
               };
         if (portalOnly && latest.account !== s.account) {
-          const { readSnapshotWithCooldown } = await (
-            snapshotModulePromise ?? import("./refresh")
-          );
+          const { readSnapshotWithCooldown } = await (snapshotModulePromise ??
+            import("./refresh"));
           ({ state: next } = await readSnapshotWithCooldown(
             next,
             { ...s, schoologyConnected: false },
@@ -920,9 +885,8 @@ export default function App({
                 Math.ceil((s.cooldown - Date.now()) / 1000),
               );
             if (!current()) return;
-            const { readSnapshotWithCooldown } = await (
-              snapshotModulePromise ?? import("./refresh")
-            );
+            const { readSnapshotWithCooldown } = await (snapshotModulePromise ??
+              import("./refresh"));
             ({ state: next, cooldown: schoologyCooldown } =
               await readSnapshotWithCooldown(
                 next,
@@ -961,6 +925,7 @@ export default function App({
         let portalFailed = false;
         let portalProblem: AppFeedback | undefined;
         for (const provider of ["campus", "carmen"] as const) {
+          if (!s.user?.features[provider]) continue;
           if (
             target !== "all" &&
             target !== provider &&
@@ -994,7 +959,9 @@ export default function App({
               if (feedback.tone === "offline") {
                 const name =
                   provider === "campus" ? "Infinite Campus" : "CarmenCanvas";
-                const saved = next.courses.some((c) => c.fields.provider === provider)
+                const saved = next.courses.some(
+                  (c) => c.fields.provider === provider,
+                )
                   ? ` Saved ${name} grades are still available.`
                   : "";
                 portalProblem = {
@@ -1020,7 +987,11 @@ export default function App({
               })
             : s;
         if (!current()) return;
-        if (!baseStatus.authenticated || baseStatus.account !== next.account) {
+        if (
+          !baseStatus.authenticated ||
+          baseStatus.user?.id !== userId ||
+          baseStatus.account !== next.account
+        ) {
           if (
             await repository.revokeAccess(checked.receipt, generation, current)
           )
@@ -1082,19 +1053,26 @@ export default function App({
       } catch (e) {
         if (!current()) return;
         const siteUnavailable =
-          !statusChecked && e instanceof RequestError &&
+          !statusChecked &&
+          e instanceof RequestError &&
           (e.code === "invalidResponse" ||
             (e.code === "requestFailed" && (e.status ?? 0) >= 500));
-        setError(siteUnavailable
-          ? { tone: "site-unavailable", message: "Can’t reach GradeViewer right now." }
-          : requestFeedback(e));
+        setError(
+          siteUnavailable
+            ? {
+                tone: "site-unavailable",
+                message: "Can’t reach GradeViewer right now.",
+              }
+            : requestFeedback(e),
+        );
         if (storageGeneration !== undefined)
           await recordRefreshFailure(
             e,
             account,
             storageGeneration,
             current,
-            retryClaimed || (automaticRetry && !statusChecked && onlineAndVisible()),
+            retryClaimed ||
+              (automaticRetry && !statusChecked && onlineAndVisible()),
           );
         if (current() && e instanceof RequestError && e.retryAfter)
           setDeadline(Date.now() + e.retryAfter * 1000);
@@ -1102,58 +1080,35 @@ export default function App({
       }
     };
     const work: Promise<unknown> = navigator.locks
-      ? navigator.locks.request("gradeviewer-refresh", run)
+      ? navigator.locks.request("gradeviewer-hosted:refresh:" + userId, run)
       : run();
-    task = work.then(() => {}).finally(() => {
-      if (flight.current !== task) return;
-      setBusy(false);
-      flight.current = undefined;
-    });
+    task = work
+      .then(() => {})
+      .finally(() => {
+        if (flight.current !== task) return;
+        setBusy(false);
+        flight.current = undefined;
+      });
     flight.current = task;
     return task;
   }
   useEffect(() => {
     let active = true;
-    let registration: ServiceWorkerRegistration | undefined;
-    let checkingShell = false;
-    let maintenanceStarted = false;
-    let deferredTimer: number | undefined;
-    const offer = (worker: ServiceWorker) => {
-      void isNewAppShell(worker)
-        .then((changed) => {
-          if (active && changed) setUpdate(worker);
-        })
-        .catch(() => {});
-    };
-    const checkInstalledShell = () => {
-      if (
-        !active || !registration || checkingShell || !navigator.onLine ||
-        document.visibilityState !== "visible"
-      ) return;
-      checkingShell = true;
-      void checkForAppUpdate(registration)
-        .then((worker) => {
-          if (worker) offer(worker);
-        })
-        .catch(() => {})
-        .finally(() => {
-          checkingShell = false;
-        });
-    };
-    const shellTimer = window.setInterval(checkInstalledShell, 60_000);
-    if (!initial) void restoreCache().catch(() => {});
+
     void refresh().catch(() => {});
     const onMessage = (event: MessageEvent) => {
       if (!active) return;
-      if (event.data === "reset") {
-        closePortalSignIns();
+      if (event.data === "session" || event.data === "reset") {
+        hideCache();
         location.reload();
         return;
       }
+      if (sessionEnded.current) return;
       const operation = cacheGeneration.current;
       const eligible = () => active && operation === cacheGeneration.current;
       void (async () => {
-        const { saved, receipt, generation } = await repository.workspace();
+        const { saved, receipt, generation } =
+          await repository.workspace(userId);
         if (!eligible()) return;
         if (event.data === "locked") {
           if (receipt?.locked) hideCache();
@@ -1161,7 +1116,7 @@ export default function App({
         }
         if (event.data === "disconnect") {
           if (!saved.account && !receipt?.account) {
-            hideCache();
+            location.reload();
             apply(emptyState());
           }
           return;
@@ -1206,7 +1161,8 @@ export default function App({
     };
     const openChannel = () => {
       if (channel.current) return;
-      const bc = new BroadcastChannel("gradeviewer");
+      if (!("BroadcastChannel" in window)) return;
+      const bc = new BroadcastChannel("gradeviewer-hosted");
       bc.onmessage = onMessage;
       channel.current = bc;
     };
@@ -1222,7 +1178,6 @@ export default function App({
       wasHidden = document.visibilityState === "hidden";
       if (returning) {
         void refresh().catch(() => {});
-        checkInstalledShell();
       }
     };
     const installer = (e: Event) => {
@@ -1235,95 +1190,29 @@ export default function App({
     const onPageShow = (e: PageTransitionEvent) => {
       expireCache();
       if (!e.persisted) return;
-      openChannel();
-      void refresh().catch(() => {});
-      checkInstalledShell();
+      hideCache();
+      location.reload();
     };
     window.addEventListener("beforeinstallprompt", installer);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
     const connectivity = () => {
       setOnline(navigator.onLine);
-      checkInstalledShell();
     };
     window.addEventListener("online", connectivity);
     window.addEventListener("offline", connectivity);
     document.addEventListener("visibilitychange", visibility);
-    const runPostStartup = () => {
-      if (!active || maintenanceStarted) return;
-      maintenanceStarted = true;
-      window.clearTimeout(deferredTimer);
-      void readInstallation()
-        .then((value) => {
-          if (active) setInstallation(value);
-        })
-        .catch(() => {});
-      if ("serviceWorker" in navigator) {
-        void cleanupAppCaches(navigator.serviceWorker).catch(() => {});
-        if (registration?.active && !registration.waiting)
-          checkInstalledShell();
-      }
-    };
-    void (flight.current ?? Promise.resolve()).then(runPostStartup, runPostStartup);
-    deferredTimer = window.setTimeout(runPostStartup, 250);
-    let onUpdateFound: (() => void) | undefined;
-    let onControllerChange: (() => void) | undefined;
-    if ("serviceWorker" in navigator) {
-      const serviceWorker = navigator.serviceWorker;
-      let hadController = !!serviceWorker.controller;
-      const cleanCaches = () => {
-        void cleanupAppCaches(serviceWorker).catch(() => {});
-      };
-      void navigator.serviceWorker
-        .register("/sw.js", { updateViaCache: "none" })
-        .then((reg) => {
-          if (!active) return;
-          registration = reg;
-          if (reg.waiting) offer(reg.waiting);
-          else if (reg.active && maintenanceStarted) checkInstalledShell();
-          const observe = () => {
-            const worker = reg.installing;
-            worker?.addEventListener("statechange", () => {
-              if (
-                worker.state === "installed" &&
-                navigator.serviceWorker.controller
-              )
-                offer(worker);
-            });
-          };
-          onUpdateFound = observe;
-          observe();
-          reg.addEventListener("updatefound", observe);
-        })
-        .catch(() => {});
-      onControllerChange = () => {
-        cleanCaches();
-        if (hadController && navigator.serviceWorker.controller)
-          offer(navigator.serviceWorker.controller);
-        hadController = true;
-      };
-      navigator.serviceWorker.addEventListener(
-        "controllerchange",
-        onControllerChange,
-      );
-    }
+
     return () => {
       active = false;
-      window.clearTimeout(deferredTimer);
-      window.clearInterval(shellTimer);
+
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("beforeinstallprompt", installer);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("online", connectivity);
       window.removeEventListener("offline", connectivity);
-      if (registration && onUpdateFound)
-        registration.removeEventListener("updatefound", onUpdateFound);
-      if (onControllerChange && "serviceWorker" in navigator)
-        navigator.serviceWorker.removeEventListener(
-          "controllerchange",
-          onControllerChange,
-        );
+
       closeChannel();
       campusWindow.current?.close();
       campusWindow.current = null;
@@ -1331,155 +1220,7 @@ export default function App({
       carmenWindow.current = null;
     };
   }, []);
-  const updateAccount = status?.account;
-  const updateAuthenticated = status?.authenticated;
-  const updateSessionExpires = status?.sessionExpires;
-  useLayoutEffect(() => {
-    if (!updatingCopy || updatingCopy.phase === "starting") return;
-    if (
-      update ||
-      !updateAuthenticated ||
-      updateAccount !== updatingCopy.account
-    ) {
-      setUpdatingCopy(undefined);
-      return;
-    }
 
-    const { phase, version: target, startedAt, dispatchedAfter } = updatingCopy;
-    const interval = 3000;
-    const cap = startedAt + 240_000;
-    const deadline = Math.min(cap, updateSessionExpires ?? cap);
-    const operation = cacheGeneration.current;
-    const scope = new AbortController();
-    let request: AbortController | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let nextCheck = phase === "running" ? startedAt + interval : Date.now();
-    let nextWorkflowCheck = startedAt + 15_000;
-    const sameOperation = () => cacheGeneration.current === operation;
-    const visibleOnline = () =>
-      document.visibilityState === "visible" && navigator.onLine;
-    const stop = () => {
-      scope.abort();
-      request?.abort();
-      clearTimeout(timer);
-      clearTimeout(expiry);
-    };
-    const finish = (message?: string) => {
-      stop();
-      setUpdatingCopy(undefined);
-      if (message) setUpdateMessage(message);
-    };
-    const expire = () => {
-      if (sameOperation())
-        finish(
-          Date.now() >= cap
-            ? updatingProgressMessage(target, "timeout")
-            : undefined,
-        );
-      else stop();
-    };
-    const schedule = () => {
-      clearTimeout(timer);
-      if (scope.signal.aborted || !sameOperation()) return;
-      if (Date.now() >= deadline) return expire();
-      if (!visibleOnline()) {
-        request?.abort();
-        return;
-      }
-      if (!request)
-        timer = setTimeout(
-          () => void poll(),
-          Math.max(0, nextCheck - Date.now()),
-        );
-    };
-    const poll = async () => {
-      if (!visibleOnline() || !sameOperation() || Date.now() >= deadline)
-        return schedule();
-      const { signal } = (request = new AbortController());
-      nextCheck = Date.now() + interval;
-      const current = () =>
-        !signal.aborted &&
-        sameOperation() &&
-        visibleOnline() &&
-        Date.now() < deadline;
-      try {
-        const registration = await navigator.serviceWorker?.getRegistration();
-        if (!current()) return;
-        if (registration?.waiting) {
-          setUpdate(registration.waiting);
-          finish();
-          return;
-        }
-        const deployed = await readInstallation(signal).catch(() => undefined);
-        if (!current()) return;
-        if (deployed) setInstallation(deployed);
-        if (
-          phase === "running" &&
-          (!deployed || deployed.version === version) &&
-          Date.now() >= nextWorkflowCheck
-        ) {
-          nextWorkflowCheck = Date.now() + 15_000;
-          const workflow = await api<UpdateWorkflowStatus>(
-            "updates/status",
-            undefined,
-            AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-          );
-          if (!current()) return;
-          const previousRun =
-            dispatchedAfter !== undefined &&
-            workflow.updatedAt &&
-            Date.parse(workflow.updatedAt) < dispatchedAfter;
-          if (!previousRun && workflow.state === "failed") {
-            finish(updatingProgressMessage(target, "failed"));
-            return;
-          }
-          if (!previousRun && workflow.state === "succeeded") {
-            setUpdatingCopy({ ...updatingCopy, phase: "deploying" });
-            return;
-          }
-        }
-        if (deployed?.version === version) return;
-        const shell = await (registration && checkForAppUpdate(
-          registration, undefined, signal,
-        ).catch(() => undefined));
-        if (!current()) return;
-        if (shell) {
-          setUpdate(shell);
-          finish();
-        } else if (
-          phase === "running" &&
-          deployed && deployed.version !== version
-        ) {
-          setUpdatingCopy({ ...updatingCopy, phase: "deploying" });
-        }
-      } catch (error) {
-        if (current() && error instanceof RequestError && error.status === 401)
-          finish();
-      } finally {
-        request = undefined;
-        schedule();
-      }
-    };
-    const expiry = setTimeout(expire, Math.max(0, deadline - Date.now()));
-    document.addEventListener("visibilitychange", schedule, {
-      signal: scope.signal,
-    });
-    window.addEventListener("online", schedule, { signal: scope.signal });
-    window.addEventListener("offline", schedule, { signal: scope.signal });
-    schedule();
-    return stop;
-  }, [
-    updatingCopy,
-    update,
-    updateAuthenticated,
-    updateAccount,
-    updateSessionExpires,
-  ]);
-  useEffect(() => {
-    if (!passwordChanged) return;
-    const timer = setTimeout(() => setPasswordChanged(false), 5000);
-    return () => clearTimeout(timer);
-  }, [passwordChanged]);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 2500);
@@ -1496,14 +1237,17 @@ export default function App({
       if (deadline) setDeadline(0);
       return;
     }
-    const timer = setTimeout(() => {
-      setDeadline((current) => (current <= Date.now() ? 0 : current));
-      setRefreshRetry((current) =>
-        current && current.phase === "waiting" && current.due <= Date.now()
-          ? { ...current }
-          : current,
-      );
-    }, Math.min(remaining, 2_147_000_000));
+    const timer = setTimeout(
+      () => {
+        setDeadline((current) => (current <= Date.now() ? 0 : current));
+        setRefreshRetry((current) =>
+          current && current.phase === "waiting" && current.due <= Date.now()
+            ? { ...current }
+            : current,
+        );
+      },
+      Math.min(remaining, 2_147_000_000),
+    );
     return () => clearTimeout(timer);
   }, [refreshBlockedUntil, deadline]);
   useEffect(() => {
@@ -1653,13 +1397,31 @@ export default function App({
       return { ...current, courses };
     });
   }
-  const usingCarmen = state.primaryLms === "carmen";
+  const user =
+    status?.user ??
+    (cachedUnlocked && initial.receipt?.user?.id === userId
+      ? initial.receipt.user
+      : undefined);
+  const features = user?.features;
+  const usingCarmen =
+    !!features?.carmen &&
+    (!features.schoology || state.primaryLms === "carmen");
   const gradeOrder = appearance.gradeOrder;
   const listDublinFallback =
     gradeOrder === "letter" && !usingCarmen ? "fallback" : undefined;
   const workspaceCourses = useMemo(
-    () => selectWorkspaceCourses(state),
-    [state],
+    () =>
+      selectWorkspaceCourses({
+        ...state,
+        primaryLms: usingCarmen ? "carmen" : "schoology",
+      }).filter((course) =>
+        course.fields.provider === "campus"
+          ? features?.campus
+          : course.fields.provider === "carmen"
+            ? features?.carmen
+            : features?.schoology,
+      ),
+    [state, features, usingCarmen],
   );
   const displayedCourses = useMemo(
     () => visibleCourses(workspaceCourses),
@@ -1873,7 +1635,7 @@ export default function App({
       behavior: appearance.reducedMotion ? "instant" : "smooth",
     });
   }
-  function navigate(next: "grades" | "profile", keyboard: boolean) {
+  function navigate(next: "grades" | "profile" | "admin", keyboard: boolean) {
     if (next === tab && !selected) {
       if (keyboard) heading.current?.focus({ preventScroll: true });
       scrollToTop();
@@ -1967,7 +1729,9 @@ export default function App({
               key={a.id}
               className={"assignment row " + (dropped ? "dropped" : "")}
             >
-              {readOnly ? details : (
+              {readOnly ? (
+                details
+              ) : (
                 <button
                   type="button"
                   className="assignment-main"
@@ -2211,18 +1975,30 @@ export default function App({
         ? activeCourseSummary
         : {
             scope: descriptor(c),
-            est: estimateQuarter(c, coursesByPhysical.get(physicalKey(c)) ?? state.courses),
-            age: updateAge(latestGradeUpdate(c, coursesByPhysical.get(physicalKey(c)) ?? state.courses)),
+            est: estimateQuarter(
+              c,
+              coursesByPhysical.get(physicalKey(c)) ?? state.courses,
+            ),
+            age: updateAge(
+              latestGradeUpdate(
+                c,
+                coursesByPhysical.get(physicalKey(c)) ?? state.courses,
+              ),
+            ),
           };
     const dublinLetter = isSchoology(c)
       ? "derived"
-      : usingCarmen ? undefined : "fallback";
+      : usingCarmen
+        ? undefined
+        : "fallback";
     const courseSummary = (
       <div className="summary row">
         <div className="row-text">
           <div className="period-grade-heading">
             <strong>Course Grade</strong>
-            {overallProjection && <span className="projection-badge">What-if</span>}
+            {overallProjection && (
+              <span className="projection-badge">What-if</span>
+            )}
             {hasChanges && (
               <button
                 type="button"
@@ -2279,10 +2055,7 @@ export default function App({
             <Calculator size={15} aria-hidden="true" />
             Final Grade Calculator
           </button>
-          <button
-            disabled={!hasChanges}
-            onClick={() => void resetCourse(c)}
-          >
+          <button disabled={!hasChanges} onClick={() => void resetCourse(c)}>
             <RotateCcw size={15} aria-hidden="true" />
             Reset All Changes
           </button>
@@ -2299,7 +2072,11 @@ export default function App({
                 visibilitySaving ||
                 !(status?.schoologyVisibility || state.schoologyVisibility)
               }
-              title="Hide from Grades and GPA on your devices"
+              title={
+                features?.dublinGpa
+                  ? "Hide from Grades and GPA on your devices"
+                  : "Hide from Grades on your devices"
+              }
               onClick={(event) =>
                 void setSchoologyHidden(c, true, event.detail === 0)
               }
@@ -2314,18 +2091,31 @@ export default function App({
     const quarterSummary = (
       <QuarterSummary
         exitPlacement={pendingQuarterExit}
-        show={separateSemester && (!!periodProjection || (showQuarter && scope.kind === "quarter"))}
+        show={
+          separateSemester &&
+          (!!periodProjection || (showQuarter && scope.kind === "quarter"))
+        }
       >
         <div className="section-heading">
           <div className="period-grade-heading">
             <h2>{scope.label} Grade</h2>
-            {periodProjection && <span className="projection-badge">What-if</span>}
+            {periodProjection && (
+              <span className="projection-badge">What-if</span>
+            )}
           </div>
           <SummaryGrade
-            label={scope.kind === "quarter" ? "What-If quarter grade" : "What-If period grade"}
+            label={
+              scope.kind === "quarter"
+                ? "What-If quarter grade"
+                : "What-If period grade"
+            }
             order={appearance.gradeOrder}
             projection={periodProjection}
-            actual={est ? { percent: est.percent, digits: est.digits, estimate: true } : c.grade}
+            actual={
+              est
+                ? { percent: est.percent, digits: est.digits, estimate: true }
+                : c.grade
+            }
             dublinLetter={dublinLetter}
           />
         </div>
@@ -2353,300 +2143,39 @@ export default function App({
         )}
         {periodProblem && (
           <p className="muted">
-            {{
-              unknownRules: "A What-if grade needs the grading rules for this period.",
-              incompleteData: "A What-if grade needs the missing numeric scores or assignment categories for this period.",
-              invalidInput: "A What-if grade needs valid point totals and grading rules for this period.",
-              noGradedAssignments: "A What-if grade needs at least one counted assignment worth points.",
-              zeroPointPercentage: "This category averages assignment percentages. Try adding extra credit to an existing score.",
-            }[periodProblem]}
+            {
+              {
+                unknownRules:
+                  "A What-if grade needs the grading rules for this period.",
+                incompleteData:
+                  "A What-if grade needs the missing numeric scores or assignment categories for this period.",
+                invalidInput:
+                  "A What-if grade needs valid point totals and grading rules for this period.",
+                noGradedAssignments:
+                  "A What-if grade needs at least one counted assignment worth points.",
+                zeroPointPercentage:
+                  "This category averages assignment percentages. Try adding extra credit to an existing score.",
+              }[periodProblem]
+            }
           </p>
         )}
-        {hasChanges && separateSemester && !overallProjection && !periodProblem && (
-          <p className="muted">
-            {periodProjection
-              ? "The period What-if grade is shown above. The semester total needs matching period grades and weights."
-              : "Open the edited period to see its What-if result. The posted semester grade is shown here."}
-          </p>
-        )}
+        {hasChanges &&
+          separateSemester &&
+          !overallProjection &&
+          !periodProblem && (
+            <p className="muted">
+              {periodProjection
+                ? "The period What-if grade is shown above. The semester total needs matching period grades and weights."
+                : "Open the edited period to see its What-if result. The posted semester grade is shown here."}
+            </p>
+          )}
       </>
     );
   }
-  function setUpdateDispatch(dispatch: UpdateDispatchInfo) {
-    setStatus((current) => current?.authenticated ? { ...current, updateDispatch: dispatch } : current);
-  }
-  async function checkUpdates(connected?: UpdateDispatchInfo) {
-    const operation = cacheGeneration.current;
-    if (updateCheckInFlight.current === operation || updatingCopy) return;
-    updateCheckInFlight.current = operation;
-    setCheckingUpdate(true);
-    setUpdateMessage("");
-    setUpdateWorkflowUrl(undefined);
-    const current = () => operation === cacheGeneration.current;
-    // Allow the Worker's ten-second GitHub check to finish before giving up.
-    const deadlineController = new AbortController();
-    const deadline = deadlineController.signal;
-    const deadlineTimer = setTimeout(
-      () => deadlineController.abort(new DOMException("Timed out", "TimeoutError")),
-      12_000,
-    );
-    try {
-      const shell = navigator.serviceWorker
-        ?.getRegistration()
-        .then((registration) => registration && checkForAppUpdate(registration))
-        .catch(() => undefined);
-      const waitSignal = (ms: number) =>
-        new Promise<void>((resolve) => {
-          if (deadline.aborted) return resolve();
-          const done = () => {
-            clearTimeout(timer);
-            deadline.removeEventListener("abort", done);
-            resolve();
-          };
-          const timer = setTimeout(done, ms);
-          deadline.addEventListener("abort", done, { once: true });
-        });
-      const transientFailure = (error: unknown) =>
-        isOffline(error) ||
-        error instanceof TypeError ||
-        error instanceof SyntaxError ||
-        (error instanceof DOMException && error.name === "TimeoutError") ||
-        (error instanceof RequestError &&
-          (error.code === "invalidResponse" ||
-            error.code === "releaseCheckUnavailable" ||
-            error.code === "requestFailed" ||
-            (error.status !== undefined && error.status >= 500))) ||
-        (error instanceof Error &&
-          error.message === "Deployment information unavailable.");
-      const loadMetadata = async () => {
-        let savedDeployment: Installation | undefined;
-        let savedOfficial:
-          | { channel: Installation["channel"]; value: OfficialRelease }
-          | undefined;
-        let lastDeployed: PromiseSettledResult<Installation> = {
-          status: "rejected",
-          reason: new Error("Deployment information unavailable."),
-        };
-        let lastOfficial: PromiseSettledResult<OfficialRelease> = {
-          status: "rejected",
-          reason: new RequestError("releaseCheckUnavailable"),
-        };
-        const delays = [450, 900, 1800, 3000];
-        for (let attempt = 0; attempt <= delays.length; attempt++) {
-          const deployment = savedDeployment
-            ? Promise.resolve(savedDeployment)
-            : readInstallation(deadline);
-          const canReuseOfficial =
-            savedOfficial !== undefined &&
-            savedDeployment !== undefined &&
-            savedOfficial.channel === savedDeployment.channel;
-          const [deployed, official] = await Promise.allSettled([
-            deployment,
-            canReuseOfficial
-              ? Promise.resolve(savedOfficial!.value)
-              : readOfficialRelease(
-                  savedDeployment ?? installation,
-                  deployment,
-                  (path) => api<OfficialRelease>(path, undefined, deadline),
-                ),
-          ]);
-          if (deployed.status === "fulfilled") {
-            savedDeployment = deployed.value;
-            lastDeployed = deployed;
-          } else lastDeployed = deployed;
-          if (official.status === "fulfilled") {
-            savedOfficial = {
-              channel:
-                deployed.status === "fulfilled"
-                  ? deployed.value.channel
-                  : (savedDeployment ?? installation)?.channel,
-              value: official.value,
-            };
-          }
-          lastOfficial = official;
-          const retryDeployment =
-            deployed.status === "rejected" && transientFailure(deployed.reason);
-          const retryOfficial =
-            official.status === "rejected" &&
-            (deployed.status !== "fulfilled" ||
-              deployed.value.version === version) &&
-            transientFailure(official.reason);
-          if (
-            attempt === delays.length ||
-            (!retryDeployment && !retryOfficial) ||
-            !current() ||
-            deadline.aborted
-          )
-            break;
-          await waitSignal(delays[attempt]);
-          if (!current() || deadline.aborted) break;
-        }
-        return [lastDeployed, lastOfficial] as const;
-      };
-      const metadata = loadMetadata();
-      const ready = shell?.then((worker) => {
-        if (!worker) return metadata;
-        if (current()) setUpdate(worker);
-      });
-      const checked = ready
-        ? await Promise.race([ready, metadata])
-        : await metadata;
-      if (!current() || !checked) return;
-      const [deployed, official] = checked;
-      if (deployed.status === "fulfilled") setInstallation(deployed.value);
-      if (!update || update.state === "redundant") {
-        if (deployed.status === "rejected") throw deployed.reason;
-        const installed = deployed.value;
-        if (official.status === "rejected") {
-          if (installed.version === version) throw official.reason;
-          setUpdateMessage(describeUpdate(version, installed, undefined, false));
-          return;
-        }
-        const release = official.value;
-        const newerRelease =
-          installed.version === version &&
-          compareVersions(release.version, version) > 0;
-        setUpdateMessage(
-          connected && installed.version === version && !newerRelease
-            ? "GitHub connected. You’re up to date."
-            : describeUpdate(version, installed, release, false),
-        );
-        if (
-          !newerRelease ||
-          !(status?.authenticated || cachedUnlocked) ||
-          installed.automation !== "installed"
-        )
-          return;
 
-        let dispatch = connected ?? status?.updateDispatch;
-        let account = status?.authenticated ? status.account : undefined;
-        if (!dispatch || !account) {
-          const { generation, receipt } = await repository.workspace();
-          const latest = await api<Status>("status", undefined, deadline).catch(
-            () => undefined,
-          );
-          if (!current() || !latest || (await observeReset(latest))) return;
-          if (!latest.authenticated) {
-            if (await repository.revokeAccess(receipt, generation, current))
-              hideCache(latest);
-            return;
-          }
-          if (!status?.authenticated) {
-            const verified = normalizeStatus(latest);
-            const confirmed = await repository.confirmAccess(
-              latest.account,
-              latest.sessionExpires,
-              generation,
-              current,
-              latest.connected,
-              verified.portals?.campus?.selected,
-            );
-            if (!current()) return;
-            if (!confirmed) {
-              hideCache();
-              return;
-            }
-            const accountMatches = confirmed.account === latest.account;
-            if (!accountMatches) {
-              apply(emptyState());
-              setFresh(false);
-            } else if (!latest.connected) {
-              setFresh(false);
-            }
-            setStatus((existing) =>
-              existing?.authenticated
-                ? existing.account === verified.account &&
-                  verified.updateDispatch
-                  ? { ...existing, updateDispatch: verified.updateDispatch }
-                  : existing
-                : verified,
-            );
-            setCachedUntil(undefined);
-            account = latest.account;
-            dispatch = latest.updateDispatch;
-          } else if (latest.account === status.account) {
-            account = latest.account;
-            dispatch = latest.updateDispatch;
-            if (dispatch) setUpdateDispatch(dispatch);
-          }
-        }
-        if (!dispatch || !account || !current()) return;
-        if (!dispatch.configured) {
-          if (dispatch.github) setGitHubUpdate({ github: dispatch.github, workflowUrl: dispatch.workflowUrl });
-          else setUpdateWorkflowUrl(dispatch.workflowUrl);
-          return;
-        }
-        setUpdatingCopy({
-          version: release.version,
-          phase: "starting",
-          account,
-          startedAt: Date.now(),
-        });
-        setCheckingUpdate(false);
-        const dispatchedAfter = Math.floor(Date.now() / 1000) * 1000;
-        const result = await api<UpdateDispatchResult>("updates/dispatch", {
-          channel: installed.channel ?? "stable",
-          currentVersion: version,
-        }).catch((): UpdateDispatchResult => ({ status: "unavailable" }));
-        if (!current()) return;
-        if (
-          result.status === "dispatched" ||
-          result.status === "alreadyRunning"
-        ) {
-          setUpdateMessage("");
-          setUpdatingCopy({
-            version: result.version ?? release.version,
-            phase: "running",
-            account,
-            startedAt: Date.now(),
-            dispatchedAfter:
-              result.status === "dispatched" ? dispatchedAfter : undefined,
-          });
-        } else {
-          setUpdateMessage(updateDispatchMessage(release.version, result));
-          if (result.status === "notConfigured" && dispatch.github) {
-            const github = { ...dispatch.github, connected: false };
-            setUpdateDispatch({ ...dispatch, configured: false, github });
-            setGitHubUpdate({ github, workflowUrl: dispatch.workflowUrl });
-            return;
-          }
-          if (result.status !== "upToDate")
-            setUpdateWorkflowUrl(result.workflowUrl ?? dispatch.workflowUrl);
-        }
-      }
-    } catch (error) {
-      if (!current()) return;
-      setUpdateMessage(
-        deadline.aborted
-          ? "The update check timed out. Try again."
-          : isOffline(error) || error instanceof TypeError
-            ? "Couldn’t check for updates. Try again later."
-            : error instanceof RequestError && error.code === "releaseCheckUnavailable"
-              ? "Couldn’t check official releases right now. Try again later."
-              : "Couldn’t verify update information. Try again later.",
-      );
-    } finally {
-      clearTimeout(deadlineTimer);
-      if (current()) {
-        updateCheckInFlight.current = undefined;
-        setCheckingUpdate(false);
-        setUpdatingCopy((copy) =>
-          copy?.phase === "starting" ? undefined : copy,
-        );
-      }
-    }
-  }
-  async function disconnectGitHubUpdates() {
-    try {
-      setUpdateDispatch(await api<UpdateDispatchInfo>("updates/disconnect", {}));
-      setUpdateMessage("Manual GitHub connection removed. Remove the GitHub App in your repository to stop release-day updates.");
-    } catch (error) {
-      setUpdateMessage(requestFeedback(error).message);
-    }
-  }
   async function disconnect() {
     setFinalOpen(false);
-    if (status?.portals?.carmen?.connected) {
+    if (features?.carmen && status?.portals?.carmen?.connected) {
       const generation = await repository.generation();
       await api("schoology/disconnect", {});
       closePortalSignIns("campus");
@@ -2673,12 +2202,13 @@ export default function App({
       await refresh(undefined, true).catch(() => {});
       return;
     }
-    await api("disconnect", {});
+    await api("schoology/disconnect", {});
     closePortalSignIns();
-    hideCache();
+    invalidateRefresh();
     apply(emptyState());
     await repository.clear();
     broadcast("disconnect");
+    location.reload();
   }
   const swipeCompleted = useEdgeSwipeBack({
     container: app,
@@ -2722,8 +2252,8 @@ export default function App({
         ? `translate3d(${returning ? -14 : 28}%, 0, 0)`
         : "translate3d(0, 6px, 0)"
       : horizontal
-      ? `translate3d(${returning ? -18 : 22}px, 0, 0)`
-      : "translate3d(0, 8px, 0)";
+        ? `translate3d(${returning ? -18 : 22}px, 0, 0)`
+        : "translate3d(0, 8px, 0)";
 
     element.style.willChange = compact ? "transform" : "transform, opacity";
     const animation = element.animate(
@@ -2771,11 +2301,22 @@ export default function App({
     return () => animation.cancel();
   }, [period, selected, view, appearance.reducedMotion]);
   const locked = accessExpired || (!status?.authenticated && !cachedUnlocked);
-  const setupStage = !status?.authenticated || setup === "seen"
-    ? undefined
-    : setup === "pending" && !status.connected
-      ? "open"
-      : setup === "pending" ? undefined : setup;
+  const requestedStage =
+    !status?.authenticated || setup === "seen"
+      ? undefined
+      : setup === "pending"
+        ? status.connected
+          ? undefined
+          : "open"
+        : setup === "carmen" && !features?.carmen
+          ? "open"
+          : setup;
+  const setupStage =
+    requestedStage === "open" && !features?.schoology
+      ? features?.carmen
+        ? "carmen"
+        : "appearance"
+      : requestedStage;
   const setupOpen = !!setupStage;
   useEffect(() => {
     if (setup === "pending" && status?.authenticated)
@@ -2795,26 +2336,7 @@ export default function App({
     } catch {}
     setSetup(stage);
   }
-  const updateProgress =
-    !update &&
-    updatingCopy &&
-    status?.authenticated &&
-    updatingCopy.account === status.account
-      ? updatingCopy
-      : undefined;
-  const updateBusy = checkingUpdate || !!updateProgress;
-  const githubUpdates = status?.updateDispatch?.github;
-  const canConnectSetupUpdates =
-    !!githubUpdates &&
-    !status?.updateDispatch?.configured &&
-    installation?.automation === "installed";
-  function connectGitHubUpdates() {
-    if (!githubUpdates) return;
-    setGitHubUpdate({
-      github: githubUpdates,
-      workflowUrl: status?.updateDispatch?.workflowUrl,
-    });
-  }
+
   useLayoutEffect(() => {
     const selector = nextFocus.current;
     if (!selector) return;
@@ -2865,7 +2387,11 @@ export default function App({
     else if (retryLostFocus) heading.current?.focus();
   }, [busy, retryingStatus]);
   const gradesReady =
-    fresh && !locked && (cachedUnlocked || status?.account === state.account);
+    fresh &&
+    !locked &&
+    (cachedUnlocked ||
+      status?.account === state.account ||
+      (!status?.account && state.courses.length > 0));
   useLayoutEffect(() => {
     const media = matchMedia(compactQuery);
     const update = () => setCompact(media.matches);
@@ -2877,19 +2403,25 @@ export default function App({
   useScrollHeader(
     app,
     navBar,
-    compact && !setupOpen && !starting && !(locked && status?.needsPassword),
+    compact && !setupOpen && !starting && !locked,
     tab,
     selected,
     view,
   );
+  const canAdmin = status?.user?.features.admin === true;
+  useEffect(() => {
+    if (tab === "admin" && status && !canAdmin) setTab("profile");
+  }, [tab, status, canAdmin, setTab]);
   const screenTitle =
-    tab === "profile"
-      ? "Settings"
-      : !selected
-        ? "My grades"
-        : view === "detail"
-          ? original?.title
-          : "Assignments";
+    tab === "admin"
+      ? "Host Admin"
+      : tab === "profile"
+        ? "Settings"
+        : !selected
+          ? "My grades"
+          : view === "detail"
+            ? original?.title
+            : "Assignments";
   const closeButton = selected && (
     <button
       className="icon close-course"
@@ -2899,17 +2431,29 @@ export default function App({
       <X aria-hidden="true" />
     </button>
   );
-  const backButton = selected && (
-    <button className="back" aria-label="Back" onClick={back}>
-      <ChevronLeft size={22} strokeWidth={2.2} aria-hidden="true" />
-      <span>{view === "detail" ? "My grades" : original?.title}</span>
-    </button>
-  );
+  const backButton =
+    compact && tab === "admin" ? (
+      <button
+        className="back"
+        aria-label="Back to Settings"
+        onClick={() => setTab("profile")}
+      >
+        <ChevronLeft size={22} strokeWidth={2.2} aria-hidden="true" />
+        <span>Settings</span>
+      </button>
+    ) : (
+      selected && (
+        <button className="back" aria-label="Back" onClick={back}>
+          <ChevronLeft size={22} strokeWidth={2.2} aria-hidden="true" />
+          <span>{view === "detail" ? "My grades" : original?.title}</span>
+        </button>
+      )
+    );
   const navigationBar = (
     <div
       ref={navBar}
       className="ios-nav-bar"
-      data-view={selected ? view : "root"}
+      data-view={tab === "admin" ? "assignments" : selected ? view : "root"}
       onClick={(event) => {
         if (!(event.target as Element).closest("button")) scrollToTop();
       }}
@@ -2944,7 +2488,10 @@ export default function App({
         ? schoologyCheck?.result
         : undefined;
   const campusNeedsSignIn =
-    !locked && !usingCarmen && status?.portals?.campus?.needsReconnect;
+    features?.campus &&
+    !locked &&
+    !usingCarmen &&
+    status?.portals?.campus?.needsReconnect;
   const disclose = (kind: keyof typeof openConnections, open: boolean) =>
     setOpenConnections((previous) =>
       previous[kind] === open ? previous : { ...previous, [kind]: open },
@@ -2960,20 +2507,40 @@ export default function App({
         else setTab("grades");
       }}
       disconnect={disconnect}
-      retainsCarmen={!!status?.portals?.carmen?.connected}
+      retainsCarmen={!!features?.carmen && !!status?.portals?.carmen?.connected}
     />
   );
-  function finishSetup() {
+  function finishSetup(forceGrades = false) {
     setSetup("seen");
-    setTab(status?.connected ? "grades" : "profile");
-    nextFocus.current = status?.connected ? "h1" : "#connections-heading";
+    const showGrades = forceGrades || status?.connected || stateRef.current.courses.length > 0;
+    setTab(showGrades ? "grades" : "profile");
+    nextFocus.current = showGrades ? "h1" : "#connections-heading";
+  }
+  async function handleBackupImported(
+    saved: SavedState | undefined,
+    response: ImportBackupResponse | undefined,
+  ) {
+    if (saved) {
+      const persisted = await repository.save(saved, { clearVisibility: false });
+      apply(persisted);
+      setFresh(true);
+    }
+    if (
+      response &&
+      (response.schoology.status === "connected" ||
+        response.campus.status !== "skipped" ||
+        response.carmen.status !== "skipped")
+    ) {
+      await refreshStatus().catch(() => {});
+    }
   }
   const canRefresh =
     !busy &&
     !locked &&
     (!!status?.connected || cachedUnlocked) &&
-    (usingCarmen || (deadline <= Date.now() &&
-      !(refreshRetry?.phase === "waiting" && refreshRetry.due > Date.now())));
+    (usingCarmen ||
+      (deadline <= Date.now() &&
+        !(refreshRetry?.phase === "waiting" && refreshRetry.due > Date.now())));
   async function retrySavedGrades() {
     if (!canRefresh || flight.current) return;
     setRetryingStatus(true);
@@ -2988,14 +2555,19 @@ export default function App({
   }
   const refreshStrip = showRetry &&
     (offline || (error && error.tone !== "cooldown") || retryingStatus) && (
-    <div className={offline ? "refresh-status offline" : "refresh-status"} role="status">
-      {offline && <WifiOff size={16} aria-hidden="true" />}
-      <span>
-        {error?.tone === "portal-offline" && !offline
-          ? error.message
-          : "Showing saved grades."}
-      </span>
-      {!retryingStatus && !offline && !usingCarmen &&
+      <div
+        className={offline ? "refresh-status offline" : "refresh-status"}
+        role="status"
+      >
+        {offline && <WifiOff size={16} aria-hidden="true" />}
+        <span>
+          {error?.tone === "portal-offline" && !offline
+            ? error.message
+            : "Showing saved grades."}
+        </span>
+        {!retryingStatus &&
+        !offline &&
+        !usingCarmen &&
         schoologyHealth === "reconnect" ? (
           <button
             onClick={() => {
@@ -3015,12 +2587,12 @@ export default function App({
             Retry
           </button>
         )}
-    </div>
-  );
+      </div>
+    );
   async function refreshStatus() {
     const operation = cacheGeneration.current;
     const eligible = () => operation === cacheGeneration.current;
-    const { saved, generation, receipt } = await repository.workspace();
+    const { saved, generation, receipt } = await repository.workspace(userId);
     const remote = await api<Status>("status");
     if (!eligible()) return;
     if (await observeReset(remote)) return;
@@ -3072,7 +2644,10 @@ export default function App({
     };
     await flight.current?.catch(() => {});
     if (navigator.locks)
-      await navigator.locks.request("gradeviewer-refresh", save);
+      await navigator.locks.request(
+        "gradeviewer-hosted:refresh:" + userId,
+        save,
+      );
     else await save();
   }
   async function switchLms(carmen: boolean) {
@@ -3096,7 +2671,29 @@ export default function App({
       setSwitchingLms(false);
     }
   }
-  const carmenConnection = (
+  const campusConnection = features?.campus && (
+    <PortalConnection
+      status={status?.portals?.campus}
+      saveSelection={saveCampusSelection}
+      refreshStatus={refreshStatus}
+      disabled={!schoologyConnected || busy || !status?.authenticated}
+      open={openConnections.campus}
+      onToggle={(open) => disclose("campus", open)}
+      signIn={portalSignIns.campus}
+      onSignInChange={(next) =>
+        setPortalSignIns((previous) => ({
+          ...previous,
+          campus: typeof next === "function" ? next(previous.campus) : next,
+        }))
+      }
+      signInWindow={campusWindow}
+      refresh={async () => {
+        await flight.current?.catch(() => {});
+        await refresh(undefined, true, "campus");
+      }}
+    />
+  );
+  const carmenConnection = features?.carmen && (
     <PortalConnection
       provider="carmen"
       status={status?.portals?.carmen}
@@ -3104,22 +2701,23 @@ export default function App({
       disabled={!status?.authenticated || busy}
       open={setupStage === "carmen" || openConnections.carmen}
       onToggle={(open) => {
-        if (!setupStage) disclose("carmen", open);
+        if (!setupStage || setupStage === "extras") disclose("carmen", open);
       }}
       signIn={portalSignIns.carmen}
       onSignInChange={(next) =>
         setPortalSignIns((previous) => ({
           ...previous,
-          carmen:
-            typeof next === "function"
-              ? next(previous.carmen)
-              : next,
+          carmen: typeof next === "function" ? next(previous.carmen) : next,
         }))
       }
       signInWindow={carmenWindow}
       refresh={async () => {
         await flight.current?.catch(() => {});
         await refresh(undefined, true, "carmen");
+        if (setupStage === "carmen" && stateRef.current.account) {
+          await switchLms(true);
+          advanceSetup("courses");
+        }
       }}
     >
       <div className="portal-body">
@@ -3130,197 +2728,163 @@ export default function App({
             checked={usingCarmen}
             disabled={busy || switchingLms}
             onChange={(event) =>
-              void switchLms(
-                event.target.checked,
-              ).catch((e) =>
+              void switchLms(event.target.checked).catch((e) =>
                 setError(requestFeedback(e)),
               )
             }
           />
-          <span
-            className="gpa-toggle-track"
-            aria-hidden="true"
-          />
+          <span className="gpa-toggle-track" aria-hidden="true" />
           <span>Use Carmen as main LMS</span>
         </label>
       </div>
     </PortalConnection>
   );
-  if (locked && status?.needsPassword) {
-    return (
-      <div className="onboarding-screen app-scroll" ref={app}>
-        <main className="owner-setup-layout" ref={content}>
-          <div className="owner-setup-heading">
-            <img src="/icon-192.png" alt="" width="60" height="60" />
-            <h1 ref={heading} tabIndex={-1}>Choose a password</h1>
-            <p>You’ll use it to unlock your personal GradeViewer.</p>
-          </div>
-          <div className="settings-card">
-            <ChoosePassword
-              onComplete={async (keyboard) => {
-                advanceSetup("open");
-                await openAfterUnlock(keyboard);
-              }}
-              onAlreadySet={async () => {
-                const remote = await api<Status>("status");
-                if (remote.authenticated) await openAfterUnlock(false);
-                else if (!remote.needsPassword) {
-                  setError(requestFeedback(new RequestError("passwordAlreadySet")));
-                  setStatus((current) => (current?.needsPassword ? remote : current));
-                }
-              }}
-            />
-          </div>
-        </main>
-      </div>
-    );
-  }
+  if (sessionEnded.current || (locked && status && !status.authenticated))
+    return <AuthScreen onSignedIn={signedIn} />;
   if (starting) return null;
   return (
     <>
       {setupOpen && <div className="onboarding-screen" aria-hidden="true" />}
-      {!setupOpen && <div
-        className="app-scroll"
-        ref={app}
-        onInputCapture={(e) => {
-          const form = (e.target as HTMLElement).closest("form");
-          if (form) form.dataset.dirty = "true";
-        }}
-      >
+      {!setupOpen && (
         <div
-          className={
-            "app" +
-            (tab === "profile" ? " settings-screen" : "") +
-            (tab === "grades" && selected && gradesReady
-              ? " course-screen"
-              : "")
-          }
+          className="app-scroll"
+          ref={app}
+          onInputCapture={(e) => {
+            const form = (e.target as HTMLElement).closest("form");
+            if (form) form.dataset.dirty = "true";
+          }}
         >
-          {compact && navigationBar}
-          <PullRefresh
-            container={app}
-            content={refreshContent}
-            active={tab === "grades" && gradesReady}
-            enabled={
-              canRefresh &&
-              tab === "grades" &&
-              gradesReady &&
-              !modal &&
-              !finalOpen &&
-              !install
+          <div
+            className={
+              "app" +
+              (tab === "profile" || tab === "admin" ? " settings-screen" : "") +
+              (tab === "admin" ? " admin-screen" : "") +
+              (tab === "grades" && selected && gradesReady
+                ? " course-screen"
+                : "")
             }
-            refresh={() => refresh(undefined, true)}
-          />
-          <div className="refresh-content" ref={refreshContent}>
-            <main ref={content}>
-              <header
-                className={
-                  selected
-                    ? "course-header"
-                    : gradesHome
-                      ? "grades-header"
-                      : undefined
-                }
-              >
-                {!compact && backButton}
-                <div>
-                  <h1 ref={heading} tabIndex={-1}>{screenTitle}</h1>
-                </div>
-                {!compact && closeButton}
-                {!selected && (
-                  <div className="header-actions">
-                    {gradesHome &&
-                      (!usingCarmen ? (
-                        <GpaSummary
-                          key={state.account}
-                          courses={workspaceCourses}
-                          settings={state.gpa}
-                          save={saveDublinGpa}
-                        />
-                      ) : (
-                        <GpaSummary
-                          key={state.account + ":carmen"}
-                          policy="osu"
-                          courses={workspaceCourses}
-                          settings={state.carmenGpa}
-                          save={saveCarmenGpa}
-                        />
-                      ))}
-                    {!locked && (
-                      <button
-                        ref={desktopRefresh}
-                        className="icon desktop-refresh"
-                        aria-label="Refresh grades"
-                        aria-busy={busy}
-                        disabled={!canRefresh}
-                        onClick={() =>
-                          void refresh(undefined, true).catch(() => {})
-                        }
-                      >
-                        <RefreshIcon size={24} loading={busy} />
-                      </button>
-                    )}
+          >
+            {compact && navigationBar}
+            <PullRefresh
+              container={app}
+              content={refreshContent}
+              active={tab === "grades" && gradesReady}
+              enabled={
+                canRefresh &&
+                tab === "grades" &&
+                gradesReady &&
+                !modal &&
+                !finalOpen &&
+                !install
+              }
+              refresh={() => refresh(undefined, true)}
+            />
+            <div className="refresh-content" ref={refreshContent}>
+              <main ref={content}>
+                <header
+                  className={
+                    selected
+                      ? "course-header"
+                      : gradesHome
+                        ? "grades-header"
+                        : undefined
+                  }
+                >
+                  {!compact && backButton}
+                  <div>
+                    <h1 ref={heading} tabIndex={-1}>
+                      {screenTitle}
+                    </h1>
                   </div>
-                )}
-              </header>
-              {error?.tone === "error" && !offlineGrades && (
+                  {!compact && closeButton}
+                  {!selected && tab !== "admin" && (
+                    <div className="header-actions">
+                      {gradesHome &&
+                        (usingCarmen
+                          ? features?.osuGpa
+                          : features?.dublinGpa) &&
+                        (!usingCarmen ? (
+                          <GpaSummary
+                            key={state.account}
+                            courses={workspaceCourses}
+                            settings={state.gpa}
+                            save={saveDublinGpa}
+                          />
+                        ) : (
+                          <GpaSummary
+                            key={state.account + ":carmen"}
+                            policy="osu"
+                            courses={workspaceCourses}
+                            settings={state.carmenGpa}
+                            save={saveCarmenGpa}
+                          />
+                        ))}
+                      {!locked && (
+                        <button
+                          ref={desktopRefresh}
+                          className="icon desktop-refresh"
+                          aria-label="Refresh grades"
+                          aria-busy={busy}
+                          disabled={!canRefresh}
+                          onClick={() =>
+                            void refresh(undefined, true).catch(() => {})
+                          }
+                        >
+                          <RefreshIcon size={24} loading={busy} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </header>
+                {error?.tone === "error" && !offlineGrades && (
                   <p role="alert" className="notice error">
                     {error.message}
                   </p>
                 )}
-              {visibilityError && (
-                <p role="status" className="notice">
-                  {visibilityError}
-                </p>
-              )}
-              {refreshStrip}
-              {tab === "grades" && !offline && campusNeedsSignIn && (
-                <div className="refresh-status campus-sign-in">
-                  <span role="status">Infinite Campus sign-in needed.</span>
-                  <button
-                    onClick={() => {
-                      disclose("campus", true);
-                      setTab("profile");
-                    }}
-                  >
-                    Connection settings
-                  </button>
-                </div>
-              )}
-              <div
-                className={
-                  tab === "profile"
-                    ? "profile"
-                    : course && view === "detail"
-                      ? "course-detail"
-                      : undefined
-                }
-              >
-                {tab === "profile" ? (
-                  <>
-                    <div className="settings-layout">
-                      <div className="settings-column settings-connections">
-                        {locked ? (
-                          <section className="settings-group">
-                            <h2>Unlock GradeViewer</h2>
-                            <div className="settings-card">
-                              <div
-                                className="connection-card-surface"
-                                aria-hidden="true"
-                              >
-                                <div className="connection-card-surface-clip">
-                                  <div className="connection-card-surface-fill" />
-                                </div>
-                              </div>
-                              <Unlock
-                                onUnlock={async (password, keyboard) => {
-                                  await api("login", { password });
-                                  await openAfterUnlock(keyboard);
-                                }}
-                              />
-                            </div>
-                          </section>
-                        ) : (
+                {visibilityError && (
+                  <p role="status" className="notice">
+                    {visibilityError}
+                  </p>
+                )}
+                {refreshStrip}
+                {tab === "grades" && !offline && campusNeedsSignIn && (
+                  <div className="refresh-status campus-sign-in">
+                    <span role="status">Infinite Campus sign-in needed.</span>
+                    <button
+                      onClick={() => {
+                        disclose("campus", true);
+                        setTab("profile");
+                      }}
+                    >
+                      Connection settings
+                    </button>
+                  </div>
+                )}
+                <div
+                  className={
+                    tab === "admin"
+                      ? "admin-shell"
+                      : tab === "profile"
+                        ? "profile"
+                        : course && view === "detail"
+                          ? "course-detail"
+                          : undefined
+                  }
+                >
+                  {tab === "admin" && canAdmin ? (
+                    <Suspense
+                      fallback={
+                        <div className="hosted-card admin-skeleton">
+                          <p className="muted">Loading Host Admin…</p>
+                        </div>
+                      }
+                    >
+                      <AdminPanel onSelfChange={refreshStatus} />
+                    </Suspense>
+                  ) : tab === "profile" ? (
+                    <>
+                      <div className="settings-layout">
+                        <div className="settings-column settings-connections">
                           <section className="settings-group">
                             <h2 id="connections-heading" tabIndex={-1}>
                               Connections
@@ -3334,12 +2898,14 @@ export default function App({
                                   <div className="connection-card-surface-fill" />
                                 </div>
                               </div>
-                              {!usingCarmen && (
+                              {!usingCarmen && features?.schoology && (
                                 <>
                                   {schoologyConnected ? (
                                     <ConnectionDisclosure
                                       title="Schoology"
-                                      icon={<User size={20} aria-hidden="true" />}
+                                      icon={
+                                        <User size={20} aria-hidden="true" />
+                                      }
                                       label={
                                         schoologyHealth === "offline"
                                           ? "Offline"
@@ -3352,8 +2918,8 @@ export default function App({
                                                 : schoologyHealth === "verified"
                                                   ? "Connected"
                                                   : busy
-                                                  ? "Checking…"
-                                                  : "Keys saved"
+                                                    ? "Checking…"
+                                                    : "Keys saved"
                                       }
                                       tone={
                                         schoologyHealth === "verified"
@@ -3368,7 +2934,8 @@ export default function App({
                                         disclose("schoology", open)
                                       }
                                     >
-                                      {(schoologyHealth === "offline" || schoologyHealth === "unavailable") && (
+                                      {(schoologyHealth === "offline" ||
+                                        schoologyHealth === "unavailable") && (
                                         <p className="schoology-offline-note">
                                           Your Schoology connection is saved.
                                           Check again when you have a
@@ -3397,627 +2964,573 @@ export default function App({
                                       {!setupOpen && schoologyForm}
                                     </>
                                   )}
-                                  <PortalConnection
-                                    status={status?.portals?.campus}
-                                    saveSelection={saveCampusSelection}
-                                    refreshStatus={refreshStatus}
-                                    disabled={!schoologyConnected}
-                                    open={openConnections.campus}
-                                    onToggle={(open) => disclose("campus", open)}
-                                    signIn={portalSignIns.campus}
-                                    onSignInChange={(next) =>
-                                      setPortalSignIns((previous) => ({
-                                        ...previous,
-                                        campus:
-                                          typeof next === "function"
-                                            ? next(previous.campus)
-                                            : next,
-                                      }))
-                                    }
-                                    signInWindow={campusWindow}
-                                    refresh={async () => {
-                                      await flight.current?.catch(() => {});
-                                      await refresh(undefined, true, "campus");
-                                    }}
-                                  />
+                                  {campusConnection}
                                 </>
                               )}
                               {carmenConnection}
                             </div>
                           </section>
-                        )}
-                        <section className="settings-group">
-                          <h2>Preferences</h2>
-                          <AppearanceSettings appearance={appearance} />
-                        </section>
-                        {!locked &&
-                          !usingCarmen &&
-                          hiddenSchoology.length > 0 && (
-                            <section className="settings-group hidden-courses">
-                              <h2 id="hidden-courses-heading" tabIndex={-1}>
-                                Hidden Schoology courses
-                              </h2>
-                              <div className="settings-card hidden-course-card">
-                                <p className="settings-description">
-                                  {state.schoologyVisibility
-                                    ? "Hidden from Grades and GPA across your devices. Restore at any time."
-                                    : "Saved on this device. Connect to sync your hidden courses."}
-                                </p>
-                                {hiddenSchoology.map((c) => (
-                                  <div
-                                    className="hidden-course"
-                                    key={physicalKey(c)}
-                                    data-course-id={physicalKey(c)}
-                                  >
-                                    <span className="hidden-course-name">
-                                      <strong>{c.title}</strong>
-                                      {c.teacher && <small>{c.teacher}</small>}
-                                    </span>
-                                    <button
-                                      className="secondary"
-                                      aria-label={"Restore " + c.title}
-                                      disabled={
-                                        busy ||
-                                        visibilitySaving ||
-                                        !(
-                                          status?.schoologyVisibility ||
-                                          state.schoologyVisibility
-                                        )
-                                      }
-                                      aria-busy={visibilitySaving}
-                                      onClick={(event) =>
-                                        void setSchoologyHidden(
-                                          c,
-                                          false,
-                                          event.detail === 0,
-                                        )
-                                      }
+
+                          <section className="settings-group">
+                            <h2>Preferences</h2>
+                            <AppearanceSettings appearance={appearance} />
+                          </section>
+                          {!locked &&
+                            features?.schoology &&
+                            !usingCarmen &&
+                            hiddenSchoology.length > 0 && (
+                              <section className="settings-group hidden-courses">
+                                <h2 id="hidden-courses-heading" tabIndex={-1}>
+                                  Hidden Schoology courses
+                                </h2>
+                                <div className="settings-card hidden-course-card">
+                                  <p className="settings-description">
+                                    {state.schoologyVisibility
+                                      ? features?.dublinGpa
+                                        ? "Hidden from Grades and GPA across your devices. Restore at any time."
+                                        : "Hidden from Grades across your devices. Restore at any time."
+                                      : "Saved on this device. Connect to sync your hidden courses."}
+                                  </p>
+                                  {hiddenSchoology.map((c) => (
+                                    <div
+                                      className="hidden-course"
+                                      key={physicalKey(c)}
+                                      data-course-id={physicalKey(c)}
                                     >
-                                      Restore
-                                    </button>
-                                  </div>
-                                ))}
+                                      <span className="hidden-course-name">
+                                        <strong>{c.title}</strong>
+                                        {c.teacher && (
+                                          <small>{c.teacher}</small>
+                                        )}
+                                      </span>
+                                      <button
+                                        className="secondary"
+                                        aria-label={"Restore " + c.title}
+                                        disabled={
+                                          busy ||
+                                          visibilitySaving ||
+                                          !(
+                                            status?.schoologyVisibility ||
+                                            state.schoologyVisibility
+                                          )
+                                        }
+                                        aria-busy={visibilitySaving}
+                                        onClick={(event) =>
+                                          void setSchoologyHidden(
+                                            c,
+                                            false,
+                                            event.detail === 0,
+                                          )
+                                        }
+                                      >
+                                        Restore
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </section>
+                            )}
+                        </div>
+                        <div className="settings-column settings-preferences">
+                          {user && (
+                            <HostedAccountCard
+                              user={user}
+                              onSignedOut={async () => {
+                                hideCache();
+                                await repository.lock(userId);
+                                broadcast("locked");
+                              }}
+                            />
+                          )}
+                          {canAdmin && (
+                            <section className="settings-group">
+                              <h2>Host Admin</h2>
+                              <div className="settings-card">
+                                <button
+                                  type="button"
+                                  className="settings-action admin-entry-row"
+                                  onClick={() => setTab("admin")}
+                                >
+                                  <span className="admin-entry-copy">
+                                    <span className="settings-icon">
+                                      <ShieldCheck
+                                        size={18}
+                                        aria-hidden="true"
+                                      />
+                                    </span>
+                                    <span>
+                                      <strong>Invites, permissions &amp; budget</strong>
+                                      <small>
+                                        Manage your allowlist and shared Browser
+                                        Run limits
+                                      </small>
+                                    </span>
+                                  </span>
+                                  <ChevronRight size={17} aria-hidden="true" />
+                                </button>
                               </div>
                             </section>
                           )}
-                      </div>
-                      <div className="settings-column settings-preferences">
-                        {!locked && (
-                          <section className="settings-group app-actions">
-                            <h2>Security</h2>
-                            <div className="settings-card">
-                              <button
-                                disabled={!status?.authenticated || busy}
-                                onClick={(event) => {
-                                  event.currentTarget.focus({ preventScroll: true });
-                                  setPasswordChanged(false);
-                                  setChangingPassword(true);
-                                }}
-                              >
-                                <KeyRound size={18} aria-hidden="true" /> Change
-                                app password
-                                <ChevronRight size={17} aria-hidden="true" />
-                              </button>
-                              {(status?.authenticated || cachedUnlocked) && (
+                          {status?.authenticated && (
+                            <section className="settings-group app-actions">
+                              <h2>App data</h2>
+                              <div className="settings-card">
                                 <button
                                   className="secondary"
-                                  onClick={async (event) => {
-                                    const keyboard = event.detail === 0;
+                                  disabled={busy}
+                                  onClick={() => setImportOpen(true)}
+                                >
+                                  <Upload size={18} aria-hidden="true" /> Import
+                                  personal backup
+                                </button>
+                                <button
+                                  className="secondary danger"
+                                  disabled={busy}
+                                  onClick={() => setResetOpen(true)}
+                                >
+                                  <Trash2 size={18} aria-hidden="true" /> Clear
+                                  my data
+                                </button>
+                              </div>
+                            </section>
+                          )}
+                          <section className="settings-group personal-site">
+                            <h2>GradeViewer website</h2>
+                            <div className="settings-card site-card">
+                              <div className="site-heading">
+                                <span className="settings-icon">
+                                  <Globe size={20} aria-hidden="true" />
+                                </span>
+                                <strong>Your app address</strong>
+                              </div>
+                              <label>
+                                <span className="sr-only">Website address</span>
+                                <input
+                                  readOnly
+                                  value={location.origin}
+                                  onFocus={(e) => e.target.select()}
+                                />
+                              </label>
+                              <div className="button-row">
+                                <button
+                                  className="secondary"
+                                  aria-label="Copy address"
+                                  onClick={async () => {
                                     try {
-                                      closePortalSignIns();
-                                      invalidateRefresh();
-                                      await repository.lock();
-                                      if (keyboard) nextFocus.current = 'input[name="password"]';
-                                      hideCache();
-                                      app.current?.scrollTo({
-                                        top: 0,
-                                        behavior: "instant",
-                                      });
-                                      broadcast("locked");
-                                      await api("logout", {});
-                                    } catch (e) {
-                                      setError(requestFeedback(e));
+                                      await navigator.clipboard.writeText(
+                                        location.origin,
+                                      );
+                                      setCopied(true);
+                                      setSiteCopyMessage("");
+                                    } catch {
+                                      setCopied(false);
+                                      setSiteCopyMessage(
+                                        "Select the website address above and copy it.",
+                                      );
                                     }
                                   }}
                                 >
-                                  <LockKeyhole size={18} aria-hidden="true" />{" "}
-                                  Lock app
+                                  {copied ? (
+                                    <Check size={17} aria-hidden="true" />
+                                  ) : (
+                                    <Copy size={17} aria-hidden="true" />
+                                  )}{" "}
+                                  {copied ? "Copied" : "Copy address"}
+                                </button>
+                                <a
+                                  className="secondary"
+                                  href={location.origin}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  <ExternalLink size={16} aria-hidden="true" />{" "}
+                                  Open
+                                </a>
+                              </div>
+                              <p
+                                className={
+                                  siteCopyMessage
+                                    ? "site-feedback muted"
+                                    : "sr-only"
+                                }
+                                role="status"
+                                aria-live="polite"
+                              >
+                                {copied ? "Address copied." : siteCopyMessage}
+                              </p>
+                              <button
+                                className="settings-action"
+                                onClick={(event) => {
+                                  event.currentTarget.focus({
+                                    preventScroll: true,
+                                  });
+                                  setInstall(true);
+                                }}
+                              >
+                                <Download size={18} aria-hidden="true" /> Add to
+                                Home Screen{" "}
+                                <ChevronRight size={17} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </section>
+                          <section className="settings-group app-actions">
+                            <h2>App</h2>
+                            <div className="settings-card">
+                              {(status?.authenticated || cachedUnlocked) && (
+                                <button
+                                  className="secondary full"
+                                  disabled={!canRefresh}
+                                  aria-busy={busy}
+                                  onClick={() =>
+                                    void refresh(undefined, true).catch(
+                                      () => {},
+                                    )
+                                  }
+                                >
+                                  <RefreshIcon size={18} loading={busy} />{" "}
+                                  Refresh grades
                                 </button>
                               )}
                             </div>
-                            {passwordChanged && (
-                              <p className="settings-note" role="status">
-                                App password changed.
-                              </p>
-                            )}
                           </section>
-                        )}
-                        {status?.authenticated && (
-                          <section className="settings-group app-actions">
-                            <h2>App data</h2>
-                            <div className="settings-card">
-                              <button className="secondary danger" disabled={busy} onClick={() => setResetOpen(true)}>
-                                <Trash2 size={18} aria-hidden="true" /> Reset app data
-                              </button>
-                            </div>
-                          </section>
-                        )}
-                        <section className="settings-group personal-site">
-                          <h2>Your personal website</h2>
-                          <div className="settings-card site-card">
-                            <div className="site-heading">
-                              <span className="settings-icon">
-                                <Globe size={20} aria-hidden="true" />
-                              </span>
-                              <strong>Your app address</strong>
-                            </div>
-                            <label>
-                              <span className="sr-only">Website address</span>
-                              <input
-                                readOnly
-                                value={location.origin}
-                                onFocus={(e) => e.target.select()}
-                              />
-                            </label>
-                            <div className="button-row">
-                              <button
-                                className="secondary"
-                                aria-label="Copy address"
-                                onClick={async () => {
-                                  try {
-                                    await navigator.clipboard.writeText(
-                                      location.origin,
-                                    );
-                                    setCopied(true);
-                                    setSiteCopyMessage("");
-                                  } catch {
-                                    setCopied(false);
-                                    setSiteCopyMessage(
-                                      "Select the website address above and copy it.",
-                                    );
-                                  }
-                                }}
-                              >
-                                {copied ? (
-                                  <Check size={17} aria-hidden="true" />
-                                ) : (
-                                  <Copy size={17} aria-hidden="true" />
-                                )}{" "}
-                                {copied ? "Copied" : "Copy address"}
-                              </button>
-                              <a
-                                className="secondary"
-                                href={location.origin}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                <ExternalLink size={16} aria-hidden="true" /> Open
-                              </a>
-                            </div>
-                            <p
-                              className={
-                                siteCopyMessage ? "site-feedback muted" : "sr-only"
-                              }
-                              role="status"
-                              aria-live="polite"
-                            >
-                              {copied ? "Address copied." : siteCopyMessage}
-                            </p>
-                            <button
-                              className="settings-action"
-                              onClick={(event) => {
-                                event.currentTarget.focus({
-                                  preventScroll: true,
-                                });
-                                setInstall(true);
-                              }}
-                            >
-                              <Download size={18} aria-hidden="true" /> Add to
-                              Home Screen{" "}
-                              <ChevronRight size={17} aria-hidden="true" />
-                            </button>
-                          </div>
-                        </section>
-                        <section className="settings-group app-actions">
-                          <h2>App</h2>
-                          <div className="settings-card">
-                            <div className="app-update-row">
-                              <span
-                                className="app-update-icon"
-                                aria-hidden="true"
-                              >
-                                {updateBusy ? (
-                                  <LoadingIndicator size={18} />
-                                ) : (
-                                  <Download size={18} />
-                                )}
-                              </span>
-                              <div className="app-update-copy">
-                                {!update && (
-                                  <button
-                                    className="update-action"
-                                    aria-disabled={updateBusy || !!modal}
-                                    onClick={() => {
-                                      if (!updateBusy && !modal) void checkUpdates();
-                                    }}
-                                    aria-busy={updateBusy}
-                                    aria-label={updateProgress ? "Preparing update" : "Check for updates"}
-                                  >
-                                    {updateProgress ? "Preparing" : "Check"}
-                                  </button>
-                                )}
-                                <strong>App updates</strong>
-                                <div className="update-feedback">
-                                  <p className="update-result" role="status">
-                                    {update
-                                      ? "Updated automatically. This window will use the new version next time it opens."
-                                        : checkingUpdate
-                                          ? "Checking for updates…"
-                                          : updateProgress
-                                            ? updatingProgressMessage(
-                                                updateProgress.version,
-                                                updateProgress.phase,
-                                              )
-                                            : updateMessage ||
-                                              `Version ${version}`}
-                                  </p>
-                                  {status?.authenticated &&
-                                    !update &&
-                                    !updateBusy &&
-                                    updateWorkflowUrl && (
-                                      <a
-                                        href={updateWorkflowUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                      >
-                                        Run update on GitHub
-                                        <ExternalLink
-                                          size={14}
-                                          aria-hidden="true"
-                                        />
-                                      </a>
-                                    )}
-                                  {status?.authenticated &&
-                                    !update && !updateBusy &&
-                                    installation?.automation === "installed" && githubUpdates && (
-                                      <button type="button" onClick={() => {
-                                        if (githubUpdates.connected) void disconnectGitHubUpdates();
-                                        else connectGitHubUpdates();
-                                      }}>
-                                        {githubUpdates.connected ? "Disconnect GitHub" : "Connect GitHub"}
-                                      </button>
-                                    )}
-                                </div>
-                              </div>
-                            </div>
-                            {(status?.authenticated || cachedUnlocked) && (
-                              <button
-                                className="secondary full"
-                                disabled={!canRefresh}
-                                aria-busy={busy}
-                                onClick={() =>
-                                  void refresh(undefined, true).catch(() => {})
-                                }
-                              >
-                                <RefreshIcon size={18} loading={busy} /> Refresh
-                                grades
-                              </button>
-                            )}
-                          </div>
-                        </section>
+                        </div>
                       </div>
-                    </div>
-                    {installation?.automation === "missing" && (
-                      <p className="settings-note" role="status">
-                        Automatic updates need a one-time setup repair.{" "}
-                        <a
-                          href="https://github.com/fiukewhfkje/GradeViewer/blob/main/docs/AUTOMATIC_UPDATES.md"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          Setup guide
-                        </a>
-                      </p>
-                    )}
-                  </>
-                ) : !gradesReady ? (
-                  busy ? (
-                    <div className="gate" role="status">
-                      <LoadingIndicator size={28} />
-                      <span>Loading grades…</span>
-                    </div>
-                  ) : offline || error?.tone === "site-unavailable" || error?.tone === "portal-offline" ? (
-                    <div className="gate offline" role="status">
-                      <WifiOff size={26} aria-hidden="true" />
-                      <h2>Can’t connect right now</h2>
-                      <p>{error?.tone === "portal-offline"
-                        ? error.message
-                        : "Try again when the connection is available."}</p>
-                      <button
-                        className="secondary"
-                        disabled={deadline > Date.now()}
-                        onClick={() =>
-                          void refresh(undefined, true).catch(() => {})
-                        }
-                      >
-                        Retry
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="gate">
-                      <>
-                        <h2>
-                          {locked && status
-                            ? "Unlock GradeViewer"
-                            : "Fresh grades unavailable"}
-                        </h2>
-                        <p>
-                          {locked && status
-                            ? "Unlock GradeViewer in Settings to see your grades."
-                            : hasSavedGrades(state)
-                              ? "Your saved data is retained. Retry or check your connection in Settings."
-                              : "Retry to load grades or check your connection in Settings."}
-                        </p>
-                        <button
-                          className="primary"
-                          disabled={!(locked && status) && deadline > Date.now()}
-                          onClick={() => {
-                            if (locked && status) {
-                              nextFocus.current = 'input[name="password"]';
-                              setTab("profile");
-                            } else void refresh(undefined, true).catch(() => {});
-                          }}
-                        >
-                          {locked && status ? "Open Settings" : "Retry"}
-                        </button>
-                      </>
-                    </div>
-                  )
-                ) : !course || !courseGrades ? (
-                  displayedCourses.length > 0 ? (
-                    <div
-                      className="courses"
-                      data-density={appearance.courseDensity}
-                      data-layout={appearance.courseLayout}
-                    >
-                      {displayedCourses.map((c, index) => {
-                        const meta = courseMeta.get(c.id),
-                          grade = meta?.overall.grade ?? c.grade,
-                          age = meta?.age;
-                        return (
-                          <button
-                            className="course row"
-                            key={c.id}
-                            data-course-id={c.id}
-                            style={{
-                              animationDelay: `${Math.min(index, 7) * 18}ms`,
-                            }}
-                            onClick={() => choose(c, "list")}
-                          >
-                            <div className="row-text">
-                              <strong>{c.title}</strong>
-                              {age && (
-                                <small
-                                  className={
-                                    age.fresh ? "updated fresh" : "updated"
-                                  }
-                                >
-                                  <UpdatedAge age={age} />
-                                </small>
-                              )}
-                            </div>
-                            <Grade
-                              {...grade}
-                              order={gradeOrder}
-                              dublinLetter={isSchoology(c) ? "derived" : listDublinFallback}
-                            />
-                            <ChevronRight size={22} aria-hidden="true" />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="gate">
-                      <h2>
-                        {usingCarmen
-                          ? "No Carmen grades yet"
-                          : hasSavedGrades(state)
-                            ? "No courses shown"
-                            : "No grades yet"}
-                      </h2>
-                      {usingCarmen && (
-                        <p>
-                          {status?.portals?.carmen?.connected
-                            ? "The connection can still be checked in Settings even when your course list is empty."
-                            : "Connect CarmenCanvas in Settings to start the session experiment."}
-                        </p>
-                      )}
-                      {!usingCarmen && hiddenSchoology.length > 0 && (
-                        <p>
-                          Restore a hidden Schoology course in Settings to show
-                          it here.
-                        </p>
-                      )}
-                      <button
-                        className="primary"
-                        onClick={() => {
-                          if (!usingCarmen && hiddenSchoology.length > 0)
-                            nextFocus.current = "#hidden-courses-heading";
-                          setTab("profile");
-                        }}
-                      >
-                        Open Settings
-                      </button>
-                    </div>
-                  )
-                ) : view === "assignments" ? (
-                  <>
-                    <PeriodPills
-                      periods={assignmentPeriods(
-                        original ?? course,
-                        activeSiblings,
-                      )}
-                      active={course.id}
-                      select={(id) => {
-                        if (id === period) return;
-                        setCategories(new Map());
-                        setPeriod(id);
-                      }}
-                    />
-                    <div className="quarter-body" ref={quarterBody}>
-                      {summary(course, true, courseGrades)}
-                      {groupedAssignments(course, selectedCourseArchived)}
-                      {exams(course, activeSiblings).map((exam) => (
-                        <section key={exam.id}>
-                          <div className="section-heading">
-                            <h2>Exam</h2>
-                            {(exam.grade.percent !== undefined ||
-                              exam.grade.letter) && (
-                              <Grade
-                                {...exam.grade}
-                                order={gradeOrder}
-                                dublinLetter={isSchoology(exam) ? "derived" : undefined}
-                              />
-                            )}
-                          </div>
-                          <div className="exam-card">{list(exam, true, true)}</div>
-                        </section>
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="course-overview">
-                      {summary(course, false, courseGrades)}
-                      <GradeGraph
-                        key={course.id}
-                        course={course}
-                        all={activeSiblings}
-                      />
-                    </div>
-                    <section className="recent-assignments">
-                      <h2>Recently graded</h2>
-                      <div className="recent-card">
-                        {list(course, false, selectedCourseArchived)}
+                    </>
+                  ) : !gradesReady ? (
+                    busy ? (
+                      <div className="gate" role="status">
+                        <LoadingIndicator size={28} />
+                        <span>Loading grades…</span>
                       </div>
-                      <div className="detail-actions">
-                        <button
-                          className="primary view-all"
-                          onClick={() => showAssignments(course, ".view-all")}
-                        >
-                          View All Assignments{" "}
-                          <ArrowRight size={20} aria-hidden="true" />
-                        </button>
+                    ) : offline ||
+                      error?.tone === "site-unavailable" ||
+                      error?.tone === "portal-offline" ? (
+                      <div className="gate offline" role="status">
+                        <WifiOff size={26} aria-hidden="true" />
+                        <h2>Can’t connect right now</h2>
+                        <p>
+                          {error?.tone === "portal-offline"
+                            ? error.message
+                            : "Try again when the connection is available."}
+                        </p>
                         <button
                           className="secondary"
-                          onClick={(event) => {
-                            event.currentTarget.focus({ preventScroll: true });
-                            setFinalOpen(true);
-                          }}
+                          disabled={deadline > Date.now()}
+                          onClick={() =>
+                            void refresh(undefined, true).catch(() => {})
+                          }
                         >
-                          Final Grade Calculator
+                          Retry
                         </button>
                       </div>
-                    </section>
-                  </>
-                )}
-              </div>
-            </main>
-          </div>
-          <footer>
-            <img
-              className="sidebar-brand"
-              src="/icon-192.png"
-              alt=""
-              width={56}
-              height={56}
-            />
-            <nav
-              className="primary-nav"
-              data-tab={tab}
-              aria-label="Main navigation"
-            >
-              <button
-                className={tab === "grades" ? "active" : ""}
-                aria-label="Grades"
-                aria-pressed={tab === "grades"}
-                onClick={(event) => navigate("grades", event.detail === 0)}
-              >
-                <span className="tab-grade">A+</span>
-                <span>Grades</span>
-              </button>
-              <button
-                className={tab === "profile" ? "active" : ""}
-                aria-label="Settings"
-                aria-pressed={tab === "profile"}
-                onClick={(event) => navigate("profile", event.detail === 0)}
-              >
-                <Settings strokeWidth={1.85} aria-hidden="true" />
-                <span>Settings</span>
-              </button>
-            </nav>
-            {gradesReady && displayedCourses.length > 0 && (
-              <div className="sidebar-courses">
-                <span className="sidebar-label">Your courses</span>
-                {displayedCourses.map((c) => {
-                  const grade = courseMeta.get(c.id)?.overall.grade ?? c.grade;
-                  return (
-                    <button
-                      key={c.id}
-                      data-course-id={c.id}
-                      aria-current={
-                        tab === "grades" && selected === c.id
-                          ? "page"
-                          : undefined
-                      }
-                      onClick={() => {
-                        setTab("grades");
-                        choose(c, "sidebar");
-                      }}
-                    >
-                      <span>{c.title}</span>
-                      <Grade
-                        {...grade}
-                        order={gradeOrder}
-                        dublinLetter={isSchoology(c) ? "derived" : listDublinFallback}
+                    ) : (
+                      <div className="gate">
+                        <>
+                          <h2>Fresh grades unavailable</h2>
+                          <p>
+                            {hasSavedGrades(state)
+                              ? "Your saved data is retained. Retry or check your connection in Settings."
+                              : "Retry to load grades or check your connection in Settings."}
+                          </p>
+                          <button
+                            className="primary"
+                            disabled={deadline > Date.now()}
+                            onClick={() =>
+                              void refresh(undefined, true).catch(() => {})
+                            }
+                          >
+                            Retry
+                          </button>
+                        </>
+                      </div>
+                    )
+                  ) : !course || !courseGrades ? (
+                    displayedCourses.length > 0 ? (
+                      <div
+                        className="courses"
+                        data-density={appearance.courseDensity}
+                        data-layout={appearance.courseLayout}
+                      >
+                        {displayedCourses.map((c, index) => {
+                          const meta = courseMeta.get(c.id),
+                            grade = meta?.overall.grade ?? c.grade,
+                            age = meta?.age;
+                          return (
+                            <button
+                              className="course row"
+                              key={c.id}
+                              data-course-id={c.id}
+                              style={{
+                                animationDelay: `${Math.min(index, 7) * 18}ms`,
+                              }}
+                              onClick={() => choose(c, "list")}
+                            >
+                              <div className="row-text">
+                                <strong>{c.title}</strong>
+                                {age && (
+                                  <small
+                                    className={
+                                      age.fresh ? "updated fresh" : "updated"
+                                    }
+                                  >
+                                    <UpdatedAge age={age} />
+                                  </small>
+                                )}
+                              </div>
+                              <Grade
+                                {...grade}
+                                order={gradeOrder}
+                                dublinLetter={
+                                  isSchoology(c)
+                                    ? "derived"
+                                    : listDublinFallback
+                                }
+                              />
+                              <ChevronRight size={22} aria-hidden="true" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="gate">
+                        <h2>
+                          {usingCarmen
+                            ? "No Carmen grades yet"
+                            : hasSavedGrades(state)
+                              ? "No courses shown"
+                              : "No grades yet"}
+                        </h2>
+                        {usingCarmen && (
+                          <p>
+                            {status?.portals?.carmen?.connected
+                              ? "The connection can still be checked in Settings even when your course list is empty."
+                              : "Connect CarmenCanvas in Settings to start the session experiment."}
+                          </p>
+                        )}
+                        {!usingCarmen && hiddenSchoology.length > 0 && (
+                          <p>
+                            Restore a hidden Schoology course in Settings to
+                            show it here.
+                          </p>
+                        )}
+                        <button
+                          className="primary"
+                          onClick={() => {
+                            if (!usingCarmen && hiddenSchoology.length > 0)
+                              nextFocus.current = "#hidden-courses-heading";
+                            setTab("profile");
+                          }}
+                        >
+                          Open Settings
+                        </button>
+                      </div>
+                    )
+                  ) : view === "assignments" ? (
+                    <>
+                      <PeriodPills
+                        periods={assignmentPeriods(
+                          original ?? course,
+                          activeSiblings,
+                        )}
+                        active={course.id}
+                        select={(id) => {
+                          if (id === period) return;
+                          setCategories(new Map());
+                          setPeriod(id);
+                        }}
                       />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </footer>
+                      <div className="quarter-body" ref={quarterBody}>
+                        {summary(course, true, courseGrades)}
+                        {groupedAssignments(course, selectedCourseArchived)}
+                        {exams(course, activeSiblings).map((exam) => (
+                          <section key={exam.id}>
+                            <div className="section-heading">
+                              <h2>Exam</h2>
+                              {(exam.grade.percent !== undefined ||
+                                exam.grade.letter) && (
+                                <Grade
+                                  {...exam.grade}
+                                  order={gradeOrder}
+                                  dublinLetter={
+                                    isSchoology(exam) ? "derived" : undefined
+                                  }
+                                />
+                              )}
+                            </div>
+                            <div className="exam-card">
+                              {list(exam, true, true)}
+                            </div>
+                          </section>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="course-overview">
+                        {summary(course, false, courseGrades)}
+                        <GradeGraph
+                          key={course.id}
+                          course={course}
+                          all={activeSiblings}
+                        />
+                      </div>
+                      <section className="recent-assignments">
+                        <h2>Recently graded</h2>
+                        <div className="recent-card">
+                          {list(course, false, selectedCourseArchived)}
+                        </div>
+                        <div className="detail-actions">
+                          <button
+                            className="primary view-all"
+                            onClick={() => showAssignments(course, ".view-all")}
+                          >
+                            View All Assignments{" "}
+                            <ArrowRight size={20} aria-hidden="true" />
+                          </button>
+                          <button
+                            className="secondary"
+                            onClick={(event) => {
+                              event.currentTarget.focus({
+                                preventScroll: true,
+                              });
+                              setFinalOpen(true);
+                            }}
+                          >
+                            Final Grade Calculator
+                          </button>
+                        </div>
+                      </section>
+                    </>
+                  )}
+                </div>
+              </main>
+            </div>
+            <footer>
+              <img
+                className="sidebar-brand"
+                src="/icon-192.png"
+                alt=""
+                width={56}
+                height={56}
+              />
+              <nav
+                className="primary-nav"
+                data-tab={tab === "admin" ? (compact ? "profile" : "admin") : tab}
+                aria-label="Main navigation"
+              >
+                <button
+                  className={tab === "grades" ? "active" : ""}
+                  aria-label="Grades"
+                  aria-pressed={tab === "grades"}
+                  onClick={(event) => navigate("grades", event.detail === 0)}
+                >
+                  <span className="tab-grade">A+</span>
+                  <span>Grades</span>
+                </button>
+                <button
+                  className={
+                    tab === "profile" || (compact && tab === "admin")
+                      ? "active"
+                      : ""
+                  }
+                  aria-label="Settings"
+                  aria-pressed={
+                    tab === "profile" || (compact && tab === "admin")
+                  }
+                  onClick={(event) => navigate("profile", event.detail === 0)}
+                >
+                  <Settings strokeWidth={1.85} aria-hidden="true" />
+                  <span>Settings</span>
+                </button>
+              </nav>
+              {canAdmin && !compact && (
+                <button
+                  type="button"
+                  className={
+                    "sidebar-admin-nav" + (tab === "admin" ? " active" : "")
+                  }
+                  aria-pressed={tab === "admin"}
+                  onClick={(event) => navigate("admin", event.detail === 0)}
+                >
+                  <ShieldCheck strokeWidth={1.85} aria-hidden="true" />
+                  <span>Host Admin</span>
+                </button>
+              )}
+              {gradesReady && displayedCourses.length > 0 && (
+                <div className="sidebar-courses">
+                  <span className="sidebar-label">Your courses</span>
+                  {displayedCourses.map((c) => {
+                    const grade =
+                      courseMeta.get(c.id)?.overall.grade ?? c.grade;
+                    return (
+                      <button
+                        key={c.id}
+                        data-course-id={c.id}
+                        aria-current={
+                          tab === "grades" && selected === c.id
+                            ? "page"
+                            : undefined
+                        }
+                        onClick={() => {
+                          setTab("grades");
+                          choose(c, "sidebar");
+                        }}
+                      >
+                        <span>{c.title}</span>
+                        <Grade
+                          {...grade}
+                          order={gradeOrder}
+                          dublinLetter={
+                            isSchoology(c) ? "derived" : listDublinFallback
+                          }
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </footer>
+          </div>
         </div>
-      </div>}
-      {setupStage && setupStage !== "install" && !githubUpdate && (
+      )}
+      {setupStage && (
         <SetupGuide
-          connected={!!status?.connected}
+          stage={setupStage}
           busy={busy}
-          connection={
-            <>
-              {schoologyForm}
-            </>
+          hasGrades={state.courses.length > 0}
+          connection={features?.schoology && schoologyForm}
+          allowDublinGpa={!!features?.dublinGpa && !usingCarmen}
+          importStep={
+            features ? (
+              <MigrationImport
+                features={features}
+                appearance={appearance}
+                onImported={handleBackupImported}
+                onDone={() => finishSetup(true)}
+                onBack={() => advanceSetup("open")}
+              />
+            ) : undefined
           }
-          courseStep={(setupStage === "open" || setupStage === "courses") && schoologyConnected ? (
+          courseStep={
             <SetupCourses
-              courses={state.courses}
+              courses={features?.schoology ? state.courses : []}
+              allowDublinGpa={!!features?.dublinGpa && !usingCarmen}
               hidden={state.hiddenSchoology ?? []}
               visibilitySaving={visibilitySaving}
               visibilityError={visibilityError}
-              setHidden={(course, hidden) => setSchoologyHidden(course, hidden, false)}
+              setHidden={(course, hidden) =>
+                setSchoologyHidden(course, hidden, false)
+              }
               gpa={state.gpa}
               saveGpa={saveDublinGpa}
               next={() => advanceSetup("appearance")}
             />
-          ) : undefined}
-          carmen={setupStage === "carmen" ? carmenConnection : undefined}
-          backToSchoology={() => advanceSetup("open")}
+          }
           appearance={appearance}
-          updateStep={setupStage === "updates"}
-          openUpdates={canConnectSetupUpdates ? () => advanceSetup("updates") : undefined}
-          connectUpdates={canConnectSetupUpdates ? connectGitHubUpdates : undefined}
-          openCarmen={() => advanceSetup("carmen")}
-          install={() => advanceSetup("install")}
+          carmen={carmenConnection}
+          campus={campusConnection}
+          advance={advanceSetup}
+          finish={finishSetup}
         />
       )}
       {gradesReady && finalOpen && courseGrades && (
@@ -4050,53 +3563,36 @@ export default function App({
           }
         />
       )}
-      {changingPassword && !locked && (
-        <PasswordChange
-          close={() => setChangingPassword(false)}
-          changed={(expires) => {
-            void repository
-              .rememberAccess(stateRef.current.account, expires)
-              .catch(() => {});
-            setStatus(
-              (previous) =>
-                previous && { ...previous, sessionExpires: expires },
-            );
-            setChangingPassword(false);
-            setPasswordChanged(true);
+      {importOpen && features && (
+        <Dialog
+          title="Import from personal GradeViewer"
+          close={() => setImportOpen(false)}
+        >
+          <MigrationImport
+            features={features}
+            appearance={appearance}
+            onImported={handleBackupImported}
+            onDone={() => {
+              setImportOpen(false);
+              setTab("grades");
+            }}
+          />
+        </Dialog>
+      )}
+      {resetOpen && status?.user && (
+        <ClearHostedData
+          user={status.user}
+          close={() => setResetOpen(false)}
+          onCleared={async (resetId) => {
+            await clearLocal(resetId);
           }}
         />
       )}
-      {githubUpdate && status?.authenticated && (
-        <GitHubUpdateDialog
-          github={githubUpdate.github}
-          close={() => setGitHubUpdate(undefined)}
-          connected={() => {
-            const dispatch = {
-              configured: true,
-              workflowUrl: githubUpdate.workflowUrl,
-              github: { ...githubUpdate.github, connected: true },
-            };
-            if (setupStage === "updates") advanceSetup("install");
-            else nextFocus.current = ".update-action";
-            setUpdateDispatch(dispatch);
-            setGitHubUpdate(undefined);
-            void checkUpdates(dispatch);
-          }}
-        />
-      )}
-      {resetOpen && status?.authenticated && (
-        <ResetAppData close={() => setResetOpen(false)} reset={resetAppData} />
-      )}
-      {(install || setupStage === "install") && (
+      {install && (
         <Dialog
           title="Add to Home Screen"
           closeRef={closeInstall}
-          dismissible={setupStage !== "install"}
-          hideClose={setupStage === "install"}
-          close={() => {
-            if (setupStage === "install") finishSetup();
-            else setInstall(false);
-          }}
+          close={() => setInstall(false)}
         >
           <div className="install-shell">
             <div className="install-body" tabIndex={0}>
@@ -4107,15 +3603,19 @@ export default function App({
                 <div>
                   <strong>Bookmark this page</strong>
                   <p className="muted">
-                    Save your personal address so you can find GradeViewer again.
-                    You can also copy it from Settings.
+                    Save this address so you can find GradeViewer again. You can
+                    also copy it from Settings.
                   </p>
                 </div>
               </div>
               {desktopInstall && (
                 <>
                   <h3>On your computer</h3>
-                  <p>In Chrome or Edge, use your browser’s install option if available. On macOS Safari, choose <strong>File → Add to Dock</strong>.</p>
+                  <p>
+                    In Chrome or Edge, use your browser’s install option if
+                    available. On macOS Safari, choose{" "}
+                    <strong>File → Add to Dock</strong>.
+                  </p>
                 </>
               )}
               {prompt && (
@@ -4135,27 +3635,22 @@ export default function App({
                 Open your GradeViewer address in Safari. Tap{" "}
                 <strong>Share → Add to Home Screen</strong>. Tap{" "}
                 <strong>View More</strong> if you don’t see it. Turn on{" "}
-                <strong>Open as Web App</strong> if shown, then tap <strong>Add</strong>.
+                <strong>Open as Web App</strong> if shown, then tap{" "}
+                <strong>Add</strong>.
               </p>
               <h3>Android</h3>
               <p>
-                Open your GradeViewer address in Chrome. Tap the <strong>⋮ menu</strong>,
-                then <strong>Add to Home screen</strong> or <strong>Install app</strong>.
+                Open your GradeViewer address in Chrome. Tap the{" "}
+                <strong>⋮ menu</strong>, then{" "}
+                <strong>Add to Home screen</strong> or{" "}
+                <strong>Install app</strong>.
               </p>
               <p className="muted">
                 Use the same website address on each device. You may need to
-                unlock again after installation. Each browser keeps its own grade
-                history and local edits.
+                sign in again after installation. Each browser keeps its own
+                grade history and local edits.
               </p>
             </div>
-            {setupStage === "install" && (
-              <button
-                className="primary full"
-                onClick={() => closeInstall.current?.(true)}
-              >
-                {status?.connected ? "View my grades" : "Finish setup"}
-              </button>
-            )}
           </div>
         </Dialog>
       )}

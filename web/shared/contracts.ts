@@ -1,0 +1,172 @@
+import type {
+  CarmenDiagnostics,
+  CarmenRecoveryStep,
+} from "../src/core/carmen-diagnostics";
+import type { SchoologyVisibility } from "../src/core/model";
+
+export type UserRole = "owner" | "member";
+
+export interface UserFeatures {
+  schoology: boolean;
+  campus: boolean;
+  carmen: boolean;
+  dublinGpa: boolean;
+  osuGpa: boolean;
+  admin: boolean;
+}
+
+export type EditableUserFeatures = Omit<UserFeatures, "admin">;
+
+export const OWNER_DEFAULT_FEATURES: UserFeatures = {
+  schoology: true,
+  campus: true,
+  carmen: true,
+  dublinGpa: true,
+  osuGpa: true,
+  admin: true,
+};
+
+export const MEMBER_DEFAULT_FEATURES: UserFeatures = {
+  schoology: true,
+  campus: true,
+  carmen: false,
+  dublinGpa: true,
+  osuGpa: false,
+  admin: false,
+};
+
+export interface HostedUser {
+  id: string;
+  email: string;
+  role: UserRole;
+  features: UserFeatures;
+}
+
+export interface ProviderFlags {
+  schoology: boolean;
+  campus: boolean;
+  carmen: boolean;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  email: string;
+  role: UserRole;
+  approved: boolean;
+  features: UserFeatures;
+  createdAt: number;
+  lastSeenAt?: number;
+  providers: ProviderFlags;
+}
+
+export interface BrowserUsageOverview {
+  month: string;
+  usedMs: number;
+  limitMs: number;
+  activeSessions: number;
+  maxConcurrent: number;
+  recoveries: number;
+  interactiveLogins: number;
+}
+
+export interface DeploymentOverview {
+  host: string;
+  emailDelivery: "resend" | "webhook" | "dev" | "unconfigured";
+  originLocked: boolean;
+}
+
+export interface AdminOverview {
+  deployment: DeploymentOverview;
+  maxUsers: number;
+  approvedCount: number;
+  activeConnections: {
+    schoology: number;
+    campus: number;
+    carmen: number;
+  };
+  browser: BrowserUsageOverview;
+  users: AdminUserSummary[];
+}
+
+export interface RequestCodeResponse {
+  ok: true;
+  email: string;
+  expiresAt: number;
+  resendAfterMs: number;
+  delivery: "email" | "webhook" | "dev";
+  devCode?: string;
+}
+
+export interface VerifyCodeResponse {
+  ok: true;
+  user: HostedUser;
+  sessionExpires: number;
+}
+
+export interface ImportBackupResponse {
+  ok: true;
+  account?: string;
+  revision: string;
+  schoology: {
+    status: "connected" | "skipped" | "disabled" | "failed";
+    account?: string;
+    error?: string;
+  };
+  visibility: {
+    status: "imported" | "skipped";
+    count: number;
+  };
+  campus: {
+    status: "connected" | "needsReconnect" | "skipped" | "disabled" | "failed";
+    selectedCount?: number;
+    error?: string;
+  };
+  carmen: {
+    status: "connected" | "needsReconnect" | "skipped" | "disabled" | "failed";
+    error?: string;
+  };
+}
+
+export interface PortalStatus {
+  connected: boolean;
+  needsReconnect: boolean;
+  selected: string[];
+  maintenance?: boolean;
+  nextMaintenance?: number;
+  lastKeepalive?: number;
+  recentOutage?: "maintenance" | "unavailable";
+  diagnostics?: CarmenDiagnostics;
+  compatibilityReportAvailable?: boolean;
+  recoveryBlocked?: CarmenRecoveryStep;
+  portal?: string;
+  lastVerified?: number;
+  cooldown?: number;
+}
+
+export interface HostedStatus {
+  authenticated: boolean;
+  connected: boolean;
+  schoologyConnected?: boolean;
+  user?: HostedUser;
+  account?: string;
+  sessionExpires?: number;
+  revision?: string;
+  committedScan?: string;
+  cooldown?: number;
+  refreshAvailableAt?: number;
+  schoologyVisibility?: SchoologyVisibility;
+  portals?: { campus?: PortalStatus; carmen?: PortalStatus };
+  resetId?: string;
+}
+
+export function normalizeEmail(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized.length < 3 ||
+    normalized.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)
+  )
+    return undefined;
+  return normalized;
+}

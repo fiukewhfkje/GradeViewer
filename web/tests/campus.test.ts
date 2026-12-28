@@ -1269,6 +1269,7 @@ describe("IC account reset and local privacy", () => {
         courses: { [key]: { excluded: true }, [sgKey]: { excluded: true } },
       },
     };
+    repository.bindUser("synthetic-campus-user");
     await repository.save(state);
     const result = await refreshCampus(state, {
       connected: false,

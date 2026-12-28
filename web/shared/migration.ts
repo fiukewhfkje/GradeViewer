@@ -1,0 +1,317 @@
+import type { SavedState } from "../src/core/model";
+
+export interface MigrationPortalCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires: number;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: "Strict" | "Lax" | "None";
+}
+
+export interface MigrationBrowserState {
+  cookies: MigrationPortalCookie[];
+  origins: {
+    origin: string;
+    localStorage: { name: string; value: string }[];
+  }[];
+}
+
+export interface MigrationPortalBackup {
+  portal: string;
+  account?: string;
+  subject?: string;
+  entry?: string;
+  selected: string[];
+  state?: MigrationBrowserState;
+  jar?: unknown;
+}
+
+export interface MigrationAppearance {
+  theme?: string;
+  motion?: string;
+  gradeOrder?: string;
+  courseDensity?: string;
+  courseLayout?: string;
+}
+
+export interface MigrationCredentialsBackup {
+  schoology?: {
+    key: string;
+    secret: string;
+    account?: string;
+  };
+  visibility?: {
+    account: string;
+    hidden: string[];
+  };
+  campus?: MigrationPortalBackup;
+  carmen?: MigrationPortalBackup;
+}
+
+export interface MigrationPayload {
+  schema: 1;
+  exportedAt: number;
+  sourceOrigin?: string;
+  local?: {
+    saved?: SavedState;
+    appearance?: MigrationAppearance;
+  };
+  credentials?: MigrationCredentialsBackup;
+}
+
+export interface MigrationArchive {
+  format: "gradeviewer-backup";
+  version: 1;
+  createdAt: number;
+  kdf: {
+    name: "PBKDF2-SHA256";
+    iterations: number;
+    salt: string;
+  };
+  cipher: {
+    name: "AES-256-GCM";
+    iv: string;
+    aad: "gradeviewer-backup-v1";
+    data: string;
+  };
+}
+
+export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+const DEFAULT_ITERATIONS = 310_000;
+const AAD = "gradeviewer-backup-v1";
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function toBase64(input: Uint8Array | ArrayBuffer): string {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 32768)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(binary);
+}
+
+function fromBase64(input: string): Uint8Array {
+  const binary = atob(input);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+async function deriveBackupKey(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number,
+  usage: "encrypt" | "decrypt",
+): Promise<CryptoKey> {
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(passphrase),
+    "PBKDF2",
+    false,
+    ["deriveKey"],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt: toArrayBuffer(salt),
+      iterations,
+    },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    [usage],
+  );
+}
+
+export class MigrationError extends Error {
+  code: string;
+  constructor(code: string) {
+    super(code);
+    this.code = code;
+  }
+}
+
+export async function encryptMigrationBackup(
+  payload: MigrationPayload,
+  passphrase: string,
+  iterations = DEFAULT_ITERATIONS,
+): Promise<string> {
+  if (
+    typeof passphrase !== "string" ||
+    !passphrase.trim() ||
+    passphrase.length > 256
+  )
+    throw new MigrationError("invalidBackupPassword");
+  if (!payload || payload.schema !== 1)
+    throw new MigrationError("invalidBackupFile");
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveBackupKey(passphrase, salt, iterations, "encrypt");
+  const plaintext = encoder.encode(JSON.stringify(payload));
+  const ciphertext = await crypto.subtle.encrypt(
+    {
+      name: "AES-GCM",
+      iv: toArrayBuffer(iv),
+      additionalData: encoder.encode(AAD),
+    },
+    key,
+    plaintext,
+  );
+  const archive: MigrationArchive = {
+    format: "gradeviewer-backup",
+    version: 1,
+    createdAt: Date.now(),
+    kdf: {
+      name: "PBKDF2-SHA256",
+      iterations,
+      salt: toBase64(salt),
+    },
+    cipher: {
+      name: "AES-256-GCM",
+      iv: toBase64(iv),
+      aad: AAD,
+      data: toBase64(ciphertext),
+    },
+  };
+  return JSON.stringify(archive);
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function validCourse(c: unknown): boolean {
+  return (
+    isObject(c) &&
+    typeof c.id === "string" &&
+    typeof c.title === "string" &&
+    isObject(c.term) &&
+    typeof c.term.id === "string" &&
+    typeof c.term.name === "string" &&
+    isObject(c.grade) &&
+    Array.isArray(c.categories) &&
+    Array.isArray(c.assignments) &&
+    Array.isArray(c.history) &&
+    Array.isArray(c.removed) &&
+    isObject(c.fields) &&
+    typeof c.fetched === "number"
+  );
+}
+
+export async function decryptMigrationBackup(
+  rawText: string,
+  passphrase: string,
+): Promise<MigrationPayload> {
+  if (typeof rawText !== "string" || rawText.length > MAX_BACKUP_BYTES)
+    throw new MigrationError("backupTooLarge");
+  if (
+    typeof passphrase !== "string" ||
+    !passphrase.trim() ||
+    passphrase.length > 256
+  )
+    throw new MigrationError("invalidBackupPassword");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new MigrationError("invalidBackupFile");
+  }
+  if (
+    !isObject(parsed) ||
+    parsed.format !== "gradeviewer-backup" ||
+    parsed.version !== 1 ||
+    !isObject(parsed.kdf) ||
+    parsed.kdf.name !== "PBKDF2-SHA256" ||
+    typeof parsed.kdf.iterations !== "number" ||
+    !Number.isSafeInteger(parsed.kdf.iterations) ||
+    parsed.kdf.iterations < 100_000 ||
+    parsed.kdf.iterations > 1_000_000 ||
+    typeof parsed.kdf.salt !== "string" ||
+    !isObject(parsed.cipher) ||
+    parsed.cipher.name !== "AES-256-GCM" ||
+    parsed.cipher.aad !== AAD ||
+    typeof parsed.cipher.iv !== "string" ||
+    typeof parsed.cipher.data !== "string"
+  )
+    throw new MigrationError("invalidBackupFile");
+
+  let salt: Uint8Array, iv: Uint8Array, data: Uint8Array;
+  try {
+    salt = fromBase64(parsed.kdf.salt);
+    iv = fromBase64(parsed.cipher.iv);
+    data = fromBase64(parsed.cipher.data);
+  } catch {
+    throw new MigrationError("invalidBackupFile");
+  }
+  if (salt.byteLength < 12 || iv.byteLength !== 12 || data.byteLength < 17)
+    throw new MigrationError("invalidBackupFile");
+
+  let decrypted: ArrayBuffer;
+  try {
+    const key = await deriveBackupKey(
+      passphrase,
+      salt,
+      parsed.kdf.iterations,
+      "decrypt",
+    );
+    decrypted = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: toArrayBuffer(iv),
+        additionalData: encoder.encode(AAD),
+      },
+      key,
+      toArrayBuffer(data),
+    );
+  } catch {
+    throw new MigrationError("invalidBackupPassword");
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(decoder.decode(decrypted));
+  } catch {
+    throw new MigrationError("invalidBackupFile");
+  }
+  if (!isObject(payload) || payload.schema !== 1)
+    throw new MigrationError("invalidBackupFile");
+  if (payload.local !== undefined) {
+    if (!isObject(payload.local)) throw new MigrationError("invalidBackupFile");
+    if (payload.local.saved !== undefined) {
+      const saved = payload.local.saved;
+      if (
+        !isObject(saved) ||
+        saved.schema !== 1 ||
+        !Array.isArray(saved.courses) ||
+        !saved.courses.every(validCourse) ||
+        (saved.archivedSchoology !== undefined &&
+          (!Array.isArray(saved.archivedSchoology) ||
+            !saved.archivedSchoology.every(validCourse))) ||
+        !isObject(saved.scenarios)
+      )
+        throw new MigrationError("invalidBackupFile");
+    }
+    if (
+      payload.local.appearance !== undefined &&
+      !isObject(payload.local.appearance)
+    )
+      throw new MigrationError("invalidBackupFile");
+  }
+  if (
+    payload.credentials !== undefined &&
+    !isObject(payload.credentials)
+  )
+    throw new MigrationError("invalidBackupFile");
+
+  return payload as unknown as MigrationPayload;
+}

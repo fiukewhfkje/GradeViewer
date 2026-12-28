@@ -247,6 +247,22 @@ function campusRosterNumber(roster: unknown) {
   return numbers.values().next().value;
 }
 
+type BrowserKind = "interactive" | "recovery";
+interface Coordinator {
+  acquireBrowser?(kind: BrowserKind): Promise<string>;
+  releaseBrowser?(
+    leaseId: string,
+    durationMs: number,
+    kind: BrowserKind,
+  ): Promise<void>;
+  staggerOffsetMs?: number;
+  context?: string;
+}
+interface BrowserLease {
+  leaseId: string;
+  started: number;
+  kind: BrowserKind;
+}
 export class PortalService {
   static supports(action: string) {
     return portalActions.has(action);
@@ -258,6 +274,7 @@ export class PortalService {
     protected upstream: Fetcher = fetch,
     protected kind: "campus" | "carmen" = "campus",
     private background?: PortalBackground,
+    private coordinator?: Coordinator,
   ) {}
   private requests = 0;
   private bytes = 0;
@@ -342,7 +359,10 @@ export class PortalService {
       : "resources/portal/grades";
   }
   private get maintenanceInterval() {
-    return (this.kind === "campus" ? 20 : 90) * 60_000;
+    return (
+      (this.kind === "campus" ? 20 : 90) * 60_000 +
+      (this.coordinator?.staggerOffsetMs ?? 0)
+    );
   }
   private startMaintenance(c: PortalConnection) {
     c.keepConnected = true;
@@ -411,6 +431,50 @@ export class PortalService {
         })),
     ];
   }
+  private async openBrowser(
+    saved: BrowserState | undefined,
+    recovery: boolean,
+    onLateSession: (late: Promise<string>) => void,
+  ) {
+    if (!this.coordinator?.acquireBrowser)
+      return this.browser(saved, undefined, recovery, onLateSession);
+    const kind = recovery ? "recovery" : "interactive";
+    const leaseId = await this.coordinator.acquireBrowser(kind);
+    const started = Date.now();
+    let retained = false;
+    try {
+      await this.storage.put("browser-lease-" + this.kind, {
+        leaseId,
+        started,
+        kind,
+      });
+      const browser = await this.browser(
+        saved,
+        undefined,
+        recovery,
+        onLateSession,
+      );
+      retained = true;
+      return browser;
+    } catch (error) {
+      retained =
+        error instanceof PortalBrowserError &&
+        (error.acquisitionPending || !!error.sessionID);
+      throw error;
+    } finally {
+      if (!retained) await this.releaseLease({ leaseId, started, kind });
+    }
+  }
+  private async releaseLease(lease?: BrowserLease) {
+    if (!this.coordinator?.releaseBrowser) return;
+    const key = "browser-lease-" + this.kind;
+    lease ??= await this.storage.get<BrowserLease>(key);
+    if (!lease) return;
+    await this.coordinator
+      .releaseBrowser(lease.leaseId, Date.now() - lease.started, lease.kind)
+      .catch(() => {});
+    await this.storage.delete(key);
+  }
   protected async browser(
     saved?: BrowserState,
     id?: string,
@@ -449,7 +513,11 @@ export class PortalService {
     let local: PortalStore = { browserMs: 0 };
     if (encrypted) {
       try {
-        local = await unseal<PortalStore>(encrypted, await this.key());
+        local = await unseal<PortalStore>(
+          encrypted,
+          await this.key(),
+          this.coordinator?.context,
+        );
       } catch {
         throw new ApiError(409, "portalPasswordChanged");
       }
@@ -464,7 +532,11 @@ export class PortalService {
       let used = local;
       if (legacy) {
         try {
-          used = await unseal<PortalStore>(legacy, await this.key());
+          used = await unseal<PortalStore>(
+            legacy,
+            await this.key(),
+            this.coordinator?.context,
+          );
         } catch {
           used = {
             browserMs: 540_000,
@@ -488,7 +560,11 @@ export class PortalService {
   }
   private async save(s: PortalStore, cleanupAt = Date.now() + 30_000) {
     const entries: Record<string, unknown> = {
-      [`portal-${this.kind}`]: await seal(s, await this.key()),
+      [`portal-${this.kind}`]: await seal(
+        s,
+        await this.key(),
+        this.coordinator?.context,
+      ),
     };
     const diagnosticsKey = `${this.kind}-diagnostics`;
     if (s.connection?.diagnostics) {
@@ -545,6 +621,11 @@ export class PortalService {
       compatibilityReportAvailable: !!c?.compatibilityReport,
       recoveryBlocked: this.kind === "carmen" ? c?.recoveryBlocked : undefined,
     };
+  }
+  async connected() {
+    const encrypted = await this.storage.get<Envelope>(`portal-${this.kind}`);
+    if (!encrypted) return false;
+    return !!(await this.load(encrypted)).connection?.account;
   }
   async status(prepareSnapshot = false): Promise<PortalStatus> {
     try {
@@ -637,6 +718,8 @@ export class PortalService {
         attempts: (c.closing?.attempts ?? 0) + 1,
       };
       return;
+    } finally {
+      await this.releaseLease();
     }
     const recovery = c.closing?.recovery ?? false;
     this.recordBrowserTime(s, session.started, recovery);
@@ -655,7 +738,8 @@ export class PortalService {
     const used = acquired
       ? Math.min(reserved, Math.max(1, Date.now() - started))
       : 0;
-    const sameDay = s.browserDay === new Date(started).toISOString().slice(0, 10);
+    const sameDay =
+      s.browserDay === new Date(started).toISOString().slice(0, 10);
     if (sameDay) s.browserMs = Math.max(0, s.browserMs - reserved + used);
     if (recovery) {
       const reservation = s.recoveryHistory?.find((x) => x.at === started);
@@ -673,8 +757,10 @@ export class PortalService {
     const settle = async (id?: string) => {
       const s = await this.load();
       this.resetBudget(s);
-      if (id === undefined) this.recordBrowserTime(s, started, recovery, false);
-      else {
+      if (id === undefined) {
+        this.recordBrowserTime(s, started, recovery, false);
+        await this.releaseLease();
+      } else {
         const c = (s.connection ??= { portal, selected: [] });
         c.closing = { id, started, attempts: 0, ...(recovery && { recovery }) };
         await this.close(s, undefined, 3000);
@@ -792,16 +878,17 @@ export class PortalService {
       stopped = false,
       timer: ReturnType<typeof setTimeout> | undefined;
     this.context = { stage: "browser" };
-    const opening = this.browser(
+    const opening = this.openBrowser(
       target.state,
-      undefined,
       true,
       this.trackAcquisition(c.portal, began, true),
     );
     void opening.then(
       (late) => {
         if (stopped && !browser)
-          void boundedBrowser(late.close(), 3000).catch(() => {});
+          void boundedBrowser(late.close(), 3000)
+            .catch(() => {})
+            .finally(() => this.releaseLease());
       },
       () => {},
     );
@@ -1614,18 +1701,17 @@ export class PortalService {
         await this.save(s);
         let browser;
         try {
-          browser = await this.browser(
+          browser = await this.openBrowser(
             c.state,
-            undefined,
             false,
             this.trackAcquisition(portal, began),
           );
         } catch (error) {
           if (error instanceof PortalBrowserError && error.sessionID)
             c.closing = { id: error.sessionID, started: began, attempts: 0 };
-          else if (
-            !(error instanceof PortalBrowserError && error.acquisitionPending)
-          )
+          else if (!(
+            error instanceof PortalBrowserError && error.acquisitionPending
+          ))
             this.recordBrowserTime(s, began, false, false);
           throw error;
         }
@@ -2117,5 +2203,94 @@ export class PortalService {
       await this.finalizeLateAcquisition();
       reportStatus?.(this.connectionStatus(s.connection));
     }
+  }
+  async importBackup(input: unknown): Promise<{
+    status: "connected" | "needsReconnect";
+    selectedCount: number;
+  }> {
+    if (!input || typeof input !== "object" || Array.isArray(input))
+      throw new ApiError(400, "invalidBackupFile");
+    const raw = input as Record<string, unknown>;
+    const portalUrl = this.portalURL(raw.portal);
+    const portal =
+      this.kind === "carmen" ? portalUrl.origin : portalUrl.toString();
+    const rawSelected = Array.isArray(raw.selected) ? raw.selected : [];
+    const selected = [
+      ...new Set(
+        rawSelected.filter(
+          (id): id is string =>
+            typeof id === "string" && id.trim().length > 0 && id.length <= 128,
+        ),
+      ),
+    ].slice(0, 20);
+    const parsedEntry =
+      this.kind === "campus" && typeof raw.entry === "string"
+        ? campusEntryURL(raw.entry)
+        : undefined;
+    const entry =
+      parsedEntry && new URL(parsedEntry).origin === portalUrl.origin
+        ? parsedEntry
+        : undefined;
+    const rawState =
+      raw.state &&
+      typeof raw.state === "object" &&
+      !Array.isArray(raw.state) &&
+      Array.isArray((raw.state as BrowserState).cookies)
+        ? (raw.state as BrowserState)
+        : undefined;
+    const retainedState = rawState
+      ? this.retainState(rawState, portal)
+      : undefined;
+    let jar: CookieJar | undefined;
+    if (raw.jar && typeof raw.jar === "object") {
+      try {
+        jar = CookieJar.deserializeSync(
+          raw.jar as ReturnType<CookieJar["serializeSync"]>,
+        );
+      } catch {}
+    }
+    if (!jar && retainedState) {
+      try {
+        jar = browserJar(retainedState, portalUrl.origin);
+      } catch {}
+    }
+    const s = await this.load();
+    const c: PortalConnection = {
+      portal,
+      selected,
+      ...(entry ? { entry } : {}),
+      ...(typeof raw.account === "string" && raw.account.length <= 128
+        ? { account: raw.account }
+        : {}),
+      ...(typeof raw.subject === "string" && raw.subject.length <= 128
+        ? { subject: raw.subject }
+        : {}),
+      ...(retainedState ? { state: retainedState } : {}),
+      needsReconnect: true,
+    };
+    let status: "connected" | "needsReconnect" = "needsReconnect";
+    if (jar) {
+      this.requests = 0;
+      this.bytes = 0;
+      this.trigger = "foreground";
+      this.context = { stage: "profile" };
+      try {
+        const verifiedAccount = await this.verify(c, jar, false);
+        c.account = verifiedAccount;
+        c.needsReconnect = false;
+        c.lastVerified = Date.now();
+        this.retainJar(c, jar);
+        this.startMaintenance(c);
+        status = "connected";
+      } catch {
+        c.needsReconnect = true;
+        delete c.jar;
+        delete c.state;
+        delete c.nextMaintenance;
+      }
+    }
+    s.connection = c;
+    await this.save(s);
+    return { status, selectedCount: selected.length };
   }
 }

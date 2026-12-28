@@ -1,108 +1,154 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { Upload } from "lucide-react";
 import { AppearanceSettings, type useAppearance } from "./Appearance";
 import { Dialog } from "./Dialogs";
 
+export type SetupStage =
+  | "open"
+  | "carmen"
+  | "import"
+  | "courses"
+  | "appearance"
+  | "extras";
+
 export function SetupGuide({
-  connected,
+  stage,
   busy,
+  hasGrades,
   connection,
   courseStep,
+  importStep,
   appearance,
-  updateStep,
-  openUpdates,
-  connectUpdates,
   carmen,
-  backToSchoology,
-  openCarmen,
-  install,
+  campus,
+  advance,
+  finish,
+  allowDublinGpa,
 }: {
-  connected: boolean;
+  stage: SetupStage;
   busy: boolean;
+  hasGrades: boolean;
   connection: ReactNode;
-  courseStep?: ReactNode;
+  courseStep: ReactNode;
+  importStep?: ReactNode;
   appearance: ReturnType<typeof useAppearance>;
-  updateStep: boolean;
-  openUpdates?: () => void;
-  connectUpdates?: () => void;
   carmen?: ReactNode;
-  backToSchoology: () => void;
-  openCarmen: () => void;
-  install: () => void;
+  campus?: ReactNode;
+  advance: (step: SetupStage) => void;
+  finish: () => void;
+  allowDublinGpa: boolean;
 }) {
-  const stage = useRef<HTMLElement>(null);
-  const title = updateStep
-    ? "App updates"
-    : courseStep ? "Classes and GPA" : connected
-      ? "Appearance"
-      : carmen ? "Connect CarmenCanvas" : "Connect your grades";
+  const section = useRef<HTMLElement>(null);
+  const title = {
+    open: "Connect Schoology",
+    carmen: "Connect CarmenCanvas",
+    import: "Import from personal GradeViewer",
+    courses: allowDublinGpa ? "Classes and GPA" : "Visible classes",
+    appearance: "Appearance",
+    extras: "Finish setup",
+  }[stage];
+  const stepIndex =
+    stage === "open" || stage === "carmen" || stage === "import"
+      ? 1
+      : stage === "courses"
+        ? 2
+        : stage === "appearance"
+          ? hasGrades
+            ? 3
+            : 2
+          : hasGrades
+            ? 4
+            : 3;
+  const stepTotal = hasGrades ? 4 : 3;
+
   useLayoutEffect(() => {
-    stage.current?.closest("dialog")?.scrollTo({ top: 0 });
-    stage.current?.focus({ preventScroll: true });
-  }, [title]);
-  useLayoutEffect(() => {
-    const guide = stage.current;
-    if (busy || connected || !guide) return;
-    const active = document.activeElement;
-    if (active === document.body || active === guide.closest("dialog"))
-      guide.querySelector<HTMLButtonElement>("form > button.primary")?.focus();
-  }, [busy, connected]);
+    section.current?.closest("dialog")?.scrollTo({ top: 0 });
+    section.current?.focus({ preventScroll: true });
+  }, [stage]);
 
   return (
     <Dialog title={title} close={() => {}} dismissible={false} hideClose>
       <section
         className="dialog-form setup-guide"
-        ref={stage}
+        ref={section}
         tabIndex={-1}
         aria-label={title}
-        onInputCapture={(event) => {
-          const form = (event.target as HTMLElement).closest("form");
+        onInputCapture={(e) => {
+          const form = (e.target as HTMLElement).closest("form");
           if (form) form.dataset.dirty = "true";
         }}
       >
-        {updateStep ? (
-          <>
-            <p>
-              Connect GitHub to start updates automatically when new versions
-              are released. You can skip this and get updates at midnight Eastern.
-            </p>
-            {connectUpdates && (
-              <button className="primary full" onClick={connectUpdates}>
-                Connect GitHub
-              </button>
-            )}
-            <button
-              className={connectUpdates ? "secondary full" : "primary full"}
-              onClick={install}
-            >
-              {connectUpdates ? "Connect later" : "Continue"}
-            </button>
-          </>
-        ) : courseStep ? courseStep : connected ? (
+        {stage !== "import" && (
+          <p className="setup-progress" aria-label={`Step ${stepIndex} of ${stepTotal}`}>
+            Step {stepIndex} of {stepTotal}
+          </p>
+        )}
+        {stage === "import" && importStep ? (
+          importStep
+        ) : stage === "courses" ? (
+          courseStep
+        ) : stage === "appearance" ? (
           <>
             <AppearanceSettings appearance={appearance} duringSetup />
-            <button className="primary full" onClick={openUpdates ?? install}>
+            <button className="primary full" onClick={() => advance("extras")}>
               Continue
+            </button>
+          </>
+        ) : stage === "extras" ? (
+          <>
+            {(campus || carmen) && (
+              <>
+                <h3>Optional connections</h3>
+                <div className="settings-card">
+                  {campus}
+                  {carmen}
+                </div>
+              </>
+            )}
+            <p>
+              Bookmark this page or choose Add to Home Screen from your
+              browser’s share menu.
+            </p>
+            <button className="primary full" disabled={busy} onClick={finish}>
+              View my grades
             </button>
           </>
         ) : (
           <>
-            {carmen ?? connection}
+            {stage === "carmen" ? carmen : connection}
             <div className="button-row setup-actions">
+              {connection && carmen && (
+                <button
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    advance(stage === "carmen" ? "open" : "carmen")
+                  }
+                >
+                  {stage === "carmen" ? "Use Schoology" : "Use CarmenCanvas"}
+                </button>
+              )}
               <button
                 className="secondary"
                 disabled={busy}
-                onClick={carmen ? backToSchoology : openCarmen}
+                onClick={() => advance(hasGrades ? "courses" : "appearance")}
               >
-                {carmen ? "Use Schoology" : "Use CarmenCanvas"}
-              </button>
-              <button
-                className="secondary"
-                disabled={busy}
-                onClick={openUpdates ?? install}
-              >
-                Skip grades
+                Skip for now
               </button>
             </div>
+            {importStep && (
+              <div className="setup-import-callout">
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() => advance("import")}
+                >
+                  <Upload size={15} aria-hidden="true" />
+                  Moving from personal GradeViewer? Import your backup
+                </button>
+              </div>
+            )}
           </>
         )}
       </section>

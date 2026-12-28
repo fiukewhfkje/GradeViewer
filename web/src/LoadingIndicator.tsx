@@ -1,5 +1,5 @@
 import type { SVGProps } from "react";
-import { ReloadIcon } from "./ReloadIcon";
+import { RotateCw as ReloadIcon } from "lucide-react";
 
 type IconProps = SVGProps<SVGSVGElement> & { size?: number };
 

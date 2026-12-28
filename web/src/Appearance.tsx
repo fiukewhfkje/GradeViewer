@@ -31,7 +31,8 @@ function useSavedChoice<Choice extends string>(
   );
   useEffect(() => {
     try {
-      if (localStorage.getItem(key) !== choice) localStorage.setItem(key, choice);
+      if (localStorage.getItem(key) !== choice)
+        localStorage.setItem(key, choice);
     } catch {}
   }, [key, choice]);
   return [choice, setChoice] as const;
@@ -49,27 +50,28 @@ function useMediaPreference(query: string) {
   return matches;
 }
 
-export function useAppearance() {
+export function useAppearance(userId: string) {
+  const key = (name: string) => "gradeviewer-hosted:" + name + ":" + userId;
   const [theme, setTheme] = useState<Theme>(() => {
-    const saved = savedPreference("theme");
+    const saved = savedPreference(key("theme"));
     return saved === "light" || saved === "dark" ? saved : "system";
   });
   const [motion, setMotion] = useState<Motion>(() => {
-    const saved = savedPreference("motion");
+    const saved = savedPreference(key("motion"));
     return saved === "reduce" || saved === "full" ? saved : "system";
   });
   const [gradeOrder, setGradeOrder] = useSavedChoice(
-    "gradeOrder",
+    key("gradeOrder"),
     "percent",
     "letter",
   );
   const [courseDensity, setCourseDensity] = useSavedChoice(
-    "courseDensity",
+    key("courseDensity"),
     "comfortable",
     "compact",
   );
   const [courseLayout, setCourseLayout] = useSavedChoice(
-    "courseLayout",
+    key("courseLayout"),
     "grid",
     "list",
   );
@@ -89,8 +91,10 @@ export function useAppearance() {
       for (const animation of document.getAnimations()) animation.cancel();
     }
     try {
-      if (localStorage.getItem("theme") !== theme) localStorage.setItem("theme", theme);
-      if (localStorage.getItem("motion") !== motion) localStorage.setItem("motion", motion);
+      if (localStorage.getItem(key("theme")) !== theme)
+        localStorage.setItem(key("theme"), theme);
+      if (localStorage.getItem(key("motion")) !== motion)
+        localStorage.setItem(key("motion"), motion);
     } catch {}
   }, [theme, dark, motion, reducedMotion]);
   return {

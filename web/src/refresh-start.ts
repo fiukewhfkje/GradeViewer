@@ -1,15 +1,14 @@
-import {
-  api,
-  RequestError,
-  type ApiResult,
-  type Status,
-} from "./api";
+import { api, RequestError, type ApiResult, type Status } from "./api";
 import type { PortalSnapshot } from "./portal-refresh";
 import type { SavedState } from "./core/model";
 import type { Row } from "./core/parser";
 import * as repository from "./repository";
 
-export type Page = { data: Row; next: boolean; owners?: Record<string, string> };
+export type Page = {
+  data: Row;
+  next: boolean;
+  owners?: Record<string, string>;
+};
 export type ReadResult = ApiResult<Page>;
 export interface SnapshotStart {
   scan: string;
@@ -122,7 +121,8 @@ export async function beginRefresh(
     if (
       !(error instanceof RequestError) ||
       (![404, 405].includes(error.status ?? 0) &&
-        error.code !== "unlockRequired")
+        error.code !== "signInRequired" &&
+        error.code !== "featureDisabled")
     )
       throw error;
     return { status: await api<Status>("status") };
