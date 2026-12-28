@@ -1,5 +1,9 @@
 # Project status
 
+## v0.3.6 release preparation · December 28, 2026
+
+Main passed PWA verification at `493abf2`. The release bumps the package version for the existing personal Worker app. Tag verification, publication and rollout remain unconfirmed at handoff.
+
 ## Silent updates, Schoology budget pacing, local history preservation & CI speedup on main · December 25, 2026
 
 Pushed to `main` for the owner's Worker only (no stable tag or release cut):
