@@ -1,5 +1,6 @@
 # Copy to .dev.vars for local wrangler dev testing (never commit .dev.vars)
 OWNER_EMAIL=ashtonchang20@gmail.com
+OWNER_PASSWORD=dev-only-owner-password-1234
 MASTER_VAULT_SECRET=dev-only-replace-with-32-plus-random-bytes-for-production
 DEV_AUTH_MODE=1
 
@@ -9,7 +10,7 @@ ADMIN_ENABLED=1
 # Optional: lock this deployment strictly to your primary Cloudflare Worker origin:
 # ALLOWED_ORIGIN=https://gradeviewer-hosted.fiukewhfkje.workers.dev
 
-# Production email delivery (set one when deploying; remove DEV_AUTH_MODE):
+# Optional production email codes (not required when using invite links + passwords):
 # RESEND_API_KEY=re_...
 # AUTH_FROM_EMAIL=GradeViewer <noreply@yourdomain.com>
 # AUTH_EMAIL_WEBHOOK_URL=https://...

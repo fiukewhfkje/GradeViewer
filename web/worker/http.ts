@@ -4,6 +4,8 @@ import type { EmailEnv } from "./email";
 export interface Env extends EmailEnv {
   MASTER_VAULT_SECRET: string;
   OWNER_EMAIL: string;
+  OWNER_PASSWORD?: string;
+  OWNER_PASSWORD_RESET?: string;
   ADMIN_ENABLED?: string;
   ALLOWED_ORIGIN?: string;
   MAX_USERS?: string;

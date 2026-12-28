@@ -4,6 +4,8 @@ import {
   ChevronDown,
   Copy,
   Globe,
+  KeyRound,
+  Link2,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -15,6 +17,7 @@ import { MEMBER_DEFAULT_FEATURES } from "../shared/contracts";
 import {
   api,
   errorMessage,
+  type AdminInviteResponse,
   type AdminOverview,
   type AdminUserSummary,
   type EditableUserFeatures,
@@ -73,10 +76,10 @@ function deliveryLabel(
   mode: AdminOverview["deployment"]["emailDelivery"],
 ): string {
   return {
-    resend: "Email via Resend",
-    webhook: "Email via Webhook",
-    dev: "Local dev codes",
-    unconfigured: "Email not configured",
+    resend: "Invite links + Resend",
+    webhook: "Invite links + Webhook",
+    dev: "Invite links + Local codes",
+    unconfigured: "Invite links & passwords",
   }[mode];
 }
 
@@ -131,6 +134,12 @@ export function AdminPanel({
   const [filter, setFilter] = useState<UserFilter>("all");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [generatedInvite, setGeneratedInvite] = useState<{
+    email: string;
+    url: string;
+    mode: "activate" | "reset";
+  }>();
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [remove, setRemove] = useState<AdminUserSummary>();
 
@@ -168,6 +177,16 @@ export function AdminPanel({
     }
   }
 
+  async function copyInviteUrl(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2000);
+    } catch {
+      setNotice("Copy this one-time link: " + url);
+    }
+  }
+
   async function inviteUser() {
     const trimmed = email.trim();
     if (!trimmed || inviting) return;
@@ -175,20 +194,45 @@ export function AdminPanel({
     setError("");
     setNotice("");
     try {
-      const response = await api<{ ok: true; user: AdminUserSummary }>(
+      const response = await api<AdminInviteResponse>(
         "admin/users/invite",
         { email: trimmed, features },
       );
+      const url = `${location.origin}/#invite=${response.inviteToken}`;
       setEmail("");
       setFeatures(defaults);
-      setNotice(
-        `Approved ${response.user.email}. Send them your app link so they can sign in with a code.`,
-      );
+      setCopiedInvite(false);
+      setGeneratedInvite({ email: response.user.email, url, mode: "activate" });
       await refresh();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setInviting(false);
+    }
+  }
+
+  async function createInviteLink(user: AdminUserSummary) {
+    if (mutatingId) return;
+    setMutatingId(user.id);
+    setError("");
+    setNotice("");
+    try {
+      const response = await api<AdminInviteResponse>(
+        "admin/users/invite-link",
+        { userId: user.id },
+      );
+      const url = `${location.origin}/#invite=${response.inviteToken}`;
+      setCopiedInvite(false);
+      setGeneratedInvite({
+        email: response.user.email,
+        url,
+        mode: user.hasPassword ? "reset" : "activate",
+      });
+      await refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setMutatingId(undefined);
     }
   }
 
@@ -278,11 +322,7 @@ export function AdminPanel({
               <span
                 className={
                   "admin-chip" +
-                  (deployment.emailDelivery === "unconfigured"
-                    ? " warn"
-                    : deployment.emailDelivery === "dev"
-                      ? " subtle"
-                      : " ok")
+                  (deployment.emailDelivery === "dev" ? " subtle" : " ok")
                 }
               >
                 {deliveryLabel(deployment.emailDelivery)}
@@ -323,6 +363,35 @@ export function AdminPanel({
       </div>
 
       {!remove && alert}
+      {generatedInvite && (
+        <div className="admin-banner admin-invite-banner" role="status" aria-live="polite">
+          <div className="admin-invite-banner-copy">
+            <strong>
+              {generatedInvite.mode === "reset"
+                ? `Password reset link ready for ${generatedInvite.email}`
+                : `One-time invite link ready for ${generatedInvite.email}`}
+            </strong>
+            <span>
+              Single-use link (expires in 7 days). Send it over iMessage or
+              email — once used, nobody else can reuse it.
+            </span>
+          </div>
+          <div className="admin-invite-banner-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void copyInviteUrl(generatedInvite.url)}
+            >
+              {copiedInvite ? (
+                <Check size={16} aria-hidden="true" />
+              ) : (
+                <Copy size={16} aria-hidden="true" />
+              )}
+              {copiedInvite ? "Copied invite link" : "Copy invite link"}
+            </button>
+          </div>
+        </div>
+      )}
       {notice && (
         <div className="admin-banner" role="status" aria-live="polite">
           <span>{notice}</span>
@@ -418,8 +487,9 @@ export function AdminPanel({
               <div className="admin-section-head">
                 <h2>Approve an email</h2>
                 <p>
-                  Only approved emails can request a sign-in code. Friends get
-                  Schoology, Infinite Campus, and Dublin GPA by default.
+                  Generates a single-use invite link bound to that email so they
+                  can set their password. Friends get Schoology, Infinite
+                  Campus, and Dublin GPA by default.
                 </p>
               </div>
               <label>
@@ -461,7 +531,7 @@ export function AdminPanel({
                 }
               >
                 <UserPlus size={17} aria-hidden="true" />
-                {inviting ? "Approving…" : "Approve email"}
+                {inviting ? "Creating invite…" : "Approve & create invite link"}
               </button>
               {overview.approvedCount >= overview.maxUsers && (
                 <p className="muted">
@@ -525,6 +595,13 @@ export function AdminPanel({
                                 >
                                   {user.approved ? "Approved" : "Revoked"}
                                 </span>
+                                {user.approved && user.role !== "owner" && (
+                                  <span>
+                                    {user.hasPassword
+                                      ? "Account ready"
+                                      : "Invite pending"}
+                                  </span>
+                                )}
                                 {user.role !== "owner" &&
                                   user.features.carmen && (
                                     <span>Carmen enabled</span>
@@ -568,10 +645,30 @@ export function AdminPanel({
                             <div className="admin-member-actions">
                               <p className="muted">
                                 {user.approved
-                                  ? "Revoking signs them out immediately and keeps their vault in case you restore them."
-                                  : "Restoring lets this email request sign-in codes again."}
+                                  ? "Revoking signs them out immediately and cancels any unused invite link. Their vault stays intact if you restore them."
+                                  : "Restoring lets this email sign in again."}
                               </p>
                               <div className="hosted-row">
+                                {user.approved && (
+                                  <button
+                                    type="button"
+                                    className="secondary"
+                                    disabled={anyBusy}
+                                    onClick={() => void createInviteLink(user)}
+                                  >
+                                    {user.hasPassword ? (
+                                      <>
+                                        <KeyRound size={16} aria-hidden="true" />
+                                        Password reset link
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Link2 size={16} aria-hidden="true" />
+                                        New invite link
+                                      </>
+                                    )}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className="secondary"

@@ -7,6 +7,13 @@ export interface EmailEnv {
   AUTH_EMAIL_WEBHOOK_SECRET?: string;
   DEV_AUTH_MODE?: string;
 }
+export function emailCodeEnabled(env: EmailEnv): boolean {
+  return Boolean(
+    (env.RESEND_API_KEY && env.AUTH_FROM_EMAIL) ||
+      env.AUTH_EMAIL_WEBHOOK_URL ||
+      env.DEV_AUTH_MODE === "1",
+  );
+}
 export async function sendLoginCode(
   env: EmailEnv,
   message: { email: string; code: string; expiresMinutes: number },

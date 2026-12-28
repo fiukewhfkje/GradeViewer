@@ -440,3 +440,145 @@ it("disables admin completely unless ADMIN_ENABLED=1 and enforces ALLOWED_ORIGIN
     originLocked: true,
   });
 });
+
+it("supports OWNER_PASSWORD bootstrap, single-use invite links bound to email, password login, change, and reset links without email delivery", async () => {
+  const friendEmail = "friend@example.test";
+  const h = harness({
+    DEV_AUTH_MODE: undefined,
+    OWNER_PASSWORD: "owner-initial-password-123",
+  });
+
+  // Unauthenticated status reports password auth enabled and email codes disabled
+  const unauthStatus = await h.call("status");
+  expect(unauthStatus.status).toBe(200);
+  expect(unauthStatus.data.auth).toEqual({ password: true, emailCode: false });
+
+  // Stranger rejected on password login
+  const stranger = await h.call("auth/login", {
+    email: "stranger@example.test",
+    password: "any-password-1234",
+  });
+  expect(stranger.status).toBe(403);
+  expect(stranger.data.error).toBe("inviteRequired");
+
+  // Wrong owner password rejected, right OWNER_PASSWORD signs in & persists hash
+  const badOwner = await h.call("auth/login", {
+    email: ownerEmail,
+    password: "wrong-password-1234",
+  });
+  expect(badOwner.status).toBe(401);
+  expect(badOwner.data.error).toBe("invalidPassword");
+
+  const ownerLogin = await h.call("auth/login", {
+    email: ownerEmail,
+    password: "owner-initial-password-123",
+  });
+  expect(ownerLogin.status).toBe(200);
+  expect(ownerLogin.data.user.role).toBe("owner");
+  expect(ownerLogin.cookie).toContain("__Host-gradeviewer-hosted=");
+
+  // Owner invites friend -> receives single-use inviteToken bound to friend's email
+  const invited = await h.call(
+    "admin/users/invite",
+    { email: friendEmail },
+    ownerLogin.cookie,
+  );
+  expect(invited.status).toBe(200);
+  expect(typeof invited.data.inviteToken).toBe("string");
+  expect(invited.data.user.hasPassword).toBe(false);
+  expect(invited.data.user.inviteExpiresAt).toBeGreaterThan(Date.now());
+  const inviteToken = invited.data.inviteToken as string;
+
+  // Friend cannot log in with password before redeeming invite link
+  const beforeAccept = await h.call("auth/login", {
+    email: friendEmail,
+    password: "friend-password-1234",
+  });
+  expect(beforeAccept.status).toBe(401);
+  expect(beforeAccept.data.error).toBe("inviteLinkRequired");
+
+  // Inspecting invite link returns bound email & activate mode
+  const inspect = await h.call("auth/invite/inspect", { token: inviteToken });
+  expect(inspect.status).toBe(200);
+  expect(inspect.data.email).toBe(friendEmail);
+  expect(inspect.data.mode).toBe("activate");
+
+  // Short password rejected on accept (link stays valid)
+  const shortPw = await h.call("auth/invite/accept", {
+    token: inviteToken,
+    password: "short",
+  });
+  expect(shortPw.status).toBe(400);
+  expect(shortPw.data.error).toBe("passwordTooShort");
+
+  // Valid password redeems invite atomically and signs friend in
+  const accepted = await h.call("auth/invite/accept", {
+    token: inviteToken,
+    password: "friend-secure-password-1",
+  });
+  expect(accepted.status).toBe(200);
+  expect(accepted.data.user.email).toBe(friendEmail);
+  expect(accepted.data.user.role).toBe("member");
+
+  // Reusing the same invite link fails immediately (single-use)
+  const reuse = await h.call("auth/invite/inspect", { token: inviteToken });
+  expect(reuse.status).toBe(404);
+  expect(reuse.data.error).toBe("invalidInviteLink");
+
+  // Friend can sign in on a second device with email + password
+  const secondDevice = await h.call("auth/login", {
+    email: friendEmail,
+    password: "friend-secure-password-1",
+  });
+  expect(secondDevice.status).toBe(200);
+
+  // Friend changes password -> revokes other device session
+  const changed = await h.call(
+    "auth/password",
+    {
+      currentPassword: "friend-secure-password-1",
+      newPassword: "friend-updated-password-2",
+    },
+    secondDevice.cookie,
+  );
+  expect(changed.status).toBe(200);
+  expect((await h.call("status", undefined, accepted.cookie)).data.authenticated).toBe(false);
+  expect((await h.call("status", undefined, secondDevice.cookie)).data.authenticated).toBe(true);
+
+  // Owner issues a single-use password reset link -> resets password & signs out old sessions
+  const resetLink = await h.call(
+    "admin/users/invite-link",
+    { userId: invited.data.user.id },
+    ownerLogin.cookie,
+  );
+  expect(resetLink.status).toBe(200);
+  const resetInspect = await h.call("auth/invite/inspect", {
+    token: resetLink.data.inviteToken,
+  });
+  expect(resetInspect.status).toBe(200);
+  expect(resetInspect.data.mode).toBe("reset");
+
+  const resetDone = await h.call("auth/invite/accept", {
+    token: resetLink.data.inviteToken,
+    password: "friend-reset-password-3",
+  });
+  expect(resetDone.status).toBe(200);
+  expect((await h.call("status", undefined, secondDevice.cookie)).data.authenticated).toBe(false);
+  expect((await h.call("status", undefined, resetDone.cookie)).data.authenticated).toBe(true);
+
+  // Revoking a user cancels any unused invite link
+  const anotherLink = await h.call(
+    "admin/users/invite-link",
+    { userId: invited.data.user.id },
+    ownerLogin.cookie,
+  );
+  expect(anotherLink.status).toBe(200);
+  await h.call(
+    "admin/users/update",
+    { userId: invited.data.user.id, approved: false },
+    ownerLogin.cookie,
+  );
+  expect(
+    (await h.call("auth/invite/inspect", { token: anotherLink.data.inviteToken })).status,
+  ).toBe(404);
+});

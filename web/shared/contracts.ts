@@ -56,7 +56,28 @@ export interface AdminUserSummary {
   features: UserFeatures;
   createdAt: number;
   lastSeenAt?: number;
+  hasPassword?: boolean;
+  inviteExpiresAt?: number;
   providers: ProviderFlags;
+}
+
+export interface AuthCapabilities {
+  password: boolean;
+  emailCode: boolean;
+}
+
+export interface InviteInspectResponse {
+  ok: true;
+  email: string;
+  expiresAt: number;
+  mode: "activate" | "reset";
+}
+
+export interface AdminInviteResponse {
+  ok: true;
+  user: AdminUserSummary;
+  inviteToken: string;
+  inviteExpiresAt: number;
 }
 
 export interface BrowserUsageOverview {
@@ -147,6 +168,7 @@ export interface HostedStatus {
   authenticated: boolean;
   connected: boolean;
   schoologyConnected?: boolean;
+  auth?: AuthCapabilities;
   user?: HostedUser;
   account?: string;
   sessionExpires?: number;

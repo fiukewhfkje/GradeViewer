@@ -34,6 +34,55 @@ export async function equal(a: string, b: string) {
   for (let i = 0; i < x.length; i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i);
   return d === 0;
 }
+export interface PasswordHash {
+  salt: string;
+  digest: string;
+  iterations: number;
+}
+export function validPassword(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 12 &&
+    value.length <= 256 &&
+    value.trim().length > 0
+  );
+}
+export async function hashPassword(
+  password: string,
+  salt = random(),
+  iterations = 100_000,
+): Promise<PasswordHash> {
+  const baseKey = await crypto.subtle.importKey(
+    "raw",
+    bytes(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt: bytes("GradeViewerHosted password v1\0" + salt),
+      iterations,
+    },
+    baseKey,
+    256,
+  );
+  return { salt, digest: base64(derived), iterations };
+}
+export async function verifyPassword(
+  password: string,
+  stored: PasswordHash,
+): Promise<boolean> {
+  if (!password || password.length > 256) return false;
+  const candidate = await hashPassword(
+    password,
+    stored.salt,
+    stored.iterations,
+  );
+  return equal(candidate.digest, stored.digest);
+}
 export interface Envelope {
   version: 1;
   data: string;

@@ -1,5 +1,6 @@
 import { normalizeEmail, type HostedUser } from "../shared/contracts";
 import { hash } from "./crypto";
+import { emailCodeEnabled } from "./email";
 import {
   directory,
   userVault,
@@ -73,6 +74,10 @@ async function api(request: Request, url: URL, env: Env) {
       authenticated: false,
       connected: false,
       schoologyConnected: false,
+      auth: {
+        password: true,
+        emailCode: emailCodeEnabled(env),
+      },
     };
     if (!post && url.pathname === "/api/status") return json(status);
     if (post && url.pathname === "/api/refresh/start") return json({ status });

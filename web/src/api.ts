@@ -5,6 +5,9 @@ export type {
   EditableUserFeatures,
   AdminOverview,
   AdminUserSummary,
+  AdminInviteResponse,
+  AuthCapabilities,
+  InviteInspectResponse,
   BrowserUsageOverview,
   RequestCodeResponse,
   VerifyCodeResponse,
@@ -144,6 +147,15 @@ const messages: Record<string, string> = {
   inviteRequired:
     "GradeViewer is invite-only. Ask the host to approve your email.",
   invalidEmail: "Enter a valid email address.",
+  invalidPassword: "That email or password wasn’t accepted.",
+  passwordTooShort: "Choose a password with at least 12 characters.",
+  invalidInviteLink:
+    "This invite link has already been used or expired. Ask your host for a new invite link.",
+  inviteLinkRequired:
+    "Open the one-time invite link from your host to set your password first.",
+  ownerPasswordNotConfigured:
+    "Set the OWNER_PASSWORD secret on your Cloudflare Worker to sign in with a password.",
+  userRevoked: "Restore access for this user before creating an invite link.",
   invalidCode:
     "That verification code wasn’t accepted. Check the code and try again.",
   codeExpired: "That verification code expired. Request a new code.",

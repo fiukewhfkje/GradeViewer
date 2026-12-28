@@ -226,7 +226,8 @@ export default function App({ initial, initialStatus }: AppProps) {
       .catch(() => {});
     return () => workers.removeEventListener("controllerchange", cleanup);
   }, []);
-  if (!initial?.userId) return <AuthScreen onSignedIn={signedIn} />;
+  if (!initial?.userId)
+    return <AuthScreen auth={initialStatus?.auth} onSignedIn={signedIn} />;
   return <Workspace initial={initial} initialStatus={initialStatus} />;
 }
 
@@ -2740,7 +2741,7 @@ function Workspace({
     </PortalConnection>
   );
   if (sessionEnded.current || (locked && status && !status.authenticated))
-    return <AuthScreen onSignedIn={signedIn} />;
+    return <AuthScreen auth={status?.auth} onSignedIn={signedIn} />;
   if (starting) return null;
   return (
     <>

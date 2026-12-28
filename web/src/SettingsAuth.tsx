@@ -35,6 +35,13 @@ export function HostedAccountCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RequestFeedback>();
+  const [pwOpen, setPwOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState<RequestFeedback>();
+  const [pwSaved, setPwSaved] = useState(false);
   async function logout(all: boolean) {
     setBusy(true);
     setError(undefined);
@@ -45,6 +52,38 @@ export function HostedAccountCard({
       setError(requestFeedback(e));
     } finally {
       setBusy(false);
+    }
+  }
+  async function savePassword(e: FormEvent) {
+    e.preventDefault();
+    if (pwBusy) return;
+    if (newPassword.length < 12) {
+      setPwError({
+        tone: "error",
+        message: "Choose a password with at least 12 characters.",
+      });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError({ tone: "error", message: "Passwords do not match." });
+      return;
+    }
+    setPwBusy(true);
+    setPwError(undefined);
+    try {
+      await api("auth/password", {
+        currentPassword: currentPassword || undefined,
+        newPassword,
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPwOpen(false);
+      setPwSaved(true);
+    } catch (err) {
+      setPwError(requestFeedback(err));
+    } finally {
+      setPwBusy(false);
     }
   }
   return (
@@ -68,6 +107,18 @@ export function HostedAccountCard({
             Sign out
           </button>
           <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => {
+              setPwError(undefined);
+              setPwSaved(false);
+              setPwOpen(true);
+            }}
+          >
+            Change password
+          </button>
+          <button
             className="text-button"
             disabled={busy}
             onClick={() => void logout(true)}
@@ -75,8 +126,73 @@ export function HostedAccountCard({
             Sign out all devices
           </button>
         </div>
+        {pwSaved && (
+          <p className="notice" role="status">
+            Password updated and other devices signed out.
+          </p>
+        )}
         {error && <AuthNotice feedback={error} />}
       </div>
+      {pwOpen && (
+        <Dialog
+          title="Change password"
+          close={() => setPwOpen(false)}
+          dismissible={!pwBusy}
+        >
+          <form className="dialog-form" onSubmit={(e) => void savePassword(e)}>
+            <p className="muted">
+              Updating your password signs out other devices while keeping this
+              browser signed in.
+            </p>
+            <label>
+              Current password
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                disabled={pwBusy}
+                placeholder="Leave blank if signed in with a code…"
+              />
+            </label>
+            <label>
+              New password
+              <input
+                type="password"
+                autoComplete="new-password"
+                minLength={12}
+                maxLength={256}
+                placeholder="At least 12 characters…"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                disabled={pwBusy}
+                required
+              />
+            </label>
+            <label>
+              Confirm new password
+              <input
+                type="password"
+                autoComplete="new-password"
+                minLength={12}
+                maxLength={256}
+                placeholder="Re-enter password…"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                disabled={pwBusy}
+                required
+              />
+            </label>
+            {pwError && <AuthNotice feedback={pwError} />}
+            <button
+              className="primary full"
+              disabled={pwBusy || newPassword.length < 12 || !confirmPassword}
+            >
+              {pwBusy ? "Saving…" : "Update password"}
+            </button>
+          </form>
+        </Dialog>
+      )}
     </section>
   );
 }

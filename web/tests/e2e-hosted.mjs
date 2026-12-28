@@ -75,7 +75,11 @@ async function checkNoHorizontalOverflow(page, label) {
   );
 }
 
-async function signIn(page, email) {
+async function signInWithCode(page, email) {
+  const toggle = page.getByRole("button", {
+    name: /Sign in with a 6-digit email code instead/i,
+  });
+  if (await toggle.isVisible()) await toggle.click();
   await page.getByLabel("Email address").fill(email);
   await page.getByRole("button", { name: "Send sign-in code" }).click();
   await page.getByRole("button", { name: "Fill code" }).waitFor({ timeout: 10000 });
@@ -83,6 +87,15 @@ async function signIn(page, email) {
   await Promise.all([
     page.waitForNavigation({ waitUntil: "networkidle" }),
     page.getByRole("button", { name: "Verify and sign in" }).click(),
+  ]);
+}
+
+async function signInWithPassword(page, email, password) {
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle" }),
+    page.getByRole("button", { name: "Sign in", exact: true }).click(),
   ]);
 }
 
@@ -94,6 +107,7 @@ async function main() {
     varsPath,
     [
       "OWNER_EMAIL=owner@example.test",
+      "OWNER_PASSWORD=owner-e2e-password-1234",
       "MASTER_VAULT_SECRET=e2e-test-master-secret-at-least-32-chars",
       "DEV_AUTH_MODE=1",
       "ADMIN_ENABLED=1",
@@ -148,14 +162,15 @@ async function main() {
     await shot(page, "01-auth-desktop.png");
 
     await page.getByLabel("Email address").fill("stranger@example.test");
-    await page.getByRole("button", { name: "Send sign-in code" }).click();
+    await page.getByLabel("Password", { exact: true }).fill("stranger-password-123");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page
       .getByRole("alert")
       .filter({ hasText: "invite-only" })
       .waitFor({ timeout: 10000 });
 
-    // 2. Owner sign-in & simplified 4-step onboarding (with Carmen visible for owner)
-    await signIn(page, "owner@example.test");
+    // 2. Owner sign-in via OWNER_PASSWORD & simplified 4-step onboarding (with Carmen visible for owner)
+    await signInWithPassword(page, "owner@example.test", "owner-e2e-password-1234");
     await page.getByRole("heading", { name: "Connect Schoology" }).waitFor({ timeout: 10000 });
     assert.equal(
       await page.getByRole("button", { name: "Use CarmenCanvas" }).count(),
@@ -193,14 +208,28 @@ async function main() {
     await page.getByRole("button", { name: "Host Admin" }).click();
     await page.getByRole("heading", { name: "Host Admin" }).waitFor({ timeout: 10000 });
     await page.getByText("1 / 20").waitFor({ timeout: 10000 });
-    await page.getByText("Local dev codes").waitFor();
+    await page.getByText(/Local codes/i).waitFor();
     await checkNoHorizontalOverflow(page, "owner-admin-desktop");
     await shot(page, "04-owner-admin-desktop.png");
 
-    // Invite friend with default flags (Carmen OFF)
+    // Invite friend with default flags (Carmen OFF) and capture single-use #invite= link
     await page.locator('input[name="invite"]').fill("friend@example.test");
-    await page.getByRole("button", { name: "Approve email" }).click();
+    const [inviteResp] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url().endsWith("/api/admin/users/invite") && r.status() === 200,
+      ),
+      page
+        .getByRole("button", { name: "Approve & create invite link" })
+        .click(),
+    ]);
+    const inviteData = await inviteResp.json();
+    assert.ok(inviteData.inviteToken, "Invite must return a single-use token");
+    const friendInviteUrl = `${origin}/#invite=${inviteData.inviteToken}`;
     await page.getByText("2 / 20").waitFor({ timeout: 10000 });
+    await page
+      .getByText(/One-time invite link ready for friend@example\.test/i)
+      .waitFor({ timeout: 10000 });
     await page.getByText("friend@example.test", { exact: true }).waitFor();
     await shot(page, "05-owner-admin-invited-desktop.png");
 
@@ -288,8 +317,33 @@ async function main() {
       if (res.url().includes("/assets/")) friendLoadedAssets.push(res.url());
     });
     friendPage.on("pageerror", (err) => pageErrors.push(err.message));
-    await friendPage.goto(origin, { waitUntil: "networkidle" });
-    await signIn(friendPage, "friend@example.test");
+    await friendPage.goto(friendInviteUrl, { waitUntil: "networkidle" });
+    await friendPage
+      .getByRole("heading", { name: "Finish setting up GradeViewer" })
+      .waitFor({ timeout: 10000 });
+    await friendPage.getByText("friend@example.test", { exact: true }).waitFor();
+    // Hash stripped from URL immediately
+    assert.equal(
+      await friendPage.evaluate(() => location.hash),
+      "",
+      "Invite token hash must be stripped from location.hash",
+    );
+    await friendPage.getByLabel("New password", { exact: true }).fill("friend-e2e-password-1234");
+    await friendPage.getByLabel("Confirm password", { exact: true }).fill("friend-e2e-password-1234");
+    await Promise.all([
+      friendPage.waitForNavigation({ waitUntil: "networkidle" }),
+      friendPage.getByRole("button", { name: "Create account & sign in" }).click(),
+    ]);
+
+    // Verify invite link cannot be reused in another context
+    const reuseCtx = await browser.newContext();
+    const reusePage = await reuseCtx.newPage();
+    await reusePage.goto(friendInviteUrl, { waitUntil: "networkidle" });
+    await reusePage
+      .getByRole("heading", { name: "Invite link unavailable" })
+      .waitFor({ timeout: 10000 });
+    await reuseCtx.close();
+
     await friendPage.getByRole("heading", { name: "Connect Schoology" }).waitFor({ timeout: 10000 });
     assert.equal(
       await friendPage.getByRole("button", { name: "Use CarmenCanvas" }).count(),
@@ -392,17 +446,20 @@ async function main() {
     await friendPage.reload({ waitUntil: "networkidle" });
     await friendPage.getByRole("heading", { name: "Sign in to GradeViewer" }).waitFor({ timeout: 10000 });
     await friendPage.getByLabel("Email address").fill("friend@example.test");
-    await friendPage.getByRole("button", { name: "Send sign-in code" }).click();
+    await friendPage.getByLabel("Password", { exact: true }).fill("friend-e2e-password-1234");
+    await friendPage.getByRole("button", { name: "Sign in", exact: true }).click();
     await friendPage
       .getByRole("alert")
       .filter({ hasText: "invite-only" })
       .waitFor({ timeout: 10000 });
     await friendCtx.close();
 
-    // 7. Owner returns to Settings and signs out -> returns to AuthScreen cleanly
+    // 7. Owner returns to Settings, signs out, and verifies 6-digit email code sign-in ALSO still works!
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.getByRole("heading", { name: "Sign in to GradeViewer" }).waitFor({ timeout: 10000 });
+    await signInWithCode(page, "owner@example.test");
+    await page.getByRole("button", { name: "Settings", exact: true }).waitFor({ timeout: 10000 });
 
     assert.deepEqual(pageErrors, [], "Unexpected browser page errors: " + pageErrors.join("; "));
     console.log("E2E PASSED: invite-only, owner onboarding + admin, friend isolation + feature flags, server 403s, live revocation, and sign-out all verified.");
