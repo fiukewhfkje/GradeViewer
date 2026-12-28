@@ -16,6 +16,7 @@
     "bindings": [{ "name": "VAULT", "class_name": "CredentialVault" }],
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CredentialVault"] }],
+  "vars": { "MIGRATION_SUNSET": "1" },
   "send_metrics": false,
   "observability": { "enabled": false },
 }

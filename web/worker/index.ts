@@ -53,6 +53,7 @@ export interface Env {
   GITHUB_UPDATE_TOKEN?: string;
   GITHUB_UPDATE_REPO?: string;
   GITHUB_UPDATE_BRANCH?: string;
+  MIGRATION_SUNSET?: string;
   BROWSER?: PortalBinding;
   VAULT: DurableObjectNamespace;
   ASSETS: FetcherAssets;
@@ -455,6 +456,10 @@ export class CredentialVault {
   }
   async alarm() {
     await this.enqueue(async () => {
+      if (this.env.MIGRATION_SUNSET === "1") {
+        await this.ctx.storage.deleteAlarm?.();
+        return;
+      }
       if ((await this.ctx.storage.get<Vault>("vault"))?.ownerManaged)
         await this.loadManagedKey();
       let retry = false;
@@ -1188,6 +1193,7 @@ export class CredentialVault {
       committedScan: authenticated ? vault.lastCommittedScan : undefined,
       cooldown: authenticated ? vault.cooldown : undefined,
       ...(refreshDelay > 0 ? { refreshAvailableAt: now + refreshDelay } : {}),
+      ...(this.env.MIGRATION_SUNSET === "1" ? { sunset: true } : {}),
     };
   }
   private async prepareUpdateDispatch({
@@ -1523,7 +1529,13 @@ export class CredentialVault {
       if (route === "setup/finish" && post && !needsPassword)
         throw new ApiError(409, "passwordAlreadySet");
       if (needsPassword) {
-        const status = { authenticated: false, connected: false, needsPassword: true, resetId: saved?.resetId };
+        const status = {
+          authenticated: false,
+          connected: false,
+          needsPassword: true,
+          resetId: saved?.resetId,
+          ...(this.env.MIGRATION_SUNSET === "1" ? { sunset: true } : {}),
+        };
         if (route === "setup/finish" && post) {
           const { password } = body();
           const recovery = this.env.APP_PASSWORD_RESET;
@@ -1734,6 +1746,7 @@ export class CredentialVault {
         } else if (route === "disconnect" && post) {
           await this.portals().handle("disconnect");
           await this.portals("carmen").handle("disconnect");
+          await this.ctx.storage.deleteAlarm?.();
           vault = {
             ...initial(),
             ownerManaged: vault.ownerManaged,

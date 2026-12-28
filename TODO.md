@@ -1,7 +1,7 @@
 # Open acceptance and follow-up work
 
 - [x] Confirm v0.3.6 publication and rollout to a personal copy (`gradeviewer.fiukewhfkje-168.workers.dev` deployed matching build `a1fcd938d9e1e898` on Dec 28, 2026).
-- [ ] **Hosted cutover & v0.3.7 migration rollout:** Choose production login email delivery (Resend + domain vs. Cloudflare Access), deploy the `hosted` branch to the main Cloudflare account, confirm `HOSTED_APP_URL` in `web/src/core/migration.ts`, verify live Schoology/IC/Carmen migration end-to-end on the alt copy first, then merge and release `v0.3.7`.
+- [ ] **Hosted cutover & v0.3.7 sunset rollout:** Set `OWNER_PASSWORD` secret on live `gradeviewer-hosted.fiukewhfkje.workers.dev`, sign in and verify live Schoology/IC/Carmen connections plus one friend `#invite=` onboarding on real accounts, confirm whether to keep `workers.dev` or attach a custom domain, then merge and release `v0.3.7` to sunset old personal Workers.
 
 - [ ] **Native iOS mobile interactions on a physical iPhone** — Verify the fixed navigation bar translucency and safe-area spacing, a visible spinner below the bar during pull-to-refresh on Detail and Q2 Assignments, and no Q2 flash on refresh, left-edge swipe-back without colliding with Safari's edge gesture, bottom-sheet drag-to-dismiss with keyboard and safe-area clearance, pull-to-refresh rubber-band overscroll, one-tap assignment editing, and inset-grouped course list touch feel in installed Home Screen mode.
 

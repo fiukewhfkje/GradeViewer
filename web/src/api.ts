@@ -57,6 +57,7 @@ export interface Status {
   committedScan?: string;
   cooldown?: number;
   refreshAvailableAt?: number;
+  sunset?: boolean;
 }
 export async function api<T>(
   path: string,

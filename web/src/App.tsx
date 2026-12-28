@@ -148,7 +148,7 @@ import { ChoosePassword, Connection, PasswordChange, ResetAppData, Unlock } from
 import { SetupGuide } from "./SetupGuide";
 import { SetupCourses } from "./SetupCourses";
 import { MigrationExport } from "./MigrationExport";
-import { MIGRATION_BANNER_DISMISSED_KEY } from "./core/migration";
+import { HOSTED_APP_URL, MIGRATION_BANNER_DISMISSED_KEY } from "./core/migration";
 
 const setupPreference = "gradeviewer:setup-seen";
 type SetupStage = "open" | "carmen" | "courses" | "appearance" | "updates" | "install";
@@ -528,7 +528,13 @@ export default function App({
     setChangingPassword(false);
     dismissScoreDialog();
     setStatus(
-      remote?.needsPassword ? remote : { authenticated: false, connected: false },
+      remote?.needsPassword
+        ? remote
+        : {
+            authenticated: false,
+            connected: false,
+            ...(remote?.sunset ? { sunset: true } : {}),
+          },
     );
     setTab("profile");
   }
@@ -2781,7 +2787,7 @@ export default function App({
     return () => animation.cancel();
   }, [period, selected, view, appearance.reducedMotion]);
   const locked = accessExpired || (!status?.authenticated && !cachedUnlocked);
-  const setupStage = !status?.authenticated || setup === "seen"
+  const setupStage = !status?.authenticated || status.sunset || setup === "seen"
     ? undefined
     : setup === "pending" && !status.connected
       ? "open"
@@ -3349,6 +3355,23 @@ export default function App({
                         {locked ? (
                           <section className="settings-group">
                             <h2>Unlock GradeViewer</h2>
+                            {status?.sunset && (
+                              <div className="migration-banner" role="region" aria-label="GradeViewer moved">
+                                <span>
+                                  <strong>GradeViewer has moved.</strong> Unlock
+                                  to export history graphs or disconnect this old
+                                  copy, or start fresh on the new app.
+                                </span>
+                                <a
+                                  className="secondary migration-link-btn"
+                                  href={HOSTED_APP_URL}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  Open new GradeViewer
+                                </a>
+                              </div>
+                            )}
                             <div className="settings-card">
                               <div
                                 className="connection-card-surface"
@@ -4138,14 +4161,27 @@ export default function App({
           }}
         />
       )}
-      {migrationOpen && (
+      {(migrationOpen || (status?.authenticated && status?.sunset)) && (
         <MigrationExport
+          blocking={Boolean(status?.sunset)}
+          connected={Boolean(status?.connected)}
           workflowUrl={status?.updateDispatch?.workflowUrl}
           onCleanupOldCopy={async () => {
             await api("disconnect", {});
             closePortalSignIns();
             apply(emptyState());
             await repository.clear();
+            setStatus((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    connected: false,
+                    schoologyConnected: false,
+                    account: undefined,
+                    portals: undefined,
+                  }
+                : prev,
+            );
             broadcast("disconnect");
           }}
           close={() => {

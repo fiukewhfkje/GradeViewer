@@ -2,9 +2,10 @@ import { useState, type FormEvent } from "react";
 import {
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   Download,
   ExternalLink,
-  Trash2,
+  RefreshCw,
 } from "lucide-react";
 import { api, requestFeedback, type RequestFeedback } from "./api";
 import { Dialog } from "./Dialogs";
@@ -49,22 +50,47 @@ function downloadFile(contents: string, filename: string) {
 
 export function MigrationExport({
   workflowUrl,
+  blocking = false,
+  connected = true,
   onCleanupOldCopy,
   close,
 }: {
   workflowUrl?: string;
+  blocking?: boolean;
+  connected?: boolean;
   onCleanupOldCopy: () => Promise<void>;
   close: () => void;
 }) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [doneMode, setDoneMode] = useState<"fresh" | "exported">();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RequestFeedback>();
   const [archive, setArchive] = useState<string>();
   const [summary, setSummary] = useState<string[]>([]);
-  const [cleanedUp, setCleanedUp] = useState(false);
+  const [cleanedUp, setCleanedUp] = useState(!connected);
 
-  async function handleExport(event: FormEvent) {
+  async function disconnectOldCopy() {
+    if (cleanedUp) return true;
+    await onCleanupOldCopy();
+    setCleanedUp(true);
+    return true;
+  }
+
+  async function handleStartFresh() {
+    if (busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await disconnectOldCopy();
+      setDoneMode("fresh");
+    } catch (failure) {
+      setError(requestFeedback(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExportAndDisconnect(event: FormEvent) {
     event.preventDefault();
     if (!password || busy) return;
     setBusy(true);
@@ -114,7 +140,13 @@ export function MigrationExport({
       setArchive(encrypted);
       setSummary(items);
       setPassword("");
-      setStep(2);
+      setDoneMode("exported");
+
+      try {
+        await disconnectOldCopy();
+      } catch (disconnectFailure) {
+        setError(requestFeedback(disconnectFailure));
+      }
     } catch (failure) {
       setError(requestFeedback(failure));
     } finally {
@@ -122,13 +154,12 @@ export function MigrationExport({
     }
   }
 
-  async function handleCleanup() {
+  async function retryDisconnect() {
     if (busy || cleanedUp) return;
     setBusy(true);
     setError(undefined);
     try {
-      await onCleanupOldCopy();
-      setCleanedUp(true);
+      await disconnectOldCopy();
     } catch (failure) {
       setError(requestFeedback(failure));
     } finally {
@@ -136,76 +167,143 @@ export function MigrationExport({
     }
   }
 
-  const title =
-    step === 1
-      ? "Move to the new GradeViewer"
-      : step === 2
-        ? "Import into the new GradeViewer"
-        : "Clean up this old copy";
+  const title = doneMode
+    ? "Ready for the new GradeViewer"
+    : "GradeViewer has moved";
 
   return (
-    <Dialog title={title} close={close} dismissible={!busy}>
+    <Dialog
+      title={title}
+      close={blocking ? () => {} : close}
+      dismissible={!blocking && !busy}
+      hideClose={blocking}
+    >
       <div className="migration-export">
-        <p className="migration-step">Step {step} of 3</p>
-
-        {step === 1 && (
-          <form className="dialog-form" onSubmit={(e) => void handleExport(e)}>
+        {!doneMode ? (
+          <>
             <p>
-              Export one encrypted backup file (<code>gradeviewer-backup.gvpack</code>)
-              with your grades, history graphs, What-If edits, GPA settings,
-              appearance, Schoology keys, and Infinite Campus session.
+              Personal GradeViewer copies are retired and background Infinite
+              Campus checks have stopped. Choose how you want to move — this old
+              copy disconnects automatically right here, so you don’t need to
+              come back to this tab.
             </p>
-            <p className="muted">
-              This old copy stays untouched as a backup until you’re ready to
-              clean it up.
-            </p>
-            <label>
-              Current app password
-              <input
-                name="migrationPassword"
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                disabled={busy}
-              />
-            </label>
+
             {error && (
               <p className="notice error" role="alert">
                 {error.message}
               </p>
             )}
-            <button className="primary full" disabled={busy || !password}>
-              <Download size={17} aria-hidden="true" />
-              {busy ? "Creating encrypted backup…" : "Download encrypted backup"}
-            </button>
-          </form>
-        )}
 
-        {step === 2 && (
+            <button
+              type="button"
+              className="primary full"
+              disabled={busy}
+              onClick={() => void handleStartFresh()}
+            >
+              {busy
+                ? "Disconnecting old copy…"
+                : connected
+                  ? "Disconnect old copy & start fresh"
+                  : "Continue to new GradeViewer"}
+              <ArrowRight size={16} aria-hidden="true" />
+            </button>
+            <p className="muted">
+              Fastest option — your live grades and assignments load straight
+              from Schoology &amp; Infinite Campus on the new app.
+            </p>
+
+            <details className="migration-optional-export">
+              <summary>
+                <span>
+                  Keep past grade history graphs &amp; What-If edits (optional)
+                </span>
+                <ChevronDown size={16} aria-hidden="true" />
+              </summary>
+              <form
+                className="dialog-form"
+                onSubmit={(e) => void handleExportAndDisconnect(e)}
+              >
+                <p className="muted">
+                  Downloads an encrypted backup (<code>gradeviewer-backup.gvpack</code>)
+                  and immediately disconnects this old copy.
+                </p>
+                <label>
+                  Current app password
+                  <input
+                    name="migrationPassword"
+                    type="password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    disabled={busy}
+                  />
+                </label>
+                <button
+                  className="secondary full"
+                  disabled={busy || !password}
+                >
+                  <Download size={17} aria-hidden="true" />
+                  {busy
+                    ? "Exporting & disconnecting…"
+                    : "Download backup & disconnect old copy"}
+                </button>
+              </form>
+            </details>
+          </>
+        ) : (
           <>
-            <div className="migration-check" role="status">
-              <CheckCircle2 size={18} aria-hidden="true" />
-              <span>
-                Downloaded <code>gradeviewer-backup.gvpack</code>
-                {summary.length > 0 ? ` (${summary.join(" · ")})` : ""}.
-              </span>
-            </div>
-            <ol className="migration-steps-list">
-              <li>
-                Open the new GradeViewer and sign in with your approved email.
-              </li>
-              <li>
-                Tap <strong>Import your backup</strong>, select{" "}
-                <code>gradeviewer-backup.gvpack</code>, and enter the same app
-                password.
-              </li>
-              <li>
-                Check that your classes and grade history look right, then come
-                back here.
-              </li>
-            </ol>
+            {doneMode === "exported" && (
+              <div className="migration-check" role="status">
+                <CheckCircle2 size={18} aria-hidden="true" />
+                <span>
+                  Downloaded <code>gradeviewer-backup.gvpack</code>
+                  {summary.length > 0 ? ` (${summary.join(" · ")})` : ""}.
+                </span>
+              </div>
+            )}
+
+            {cleanedUp ? (
+              <div className="migration-check" role="status">
+                <CheckCircle2 size={18} aria-hidden="true" />
+                <span>
+                  Old copy disconnected and background checks stopped. You can
+                  close this tab after opening the new app.
+                </span>
+              </div>
+            ) : (
+              <>
+                {error && (
+                  <p className="notice error" role="alert">
+                    {error.message}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  className="secondary full"
+                  disabled={busy}
+                  onClick={() => void retryDisconnect()}
+                >
+                  <RefreshCw size={16} aria-hidden="true" />
+                  {busy ? "Disconnecting…" : "Retry disconnect old copy"}
+                </button>
+              </>
+            )}
+
+            {doneMode === "exported" && (
+              <ol className="migration-steps-list">
+                <li>
+                  Open the new GradeViewer using your invite link or approved
+                  email.
+                </li>
+                <li>
+                  Tap <strong>Import your backup</strong>, select{" "}
+                  <code>gradeviewer-backup.gvpack</code>, and enter the same app
+                  password.
+                </li>
+              </ol>
+            )}
+
             <a
               className="primary full migration-link-btn"
               href={HOSTED_APP_URL}
@@ -214,6 +312,7 @@ export function MigrationExport({
             >
               Open new GradeViewer <ExternalLink size={16} aria-hidden="true" />
             </a>
+
             {archive && (
               <button
                 type="button"
@@ -226,49 +325,7 @@ export function MigrationExport({
                 Download backup again
               </button>
             )}
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => setStep(3)}
-            >
-              I verified my grades on the new app{" "}
-              <ArrowRight size={15} aria-hidden="true" />
-            </button>
-          </>
-        )}
 
-        {step === 3 && (
-          <>
-            <p>
-              Disconnect this old copy so it stops pinging Infinite Campus every
-              20 minutes and won’t conflict with your new session. This only
-              erases saved copies on this old Worker — it does{" "}
-              <strong>not</strong> log you out of Schoology, Infinite Campus, or
-              the new GradeViewer.
-            </p>
-            {error && (
-              <p className="notice error" role="alert">
-                {error.message}
-              </p>
-            )}
-            {cleanedUp ? (
-              <div className="migration-check" role="status">
-                <CheckCircle2 size={18} aria-hidden="true" />
-                <span>
-                  Old copy disconnected and background checks stopped.
-                </span>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="primary full"
-                disabled={busy}
-                onClick={() => void handleCleanup()}
-              >
-                <Trash2 size={16} aria-hidden="true" />
-                {busy ? "Disconnecting old copy…" : "Disconnect old Schoology & IC"}
-              </button>
-            )}
             <div className="migration-cleanup-links">
               <p className="muted">
                 Optional: you can also delete your old free Cloudflare Worker
@@ -293,9 +350,11 @@ export function MigrationExport({
                 <ExternalLink size={15} aria-hidden="true" />
               </a>
             </div>
-            <button type="button" className="text-button" onClick={close}>
-              Done
-            </button>
+            {!blocking && (
+              <button type="button" className="text-button" onClick={close}>
+                Done
+              </button>
+            )}
           </>
         )}
       </div>

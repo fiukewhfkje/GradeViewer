@@ -59,10 +59,11 @@ class TestVault extends CredentialVault {
   };
 }
 
-function makeVault() {
+function makeVault(extraEnv: Partial<Env> = {}) {
   const storage = new MemoryStorage();
   const env = {
     APP_PASSWORD: "owner-app-password-1234",
+    ...extraEnv,
   } as unknown as Env;
   const vault = new TestVault(
     { storage } as unknown as DurableObjectState,
@@ -86,7 +87,7 @@ function makeVault() {
       cookie: res.headers.get("Set-Cookie")?.split(";")[0] ?? "",
     };
   }
-  return { call };
+  return { call, storage, vault };
 }
 
 describe("v0.3.7 migration export", () => {
@@ -186,5 +187,36 @@ describe("v0.3.7 migration export", () => {
     expect(repositorySettingsUrl(undefined)).toBe(
       "https://github.com/?tab=repositories",
     );
+  });
+
+  it("stops scheduled IC/Carmen alarms automatically and advertises sunset mode when MIGRATION_SUNSET=1", async () => {
+    const { call, storage, vault } = makeVault({ MIGRATION_SUNSET: "1" });
+    await storage.setAlarm(Date.now() + 60_000);
+    expect(await storage.getAlarm()).not.toBeNull();
+
+    // Even if user never opens the tab again, the next alarm clears itself permanently
+    await vault.alarm();
+    expect(await storage.getAlarm()).toBeNull();
+
+    // Unauthenticated and authenticated status both report sunset: true
+    const locked = await call("status");
+    expect(locked.status).toBe(200);
+    expect(locked.data.sunset).toBe(true);
+
+    const login = await call("login", { password: "owner-app-password-1234" });
+    const unlocked = await call("status", undefined, login.cookie);
+    expect(unlocked.data.sunset).toBe(true);
+
+    // Export still works before disconnect, and disconnect clears any scheduled alarm
+    await storage.setAlarm(Date.now() + 120_000);
+    const exp = await call(
+      "migration/export",
+      { password: "owner-app-password-1234" },
+      login.cookie,
+    );
+    expect(exp.status).toBe(200);
+    const disc = await call("disconnect", {}, login.cookie);
+    expect(disc.status).toBe(200);
+    expect(await storage.getAlarm()).toBeNull();
   });
 });
