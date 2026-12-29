@@ -86,6 +86,13 @@ public final class GradeViewerStore {
     public var adminNotice: String?
     public var generatedInvite: GeneratedInviteLink?
 
+    private var sessionEpoch = 0
+    private var generation = 0
+    private var transitioning = false
+    private var activeRefreshID: UUID?
+    private var activeScope: RefreshScope?
+    private var writeRevision = 0
+    private var pendingWrite: Task<Void, Never>?
     private var activeRefreshTask: Task<Void, Never>?
     private var scheduledRetryTask: Task<Void, Never>?
 
@@ -105,7 +112,15 @@ public final class GradeViewerStore {
     }
 
     public var workspace: [Course] {
-        workspaceCourses(saved)
+        var state = saved
+        state.primaryLms = primaryLms
+        return workspaceCourses(state).filter { course in
+            switch course.fields["provider"] {
+            case "campus": features.campus
+            case "carmen": features.carmen
+            default: features.schoology
+            }
+        }
     }
 
     public var visible: [Course] {
@@ -117,6 +132,7 @@ public final class GradeViewerStore {
     }
 
     public var schoologyRoster: [(sectionKey: String, course: Course)] {
+        guard features.schoology else { return [] }
         var map: [String: Course] = [:]
         for course in (saved.archivedSchoology ?? []) + saved.courses where isSchoology(course) {
             let key = physicalKey(course)
@@ -166,58 +182,81 @@ public final class GradeViewerStore {
 
     // MARK: - Bootstrap & Lifecycle
 
+    private func current(_ epoch: Int) async -> Bool {
+        guard epoch == sessionEpoch, !Task.isCancelled else { return false }
+        guard let uid = user?.id else { return true }
+        let stored = try? await repository.generation(userId: uid)
+        return epoch == sessionEpoch && stored == generation && !Task.isCancelled
+    }
+
+    private func check(_ epoch: Int) async throws {
+        guard await current(epoch) else { throw RepositoryError.accountChanged }
+    }
+
+    private func restore(_ receipt: UserAccessReceipt, epoch: Int, generation gen: Int) async throws {
+        let uid = receipt.userId
+        let local = try await repository.loadActive(userId: uid)
+        let settings = try await repository.loadAppearance(userId: uid)
+        let retry = try await repository.loadRefreshRetry(userId: uid)
+        let onboarded = try await repository.isOnboardingCompleted(userId: uid)
+        guard try await repository.generation(userId: uid) == gen, epoch == sessionEpoch else {
+            throw RepositoryError.accountChanged
+        }
+        generation = gen
+        user = receipt.user
+        saved = local
+        appearance = settings
+        refreshRetry = retry
+        phase = (hasSavedGrades(saved) || onboarded) ? .ready : .onboarding
+        if let retry { scheduleSinglePersistedRetryIfWaiting(userId: uid, retry: retry) }
+    }
+
     public func bootstrap() async {
-        if let override = try? await repository.serverURLOverride() {
-            do {
-                try await api.setBaseURL(override)
-                serverURL = override
-            } catch {}
-        } else {
-            serverURL = await api.currentBaseURL()
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
+        do {
+            let override = try await repository.serverURLOverride()
+            try await check(epoch)
+            if let override { try await api.setBaseURL(override) }
+            let origin = await api.currentBaseURL()
+            try await check(epoch)
+            serverURL = origin
+            if try await repository.cleanupPending() {
+                try await check(epoch)
+                await transitionToSignedOut(lockReceipt: true)
+                return
+            }
+            if let uid = try await repository.lastUserId() {
+                let gen = try await repository.generation(userId: uid)
+                if let receipt = try await repository.loadAccessReceipt(userId: uid),
+                   !receipt.locked, receipt.expires > Date().timeIntervalSince1970 * 1000 {
+                    try await restore(receipt, epoch: epoch, generation: gen)
+                }
+            }
+            try await check(epoch)
+            if let token = pendingInviteToken { await inspectInvite(token: token) }
+            try await check(epoch)
+            if user == nil, !(await api.hasSessionToken()) {
+                try await check(epoch)
+                let fresh = try await api.status()
+                try await check(epoch)
+                if let caps = fresh.auth { authCapabilities = caps }
+                phase = .signedOut
+                return
+            }
+            try await check(epoch)
+            if phase == .signedOut { phase = .booting }
+            await refresh(manual: false)
+        } catch {
+            guard epoch == sessionEpoch else { return }
+            if rejected(error) { await transitionToSignedOut(lockReceipt: true) }
+            else if user == nil { phase = .signedOut; authError = errorMessage(error) }
         }
-
-        // Instant cached launch when a local user receipt exists
-        if let lastUserId = try? await repository.lastUserId(),
-           let receipt = try? await repository.loadAccessReceipt(userId: lastUserId),
-           !receipt.locked,
-           receipt.expires > Date().timeIntervalSince1970 * 1000 {
-            user = receipt.user
-            saved = (try? await repository.loadActive(userId: lastUserId)) ?? .empty()
-            appearance = (try? await repository.loadAppearance(userId: lastUserId)) ?? .init()
-            refreshRetry = try? await repository.loadRefreshRetry(userId: lastUserId)
-            let onboarded = (try? await repository.isOnboardingCompleted(userId: lastUserId)) ?? false
-            phase = (hasSavedGrades(saved) || onboarded) ? .ready : .onboarding
-        }
-
-        // If an invite link arrived before bootstrap finished, inspect it
-        if let token = pendingInviteToken {
-            await inspectInvite(token: token)
-        }
-
-        await refreshOnForeground(initialLaunch: true)
     }
 
     public func handleForeground() async {
         guard phase == .ready || phase == .onboarding else { return }
-        await refreshOnForeground(initialLaunch: false)
-    }
-
-    private func refreshOnForeground(initialLaunch: Bool) async {
-        let hasToken = await api.hasSessionToken()
-        if !hasToken && user == nil {
-            do {
-                let s = try await api.status()
-                status = s
-                if let caps = s.auth { authCapabilities = caps }
-            } catch {}
-            phase = .signedOut
-            return
-        }
-
-        await refresh(manual: false, scope: .active)
-        if initialLaunch && phase == .booting {
-            phase = user == nil ? .signedOut : .onboarding
-        }
+        await refresh(manual: false)
     }
 
     // MARK: - Invite Links & Deep Links
@@ -255,15 +294,19 @@ public final class GradeViewerStore {
     }
 
     public func inspectInvite(token: String) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         inviteChecking = true
         inviteError = nil
-        defer { inviteChecking = false }
+        defer { if epoch == sessionEpoch { inviteChecking = false } }
         do {
             let info = try await api.inspectInvite(token: token)
+            guard await current(epoch) else { return }
             if pendingInviteToken == token {
                 inviteInfo = info
             }
         } catch {
+            guard await current(epoch) else { return }
             if pendingInviteToken == token {
                 inviteError = errorMessage(error)
             }
@@ -273,19 +316,25 @@ public final class GradeViewerStore {
     // MARK: - Authentication
 
     public func login(email: String, password: String) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard !authBusy else { return }
         authBusy = true
         authError = nil
-        defer { authBusy = false }
+        defer { if epoch == sessionEpoch { authBusy = false } }
         do {
             let response = try await api.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+            guard await current(epoch) else { return }
             await completeSignIn(response)
         } catch {
+            guard await current(epoch) else { return }
             authError = errorMessage(error)
         }
     }
 
     public func acceptInvite(password: String) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard !authBusy, let token = pendingInviteToken else { return }
         guard password.count >= 12 else {
             authError = "Choose a password with at least 12 characters."
@@ -293,41 +342,51 @@ public final class GradeViewerStore {
         }
         authBusy = true
         authError = nil
-        defer { authBusy = false }
+        defer { if epoch == sessionEpoch { authBusy = false } }
         do {
             let response = try await api.acceptInvite(token: token, password: password)
+            guard await current(epoch) else { return }
             clearInviteFlow()
             await completeSignIn(response)
         } catch {
+            guard await current(epoch) else { return }
             authError = errorMessage(error)
         }
     }
 
     public func requestLoginCode(email: String) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard !authBusy else { return }
         authBusy = true
         authError = nil
-        defer { authBusy = false }
+        defer { if epoch == sessionEpoch { authBusy = false } }
         do {
             let res = try await api.requestCode(email: email.trimmingCharacters(in: .whitespacesAndNewlines))
+            guard await current(epoch) else { return }
             codeRequest = res
             codeResendUntil = Date().addingTimeInterval(res.resendAfterMs / 1000.0)
         } catch {
+            guard await current(epoch) else { return }
             authError = errorMessage(error)
         }
     }
 
     public func verifyLoginCode(code: String) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard !authBusy, let req = codeRequest else { return }
         authBusy = true
         authError = nil
-        defer { authBusy = false }
+        defer { if epoch == sessionEpoch { authBusy = false } }
         do {
             let response = try await api.verifyCode(email: req.email, code: code)
+            guard await current(epoch) else { return }
             codeRequest = nil
             codeResendUntil = nil
             await completeSignIn(response)
         } catch {
+            guard await current(epoch) else { return }
             authError = errorMessage(error)
         }
     }
@@ -339,281 +398,367 @@ public final class GradeViewerStore {
     }
 
     public func changePassword(currentPassword: String?, newPassword: String) async throws {
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        let epoch = sessionEpoch
         guard newPassword.count >= 12 else {
             throw RequestError(code: "passwordTooShort")
         }
         _ = try await api.changePassword(currentPassword: currentPassword, newPassword: newPassword)
+        try await check(epoch)
     }
 
     public func logout(allDevices: Bool = false) async throws {
-        if allDevices {
-            _ = try await api.logoutAll()
-        } else {
-            _ = try await api.logout()
-        }
+        guard !transitioning else { return }
+        transitioning = true
+        defer { transitioning = false }
+        invalidate()
+        var remoteError: Error?
+        do {
+            if allDevices { try await api.logoutAll() }
+            else { try await api.logout() }
+        } catch { remoteError = error }
         await transitionToSignedOut(lockReceipt: true)
+        if authError != nil { throw RepositoryError.storageFailed }
+        if let remoteError { throw remoteError }
+        let epoch = sessionEpoch
+        if let fresh = try? await api.status(), epoch == sessionEpoch, let caps = fresh.auth {
+            authCapabilities = caps
+        }
     }
 
     private func completeSignIn(_ response: VerifyCodeResponse) async {
-        let signedInUser = response.user
-        let receipt = UserAccessReceipt(
-            userId: signedInUser.id,
-            user: signedInUser,
-            expires: response.sessionExpires,
-            locked: false
-        )
-        try? await repository.saveAccessReceipt(receipt, userId: signedInUser.id)
-        try? await repository.setLastUserId(signedInUser.id)
-
-        user = signedInUser
-        saved = (try? await repository.loadActive(userId: signedInUser.id)) ?? .empty()
-        appearance = (try? await repository.loadAppearance(userId: signedInUser.id)) ?? .init()
-        refreshRetry = try? await repository.loadRefreshRetry(userId: signedInUser.id)
-        syncFeedback = nil
-        adminOverview = nil
-        generatedInvite = nil
-
-        let onboarded = (try? await repository.isOnboardingCompleted(userId: signedInUser.id)) ?? false
-        phase = (hasSavedGrades(saved) || onboarded) ? .ready : .onboarding
-
-        await refresh(manual: false, scope: .active)
+        let prior = user?.id
+        invalidate()
+        resetUserState()
+        let epoch = sessionEpoch
+        let uid = response.user.id
+        do {
+            if let prior, prior != uid { try await repository.lockAccess(userId: prior) }
+            let gen = try await repository.generation(userId: uid)
+            try await check(epoch)
+            let receipt = UserAccessReceipt(userId: uid, user: response.user, expires: response.sessionExpires)
+            try await repository.authorize(receipt, generation: gen)
+            try await restore(receipt, epoch: epoch, generation: gen)
+            await refresh(manual: false)
+        } catch {
+            if sessionEpoch == epoch { authError = errorMessage(error); phase = .signedOut }
+        }
     }
 
-    private func transitionToSignedOut(lockReceipt: Bool) async {
+    private func cancelRefresh() {
+        activeRefreshTask?.cancel()
+        activeRefreshTask = nil
+        activeRefreshID = nil
+        activeScope = nil
+        isSyncing = false
+    }
+
+    private func invalidate(keepRefresh: Bool = false) {
+        sessionEpoch += 1
+        if !keepRefresh { cancelRefresh() }
         scheduledRetryTask?.cancel()
         scheduledRetryTask = nil
-        if lockReceipt, let uid = user?.id {
-            try? await repository.lockAccess(userId: uid)
-        }
-        try? await api.clearLocalSessionToken()
+        pendingWrite?.cancel()
+        pendingWrite = nil
+    }
+
+    private func resetUserState() {
         user = nil
         status = nil
         saved = .empty()
+        appearance = .init()
         syncFeedback = nil
         refreshRetry = nil
         cooldownUntil = nil
+        lastSyncedAt = nil
+        visibilitySaving = false
+        visibilityError = nil
+        schoologyConnecting = false
         campusLogin = nil
         carmenLogin = nil
         campusCourses = nil
+        portalBusy = nil
         portalFeedback = [:]
         adminOverview = nil
         generatedInvite = nil
+        adminError = nil
+        adminNotice = nil
+        adminLoading = false
+        adminInviting = false
+        adminMutatingUserId = nil
+        authBusy = false
+        cancelCodeLogin()
+        clearInviteFlow()
+    }
+
+    private func transitionToSignedOut(lockReceipt: Bool) async {
+        let uid = user?.id
+        invalidate()
+        resetUserState()
         phase = .signedOut
-        if let fresh = try? await api.status(), let caps = fresh.auth {
-            authCapabilities = caps
+        let wasTransitioning = transitioning
+        transitioning = true
+        defer { transitioning = wasTransitioning }
+        var incomplete = false
+        do { try await repository.setCleanupPending(true) } catch { incomplete = true }
+        do {
+            let last = try await repository.lastUserId()
+            if lockReceipt, let target = uid ?? last { try await repository.lockAccess(userId: target) }
+            try await repository.setLastUserId(nil)
+        } catch { incomplete = true }
+        do { try await api.clearLocalSessionToken() } catch { incomplete = true }
+        if !incomplete {
+            do { try await repository.setCleanupPending(false) } catch { incomplete = true }
         }
+        if incomplete { authError = "Local sign-out was incomplete. Retry sign-out before reopening cached grades." }
+    }
+
+    private func rejected(_ error: Error) -> Bool {
+        (error as? RequestError)?.sessionRejected == true
     }
 
     // MARK: - Refresh & Sync (Fresh-on-Open + Pull-to-Refresh + Single Persisted Cooldown Retry)
 
     public func refresh(manual: Bool, scope: RefreshScope = .active) async {
-        if let existing = activeRefreshTask {
+        let epoch = sessionEpoch
+        guard !transitioning, phase != .signedOut else { return }
+        while let existing = activeRefreshTask {
+            let coalesce = activeScope == scope && !manual
             await existing.value
-            if !manual { return }
+            guard !coalesce, await current(epoch) else { return }
         }
-
+        let id = UUID()
+        activeRefreshID = id
+        activeScope = scope
         let task = Task { [weak self] in
-            guard let self else { return }
-            await self.performRefresh(manual: manual, scope: scope)
+            guard let self, sessionEpoch == epoch, !Task.isCancelled else { return }
+            isSyncing = true
+            await performRefresh(manual: manual, scope: scope)
+            if activeRefreshID == id {
+                activeRefreshTask = nil
+                activeRefreshID = nil
+                activeScope = nil
+                isSyncing = false
+            }
         }
         activeRefreshTask = task
         await task.value
-        activeRefreshTask = nil
+    }
+
+    private var schoologyDeadline: Double {
+        max(status?.cooldown ?? 0, status?.refreshAvailableAt ?? 0,
+            (cooldownUntil?.timeIntervalSince1970 ?? 0) * 1000,
+            refreshRetry?.phase == .waiting ? refreshRetry?.due ?? 0 : 0)
     }
 
     private func performRefresh(manual: Bool, scope: RefreshScope) async {
-        isSyncing = true
-        defer { isSyncing = false }
-
+        var epoch = sessionEpoch
+        var claimed: RefreshRetry?
         do {
-            let currentUserId = user?.id
-            let metadataSummary: [String: MetadataSummaryEntry]?
-            let expectedGen: Int?
-            if let currentUserId {
-                metadataSummary = try? await repository.loadMetadataSummary(userId: currentUserId)
-                expectedGen = try? await repository.generation(userId: currentUserId)
-            } else {
-                metadataSummary = nil
-                expectedGen = nil
+            try await check(epoch)
+            let uid = user?.id
+            let schoology = scope == .all || scope == .schoologyOnly || (scope == .active && primaryLms == .schoology)
+            let now = Date().timeIntervalSince1970 * 1000
+            let blocked = schoology && (!features.schoology || schoologyDeadline > now)
+            if schoology, !blocked, let uid, let retry = refreshRetry, retry.phase == .waiting {
+                guard primaryLms == .schoology, retry.account == saved.account,
+                      try await repository.claimRetry(userId: uid, retry: retry, generation: generation) else { return }
+                try await check(epoch)
+                claimed = retry
+                refreshRetry?.phase = .attempted
             }
-
-            let (started, gen) = try await sync.beginRefresh(
-                userId: currentUserId ?? "",
-                previous: saved,
-                manual: manual,
-                scope: scope,
-                expectedGeneration: expectedGen,
-                metadataSummary: metadataSummary
-            )
-
-            let nextStatus = started.status
-            status = nextStatus
-            if let caps = nextStatus.auth { authCapabilities = caps }
-
-            guard nextStatus.authenticated, let activeUser = nextStatus.user else {
-                await transitionToSignedOut(lockReceipt: false)
+            let started: RefreshStart
+            if blocked {
+                started = RefreshStart(status: try await api.status())
+            } else {
+                var previous = saved
+                previous.primaryLms = primaryLms
+                var summary: [String: MetadataSummaryEntry]?
+                if let uid, schoology { summary = try await repository.loadMetadataSummary(userId: uid) }
+                try await check(epoch)
+                started = try await sync.beginRefresh(userId: uid ?? "", previous: previous, manual: manual,
+                    scope: scope, expectedGeneration: generation, metadataSummary: summary).start
+            }
+            try await check(epoch)
+            let remote = started.status
+            if let caps = remote.auth { authCapabilities = caps }
+            guard remote.authenticated, let active = remote.user, !active.id.isEmpty else {
+                await transitionToSignedOut(lockReceipt: true)
                 return
             }
-
-            // Update user + receipt if features or session expiry changed
-            if user != activeUser || nextStatus.sessionExpires != nil {
-                user = activeUser
-                let expires = nextStatus.sessionExpires ?? (Date().timeIntervalSince1970 * 1000 + 86_400_000)
-                try? await repository.saveAccessReceipt(
-                    UserAccessReceipt(userId: activeUser.id, user: activeUser, expires: expires),
-                    userId: activeUser.id
-                )
-                try? await repository.setLastUserId(activeUser.id)
-                if currentUserId != activeUser.id {
-                    saved = (try? await repository.loadActive(userId: activeUser.id)) ?? .empty()
-                    appearance = (try? await repository.loadAppearance(userId: activeUser.id)) ?? .init()
+            let id = active.id
+            let switched = uid != id
+            let lostAdmin = user?.features.admin == true && !active.features.admin
+            if switched || lostAdmin {
+                if switched { claimed = nil }
+                invalidate(keepRefresh: true)
+                epoch = sessionEpoch
+                resetUserState()
+                if switched, let uid { try await repository.lockAccess(userId: uid) }
+                let gen = try await repository.generation(userId: id)
+                try await check(epoch)
+                generation = gen
+            }
+            var reset = false
+            if let resetID = remote.resetId, !resetID.isEmpty {
+                reset = try await repository.clear(userId: id, resetId: resetID, expectedGeneration: generation)
+                guard epoch == sessionEpoch, !Task.isCancelled else { return }
+                if reset {
+                    invalidate(keepRefresh: true)
+                    epoch = sessionEpoch
+                    resetUserState()
+                    generation += 1
                 }
             }
-
-            // Handle remote clear-data resetId
-            if let resetId = nextStatus.resetId, !resetId.isEmpty {
-                if (try? await repository.clear(userId: activeUser.id, resetId: resetId)) == true {
-                    saved = .empty()
+            let oldReceipt = try await repository.loadAccessReceipt(userId: id)
+            try await check(epoch)
+            let expiry = remote.sessionExpires ?? oldReceipt?.expires ?? (Date().timeIntervalSince1970 * 1000 + 86_400_000)
+            let receipt = UserAccessReceipt(userId: id, user: active, expires: expiry)
+            if receipt != oldReceipt || switched || reset {
+                try await repository.authorize(receipt, generation: generation)
+                try await check(epoch)
+            }
+            if switched || reset {
+                try await restore(receipt, epoch: epoch, generation: generation)
+            } else if lostAdmin {
+                let local = try await repository.loadActive(userId: id)
+                guard try await repository.generation(userId: id) == generation, epoch == sessionEpoch else { return }
+                saved = local
+            }
+            user = active
+            status = remote
+            if saved.account == nil, let account = remote.account {
+                let seeded = try await repository.mutateSnapshot(userId: id, generation: generation) { current in
+                    var next = current
+                    if next.account == nil { next.account = account }
+                    return next
                 }
+                try await check(epoch)
+                try await publishSnapshot(seeded, epoch: epoch)
             }
-
-            // Recover a pending scan that committed right before a network drop
-            if let recovered = try? await sync.recoverPendingIfCommitted(userId: activeUser.id, status: nextStatus) {
-                saved = recovered
+            if let recovered = try await sync.recoverPendingIfCommitted(userId: id, status: remote) {
+                try await check(epoch)
+                try await publishSnapshot(recovered, epoch: epoch)
             }
-
-            // Sync Schoology visibility
-            if let syncedVis = try? await sync.synchronizeVisibility(userId: activeUser.id, local: saved, status: nextStatus) {
-                saved = syncedVis
-            }
-
-            let effectiveGen = (try? await repository.generation(userId: activeUser.id)) ?? gen
-
-            // Refresh Schoology if enabled & connected (or clearing disconnected state)
-            if activeUser.features.schoology, scope != .campus, scope != .carmen {
-                if nextStatus.schoologyConnected == true || (nextStatus.schoologyConnected == false && saved.courses.contains(where: isSchoology)) {
-                    do {
-                        let result = try await sync.readSnapshotWithCooldown(
-                            userId: activeUser.id,
-                            previous: saved,
-                            status: nextStatus,
-                            credentials: nil,
-                            refreshMetadata: manual,
-                            initial: started.schoology,
-                            expectedGeneration: effectiveGen
-                        )
-                        saved = result.state
-                        if let syncedVis = try? await sync.synchronizeVisibility(userId: activeUser.id, local: saved, status: nextStatus) {
-                            saved = syncedVis
-                        }
-                        try? await repository.clearRefreshRetry(userId: activeUser.id)
-                        refreshRetry = nil
-                        if let cd = result.cooldown {
-                            cooldownUntil = Date(timeIntervalSince1970: cd / 1000.0)
-                        } else {
-                            cooldownUntil = nil
-                        }
-                        syncFeedback = nil
-                        lastSyncedAt = Date()
-                    } catch let error as RequestError where error.code == "rateLimited" {
-                        let retryAccount = nextStatus.account ?? saved.account ?? activeUser.id
-                        if let planned = try? await repository.planRetry(
-                            userId: activeUser.id,
-                            account: retryAccount,
-                            retryAfter: error.retryAfter ?? 60,
-                            expectedGeneration: effectiveGen
-                        ) {
-                            refreshRetry = planned
-                            cooldownUntil = Date(timeIntervalSince1970: planned.due / 1000.0)
-                            scheduleSinglePersistedRetryIfWaiting(userId: activeUser.id, retry: planned)
-                        }
-                        syncFeedback = requestFeedback(error)
-                    } catch {
-                        syncFeedback = requestFeedback(error)
-                    }
-                }
-            }
-
-            // Refresh Infinite Campus if enabled & connected
-            if activeUser.features.campus,
-               scope != .schoologyOnly,
-               scope != .carmen,
-               let campusStatus = nextStatus.portals?.campus,
-               saved.account != nil || nextStatus.account != nil {
-                if saved.account == nil, let acct = nextStatus.account {
-                    var seeded = saved
-                    seeded.account = acct
-                    saved = (try? await repository.save(seeded, userId: activeUser.id)) ?? seeded
-                }
+            try await check(epoch)
+            try await synchronizeVisibility(remote, epoch: epoch)
+            let available = max(remote.cooldown ?? 0, remote.refreshAvailableAt ?? 0)
+            if available > 0 { cooldownUntil = Date(timeIntervalSince1970: max(available, schoologyDeadline) / 1000) }
+            if active.features.schoology, schoology, !blocked,
+               available <= Date().timeIntervalSince1970 * 1000 || started.schoology != nil,
+               remote.schoologyConnected == true || (remote.schoologyConnected == false && saved.courses.contains(where: isSchoology)) {
                 do {
-                    saved = try await sync.refreshPortal(
-                        userId: activeUser.id,
-                        previous: saved,
-                        status: campusStatus,
-                        provider: .campus,
-                        prefetched: started.campus
-                    )
-                    portalFeedback[.campus] = nil
+                    let result = try await sync.readSnapshotWithCooldown(userId: id, previous: saved, status: remote,
+                        refreshMetadata: manual, initial: started.schoology, expectedGeneration: generation)
+                    try await check(epoch)
+                    try await publishSnapshot(result.state, epoch: epoch)
+                    try await synchronizeVisibility(remote, epoch: epoch)
+                    try await repository.clearRefreshRetry(userId: id, expectedGeneration: generation)
+                    try await check(epoch)
+                    scheduledRetryTask?.cancel()
+                    refreshRetry = nil
+                    claimed = nil
+                    let deadline = max(available, result.cooldown ?? 0)
+                    cooldownUntil = deadline > 0 ? Date(timeIntervalSince1970: deadline / 1000) : nil
+                    syncFeedback = nil
+                    lastSyncedAt = Date()
                 } catch {
-                    portalFeedback[.campus] = requestFeedback(error)
+                    try await check(epoch)
+                    if rejected(error) { throw error }
+                    try await recordFailure(error, claimed: claimed, epoch: epoch)
+                    claimed = nil
                 }
             }
-
-            // Refresh CarmenCanvas if enabled & connected
-            if activeUser.features.carmen,
-               scope != .schoologyOnly,
-               scope != .campus,
-               let carmenStatus = nextStatus.portals?.carmen {
-                if saved.account == nil, let acct = nextStatus.account {
-                    var seeded = saved
-                    seeded.account = acct
-                    saved = (try? await repository.save(seeded, userId: activeUser.id)) ?? seeded
-                }
-                if saved.account != nil {
-                    do {
-                        saved = try await sync.refreshPortal(
-                            userId: activeUser.id,
-                            previous: saved,
-                            status: carmenStatus,
-                            provider: .carmen,
-                            prefetched: started.carmen
-                        )
-                        portalFeedback[.carmen] = nil
-                        lastSyncedAt = Date()
-                    } catch {
-                        portalFeedback[.carmen] = requestFeedback(error)
-                    }
+            if let claimed { try await failClaim(claimed, epoch: epoch) }
+            for provider in [PortalProvider.campus, .carmen] where saved.account != nil {
+                let campus = provider == .campus
+                guard scope != .schoologyOnly, campus ? active.features.campus && scope != .carmen :
+                        active.features.carmen && scope != .campus,
+                      let portal = campus ? remote.portals?.campus : remote.portals?.carmen else { continue }
+                do {
+                    let refreshed = try await sync.refreshPortal(userId: id, previous: saved, status: portal,
+                        provider: provider, prefetched: campus ? started.campus : started.carmen, expectedGeneration: generation)
+                    try await check(epoch)
+                    try await publishSnapshot(refreshed, epoch: epoch)
+                    portalFeedback[provider] = nil
+                    lastSyncedAt = Date()
+                } catch {
+                    try await check(epoch)
+                    if rejected(error) { throw error }
+                    portalFeedback[provider] = requestFeedback(error)
                 }
             }
-
-            let onboarded = (try? await repository.isOnboardingCompleted(userId: activeUser.id)) ?? false
-            if phase == .booting || phase == .signedOut {
-                phase = (hasSavedGrades(saved) || onboarded || nextStatus.connected) ? .ready : .onboarding
-            } else if phase == .onboarding && hasSavedGrades(saved) && onboarded {
-                phase = .ready
-            }
+            let onboarded = try await repository.isOnboardingCompleted(userId: id)
+            try await check(epoch)
+            if onboarded || (switched && remote.connected) { phase = .ready }
         } catch {
-            syncFeedback = requestFeedback(error)
-            if phase == .booting {
-                phase = user == nil ? .signedOut : .ready
-            }
+            guard await current(epoch) else { return }
+            if rejected(error) { await transitionToSignedOut(lockReceipt: true); return }
+            do { try await recordFailure(error, claimed: claimed, epoch: epoch) }
+            catch { if await current(epoch) { syncFeedback = requestFeedback(error) } }
+            if epoch == sessionEpoch && user == nil { phase = .signedOut }
         }
+    }
+
+    private func synchronizeVisibility(_ remote: HostedStatus, epoch: Int) async throws {
+        guard let uid = user?.id, remote.user?.id == uid, features.schoology else { return }
+        do {
+            let updated = try await sync.synchronizeVisibility(userId: uid, local: saved, status: remote, expectedGeneration: generation)
+            try await check(epoch)
+            if let current = saved.schoologyVisibility, current.scope == updated.schoologyVisibility?.scope,
+               current.revision > (updated.schoologyVisibility?.revision ?? -1) { return }
+            saved.hiddenSchoology = updated.hiddenSchoology
+            saved.schoologyVisibility = updated.schoologyVisibility
+        } catch {
+            try await check(epoch)
+            if rejected(error) { throw error }
+            visibilityError = errorMessage(error)
+        }
+    }
+
+    private func failClaim(_ retry: RefreshRetry, epoch: Int) async throws {
+        guard let uid = user?.id else { return }
+        let failed = try await repository.failRetry(userId: uid, retry: retry, generation: generation)
+        try await check(epoch)
+        if let failed { refreshRetry = failed }
+    }
+
+    private func recordFailure(_ error: Error, claimed: RefreshRetry?, epoch: Int) async throws {
+        if let request = error as? RequestError, request.code == "rateLimited",
+           let uid = user?.id, let account = status?.account ?? saved.account,
+           let planned = try await repository.planRetry(userId: uid, account: account,
+               retryAfter: request.retryAfter ?? 60, expectedGeneration: generation) {
+            try await check(epoch)
+            refreshRetry = planned
+            cooldownUntil = Date(timeIntervalSince1970: planned.due / 1000)
+            scheduleSinglePersistedRetryIfWaiting(userId: uid, retry: planned)
+        } else if let claimed {
+            try await failClaim(claimed, epoch: epoch)
+        }
+        try await check(epoch)
+        syncFeedback = requestFeedback(error)
     }
 
     private func scheduleSinglePersistedRetryIfWaiting(userId: String, retry: RefreshRetry) {
         scheduledRetryTask?.cancel()
         scheduledRetryTask = nil
-        guard retry.phase == .waiting else { return }
-        let waitMs = max(0, retry.due - Date().timeIntervalSince1970 * 1000)
+        guard retry.phase == .waiting, features.schoology, primaryLms == .schoology else { return }
+        let epoch = sessionEpoch
+        let deadline = max(retry.due, schoologyDeadline)
+        cooldownUntil = Date(timeIntervalSince1970: deadline / 1000)
         scheduledRetryTask = Task { [weak self] in
-            if waitMs > 0 {
-                try? await Task.sleep(for: .milliseconds(Int64(waitMs)))
+            while !Task.isCancelled {
+                let waitMs = deadline - Date().timeIntervalSince1970 * 1000
+                if waitMs <= 0 { break }
+                do { try await Task.sleep(for: .milliseconds(Int64(min(86_400_000, waitMs.rounded(.up))))) }
+                catch { return }
             }
-            guard !Task.isCancelled, let self, self.user?.id == userId else { return }
-            let marked = (try? await self.repository.markRetryAttempted(userId: userId, account: retry.account)) ?? false
-            guard marked else { return }
-            self.refreshRetry = try? await self.repository.loadRefreshRetry(userId: userId)
-            await self.refresh(manual: false, scope: .schoologyOnly)
+            guard let self, await current(epoch), user?.id == userId, refreshRetry == retry else { return }
+            if schoologyDeadline > Date().timeIntervalSince1970 * 1000 {
+                scheduleSinglePersistedRetryIfWaiting(userId: userId, retry: retry)
+                return
+            }
+            await refresh(manual: false, scope: .schoologyOnly)
         }
     }
 
@@ -621,81 +766,115 @@ public final class GradeViewerStore {
 
     public func connectSchoology(key: String, secret: String) async throws {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
+        let epoch = sessionEpoch
         schoologyConnecting = true
-        defer { schoologyConnecting = false }
+        defer { if epoch == sessionEpoch { schoologyConnecting = false } }
         let currentStatus: HostedStatus
-        if let existingStatus = status {
-            currentStatus = existingStatus
-        } else {
-            currentStatus = try await api.status()
-        }
+        if let status { currentStatus = status }
+        else { currentStatus = try await api.status() }
+        try await check(epoch)
+        guard currentStatus.user?.id == activeUser.id else { throw RepositoryError.accountChanged }
         let creds = SchoologyCredentials(
             key: key.trimmingCharacters(in: .whitespacesAndNewlines),
             secret: secret.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-        let result = try await sync.readSnapshotWithCooldown(
-            userId: activeUser.id,
-            previous: saved,
-            status: currentStatus,
-            credentials: creds,
-            refreshMetadata: true
-        )
-        saved = result.state
-        if let updatedStatus = try? await api.status() {
-            status = updatedStatus
-            if let syncedVis = try? await sync.synchronizeVisibility(userId: activeUser.id, local: saved, status: updatedStatus) {
-                saved = syncedVis
-            }
-        }
+        let result = try await sync.readSnapshotWithCooldown(userId: activeUser.id, previous: saved, status: currentStatus,
+            credentials: creds, refreshMetadata: true, expectedGeneration: generation)
+        try await check(epoch)
+        try await publishSnapshot(result.state, epoch: epoch)
+        try await reloadStatus(epoch)
         syncFeedback = nil
         lastSyncedAt = Date()
     }
 
+    private func reloadStatus(_ epoch: Int) async throws {
+        do {
+            let fresh = try await api.status()
+            try await check(epoch)
+            guard fresh.authenticated else { throw RequestError(code: "signInRequired") }
+            guard fresh.user?.id == user?.id else { throw RepositoryError.accountChanged }
+            status = fresh
+            try await synchronizeVisibility(fresh, epoch: epoch)
+        } catch {
+            try await check(epoch)
+            if rejected(error) {
+                await transitionToSignedOut(lockReceipt: true)
+                throw error
+            }
+            if error is RepositoryError { throw error }
+        }
+        try await check(epoch)
+    }
+
     public func disconnectSchoology() async throws {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
-        _ = try await api.disconnectSchoology()
+        let epoch = sessionEpoch
+        try await api.disconnectSchoology()
+        try await check(epoch)
+        cancelRefresh()
+        scheduledRetryTask?.cancel()
+        scheduledRetryTask = nil
+        refreshRetry = nil
+        cooldownUntil = nil
+        syncFeedback = nil
+        try await repository.clearRefreshRetry(userId: activeUser.id, expectedGeneration: generation)
         let updatedStatus = try await api.status()
+        try await check(epoch)
+        guard updatedStatus.user?.id == activeUser.id else { throw RepositoryError.accountChanged }
+        let cleared = try await repository.mutateSnapshot(userId: activeUser.id, generation: generation, clearVisibility: true) { [sync] current in
+            var next = sync.schoologyState(current, schoologyAccount: nil)
+            next.account = updatedStatus.account
+            return next
+        }
+        try await check(epoch)
         status = updatedStatus
-        var cleared = sync.schoologyState(saved, schoologyAccount: nil)
-        cleared.account = updatedStatus.account
-        saved = try await repository.save(cleared, userId: activeUser.id, clearVisibility: true)
+        try await publishSnapshot(cleared, epoch: epoch)
     }
 
     public func setCourseHidden(_ course: Course, hidden: Bool) async {
-        guard let activeUser = user, isSchoology(course) else { return }
+        guard features.schoology, let activeUser = user, isSchoology(course) else { return }
         let sectionKey = physicalKey(course)
         guard let visAccount = status?.schoologyVisibility?.account ?? saved.schoologyVisibility?.account ?? course.fields["user_id"] ?? saved.account else {
             return
         }
         let scope = status?.schoologyVisibility?.scope ?? saved.schoologyVisibility?.scope ?? ""
+        let epoch = sessionEpoch
         visibilitySaving = true
         visibilityError = nil
-        defer { visibilitySaving = false }
+        defer { if sessionEpoch == epoch { visibilitySaving = false } }
         do {
             var body: JSONRow = [
                 "account": .string(visAccount),
-                "course": .string(sectionKey),
+                "section": .string(sectionKey),
                 "hidden": .bool(hidden),
             ]
             if !scope.isEmpty { body["scope"] = .string(scope) }
             let remote = try await api.updateCourseVisibility(body: body)
-            if var st = status {
-                st.schoologyVisibility = remote
-                status = st
+            try await check(epoch)
+            let merged = try await sync.mergeVisibility(userId: activeUser.id, account: saved.account ?? visAccount,
+                remote: remote, expectedGeneration: generation)
+            try await check(epoch)
+            if let current = saved.schoologyVisibility, current.scope == remote.scope, current.revision > remote.revision { return }
+            if merged.schoologyVisibility?.revision == remote.revision {
+                status?.schoologyVisibility = remote
+                saved.hiddenSchoology = merged.hiddenSchoology
+                saved.schoologyVisibility = merged.schoologyVisibility
             }
-            saved = try await sync.mergeVisibility(userId: activeUser.id, account: saved.account ?? visAccount, remote: remote)
         } catch {
+            guard await current(epoch) else { return }
             visibilityError = errorMessage(error)
         }
     }
 
     public func setPrimaryLms(_ lms: PrimaryLMS) async {
-        guard let activeUser = user else { return }
+        guard user != nil else { return }
         let target: PrimaryLMS = (lms == .carmen && features.carmen) ? .carmen : .schoology
         guard saved.primaryLms != target else { return }
         var next = saved
         next.primaryLms = target
-        saved = (try? await repository.save(next, userId: activeUser.id)) ?? next
+        persistLocalState(next)
+        if let retry = refreshRetry, let uid = user?.id { scheduleSinglePersistedRetryIfWaiting(userId: uid, retry: retry) }
+        await pendingWrite?.value
     }
 
     // MARK: - What-If Scenarios (Strictly Local — NEVER Sends Provider Write Requests)
@@ -786,16 +965,17 @@ public final class GradeViewerStore {
         persistLocalState(next)
     }
 
-    private func mutateScenario(for courseID: String, _ transform: (inout Scenario) -> Void) {
-        var next = saved
-        var current = next.scenarios[courseID] ?? .empty()
-        transform(&current)
-        if current.isEmpty {
-            next.scenarios.removeValue(forKey: courseID)
-        } else {
-            next.scenarios[courseID] = current
+    private func mutateScenario(for courseID: String, _ transform: @escaping @Sendable (inout Scenario) -> Void) {
+        let account = saved.account
+        let apply: @Sendable (inout SavedState) -> Void = { state in
+            var scenario = state.scenarios[courseID] ?? .empty()
+            transform(&scenario)
+            state.scenarios[courseID] = scenario.isEmpty ? nil : scenario
         }
-        persistLocalState(next)
+        apply(&saved)
+        enqueueWrite { repo, uid, gen in
+            try await repo.update(userId: uid, account: account, expectedGeneration: gen, mutate: apply)
+        }
     }
 
     // MARK: - GPA Settings
@@ -837,11 +1017,56 @@ public final class GradeViewerStore {
         persistLocalState(next)
     }
 
-    private func persistLocalState(_ next: SavedState) {
-        saved = next
+    private func enqueueWrite(_ operation: @escaping @Sendable (LocalRepository, String, Int) async throws -> Void) {
         guard let uid = user?.id else { return }
-        Task {
-            _ = try? await repository.save(next, userId: uid)
+        let epoch = sessionEpoch
+        writeRevision += 1
+        let prior = pendingWrite
+        pendingWrite = Task {
+            await prior?.value
+            guard await current(epoch) else { return }
+            do { try await operation(repository, uid, generation) }
+            catch { if await current(epoch) { syncFeedback = requestFeedback(error) } }
+        }
+    }
+
+    private func publishSnapshot(_ snapshot: SavedState, epoch: Int) async throws {
+        guard let uid = user?.id else { throw RepositoryError.accountChanged }
+        while true {
+            let version = writeRevision
+            await pendingWrite?.value
+            try await check(epoch)
+            var latest = try await repository.loadActive(userId: uid)
+            try await check(epoch)
+            guard writeRevision == version else { continue }
+            if latest.account == snapshot.account { latest.metadata = snapshot.metadata }
+            saved = latest
+            return
+        }
+    }
+
+    nonisolated private static func mergeGpa(_ current: GpaSettings?, from prior: GpaSettings?, to next: GpaSettings?) -> GpaSettings? {
+        guard prior != next else { return current }
+        guard let next, let prior, var result = current else { return next }
+        if prior.weighting != next.weighting { result.weighting = next.weighting }
+        for key in Set(prior.courses.keys).union(next.courses.keys) where prior.courses[key] != next.courses[key] {
+            result.courses[key] = next.courses[key]
+        }
+        return result
+    }
+
+    private func persistLocalState(_ next: SavedState) {
+        let prior = saved
+        saved = next
+        enqueueWrite { repo, uid, gen in
+            try await repo.update(userId: uid, account: prior.account, expectedGeneration: gen) { state in
+                state.gpa = Self.mergeGpa(state.gpa, from: prior.gpa, to: next.gpa)
+                state.carmenGpa = Self.mergeGpa(state.carmenGpa, from: prior.carmenGpa, to: next.carmenGpa)
+                if prior.primaryLms != next.primaryLms { state.primaryLms = next.primaryLms }
+                for id in Set(prior.scenarios.keys).union(next.scenarios.keys) where prior.scenarios[id] != next.scenarios[id] {
+                    state.scenarios[id] = next.scenarios[id]
+                }
+            }
         }
     }
 
@@ -849,6 +1074,7 @@ public final class GradeViewerStore {
 
     public func importGvpack(rawText: String, passphrase: String) async throws -> [ImportSummaryRow] {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
+        let epoch = sessionEpoch
         let payload = try decryptMigrationBackup(rawText, passphrase: passphrase)
         var rows: [ImportSummaryRow] = []
 
@@ -861,8 +1087,20 @@ public final class GradeViewerStore {
                 carmen: activeUser.features.carmen ? creds.carmen : nil
             )
             if filtered.schoology != nil || filtered.visibility != nil || filtered.campus != nil || filtered.carmen != nil {
-                let res = try await api.importBackup(filtered)
-                response = res
+                do {
+                    let res = try await api.importBackup(filtered)
+                    if res.schoology.error == "disconnectBeforeSwitchingAccounts" {
+                        throw RequestError(code: "disconnectBeforeSwitchingAccounts", status: 409)
+                    }
+                    response = res
+                } catch let error as RequestError where error.status == 409 || error.code == "disconnectBeforeSwitchingAccounts" {
+                    throw RequestError(code: "disconnectBeforeSwitchingAccounts", status: 409)
+                } catch {
+                    rows.append(.init(tone: .warn, text: "Credentials couldn’t be imported. Reconnect your providers manually in Settings."))
+                }
+                try await check(epoch)
+            }
+            if let res = response {
                 if res.schoology.status == "connected" {
                     rows.append(.init(tone: .ok, text: "Schoology API keys verified and saved to your private vault."))
                 } else if res.schoology.status == "failed" {
@@ -888,18 +1126,23 @@ public final class GradeViewerStore {
             }
         }
 
+        await pendingWrite?.value
+        try await check(epoch)
         if let importedAppearance = payload.local?.appearance {
             let updated = appearance.applying(importedAppearance)
             if updated != appearance {
+                try await repository.saveAppearance(updated, userId: activeUser.id, expectedGeneration: generation)
+                try await check(epoch)
                 appearance = updated
-                try? await repository.saveAppearance(updated, userId: activeUser.id)
                 rows.append(.init(tone: .ok, text: "Theme, grade order, and density preferences restored."))
             }
         }
 
         if let localSaved = payload.local?.saved {
             let sanitized = sanitizeSavedState(localSaved, features: activeUser.features, verifiedAccount: response?.account)
-            saved = try await repository.save(sanitized, userId: activeUser.id, clearVisibility: true)
+            let restored = try await repository.save(sanitized, userId: activeUser.id, expectedGeneration: generation, clearVisibility: true)
+            try await check(epoch)
+            try await publishSnapshot(restored, epoch: epoch)
             let courseCount = sanitized.courses.count
             let obsCount = sanitized.courses.reduce(0) { $0 + $1.history.count }
             let scenarioCount = sanitized.scenarios.count
@@ -915,75 +1158,72 @@ public final class GradeViewerStore {
             rows.append(.init(tone: .info, text: "Backup verified, with no additional data to import."))
         }
 
-        try? await repository.setOnboardingCompleted(true, userId: activeUser.id)
-        if let updatedStatus = try? await api.status() {
-            status = updatedStatus
-            if let syncedVis = try? await sync.synchronizeVisibility(userId: activeUser.id, local: saved, status: updatedStatus) {
-                saved = syncedVis
-            }
-        }
+        try await repository.setOnboardingCompleted(true, userId: activeUser.id, expectedGeneration: generation)
+        try await check(epoch)
+        try await reloadStatus(epoch)
         return rows
     }
 
     public func clearAllUserData() async throws {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
+        let epoch = sessionEpoch
         let res = try await api.clearData()
-        _ = try await repository.clear(userId: activeUser.id, resetId: res.resetId)
-        saved = .empty()
-        refreshRetry = nil
-        cooldownUntil = nil
-        syncFeedback = nil
-        campusLogin = nil
-        carmenLogin = nil
-        campusCourses = nil
-        portalFeedback = [:]
-        status = try? await api.status()
+        try await check(epoch)
+        invalidate()
+        let nextEpoch = sessionEpoch
+        let cleared = try await repository.clear(userId: activeUser.id, resetId: res.resetId, expectedGeneration: generation)
+        guard nextEpoch == sessionEpoch else { throw RepositoryError.accountChanged }
+        if cleared { generation += 1 }
+        resetUserState()
+        user = activeUser
+        phase = .onboarding
+        try await reloadStatus(nextEpoch)
     }
 
     // MARK: - Appearance, Onboarding, & Server Config
 
     public func updateAppearance(_ transform: (inout UserAppearanceSettings) -> Void) {
-        var next = appearance
-        transform(&next)
-        appearance = next
-        if let uid = user?.id {
-            Task { try? await repository.saveAppearance(next, userId: uid) }
+        let prior = appearance
+        transform(&appearance)
+        let settings = appearance
+        enqueueWrite { repo, uid, gen in
+            try await repo.mergeAppearance(from: prior, to: settings, userId: uid, generation: gen)
         }
     }
 
     public func completeOnboarding() {
         phase = .ready
-        if let uid = user?.id {
-            Task { try? await repository.setOnboardingCompleted(true, userId: uid) }
+        enqueueWrite { repo, uid, gen in
+            try await repo.setOnboardingCompleted(true, userId: uid, expectedGeneration: gen)
         }
     }
 
     public func updateServerURL(_ raw: String) async throws {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let target: URL
-        if trimmed.isEmpty {
-            target = defaultServerURL
-            try await repository.setServerURLOverride(nil)
-        } else {
-            guard let parsed = URL(string: trimmed) else {
-                throw RequestError(code: "originRejected")
-            }
-            target = parsed
-            try await repository.setServerURLOverride(parsed)
-        }
+        guard let url = trimmed.isEmpty ? defaultServerURL : URL(string: trimmed),
+              let target = HostedAPIClient.originURL(url) else { throw RequestError(code: "originRejected") }
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        transitioning = true
+        defer { transitioning = false }
+        await transitionToSignedOut(lockReceipt: true)
+        guard authError == nil else { throw RepositoryError.storageFailed }
+        try await repository.setServerURLOverride(trimmed.isEmpty ? nil : target)
         try await api.setBaseURL(target)
-        serverURL = await api.currentBaseURL()
-        await transitionToSignedOut(lockReceipt: false)
+        serverURL = target
+        authCapabilities = .init()
     }
 
     // MARK: - Portals (Infinite Campus & CarmenCanvas)
 
     public func startPortalSignIn(_ provider: PortalProvider) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         portalBusy = provider
         portalFeedback[provider] = nil
-        defer { portalBusy = nil }
+        defer { if epoch == sessionEpoch { portalBusy = nil } }
         do {
             let login = try await api.portalStart(provider)
+            guard await current(epoch) else { return }
             if provider == .campus {
                 campusLogin = login
                 campusCourses = nil
@@ -991,78 +1231,106 @@ public final class GradeViewerStore {
                 carmenLogin = login
             }
         } catch {
+            guard await current(epoch) else { return }
             portalFeedback[provider] = requestFeedback(error)
         }
     }
 
     public func checkPortalProgress(_ provider: PortalProvider, retry: Bool = false) async -> Bool {
+        guard !transitioning else { return false }
+        let epoch = sessionEpoch
         let login = provider == .campus ? campusLogin : carmenLogin
         guard let login else { return false }
         do {
             let result: SignInProgress
             if let attempt = login.attempt {
                 result = try await api.portalProgress(provider, attempt: attempt, retry: retry)
+                guard await current(epoch) else { return false }
             } else {
                 result = try await api.portalFinish(provider)
+                guard await current(epoch) else { return false }
             }
             if result.state == "connected" {
                 if provider == .campus { campusLogin = nil } else { carmenLogin = nil }
                 portalFeedback[provider] = nil
                 if provider == .campus && result.firstConnection == true {
                     await loadCampusCourses()
+                    guard await current(epoch) else { return false }
                 }
                 await refresh(manual: false, scope: provider == .campus ? .campus : .carmen)
                 return true
             }
             return false
         } catch let error as RequestError {
+            guard await current(epoch) else { return false }
             if error.code == "portalSignInExpired" {
                 if provider == .campus { campusLogin = nil } else { carmenLogin = nil }
             }
             portalFeedback[provider] = requestFeedback(error)
             return false
         } catch {
+            guard await current(epoch) else { return false }
             portalFeedback[provider] = requestFeedback(error)
             return false
         }
     }
 
     public func cancelPortalSignIn(_ provider: PortalProvider) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         let login = provider == .campus ? campusLogin : carmenLogin
         portalBusy = provider
-        defer { portalBusy = nil }
+        defer { if epoch == sessionEpoch { portalBusy = nil } }
         _ = try? await api.portalCancel(provider, attempt: login?.attempt)
+        guard await current(epoch) else { return }
         if provider == .campus { campusLogin = nil } else { carmenLogin = nil }
         portalFeedback[provider] = nil
-        status = try? await api.status()
+        try? await reloadStatus(epoch)
     }
 
     public func loadCampusCourses() async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         portalBusy = .campus
         portalFeedback[.campus] = nil
-        defer { portalBusy = nil }
+        defer { if epoch == sessionEpoch { portalBusy = nil } }
         do {
             let response = try await api.portalCourses(.campus)
+            guard await current(epoch) else { return }
             campusCourses = response.courses
         } catch {
+            guard await current(epoch) else { return }
             portalFeedback[.campus] = requestFeedback(error)
         }
     }
 
     public func saveCampusSelection(_ selected: [String]) async throws {
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        let epoch = sessionEpoch
         portalBusy = .campus
         portalFeedback[.campus] = nil
-        defer { portalBusy = nil }
+        defer { if epoch == sessionEpoch { portalBusy = nil } }
         _ = try await api.portalSelect(.campus, selected: selected)
+        try await check(epoch)
+        if let uid = user?.id {
+            let local = try await repository.update(userId: uid, account: saved.account, expectedGeneration: generation) {
+                $0.campusSelected = selected
+            }
+            try await check(epoch)
+            saved.campusSelected = local.campusSelected
+        }
         await refresh(manual: false, scope: .campus)
     }
 
     public func disconnectPortal(_ provider: PortalProvider) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         portalBusy = provider
         portalFeedback[provider] = nil
-        defer { portalBusy = nil }
+        defer { if epoch == sessionEpoch { portalBusy = nil } }
         do {
             _ = try await api.portalDisconnect(provider)
+            guard await current(epoch) else { return }
             if provider == .campus {
                 campusLogin = nil
                 campusCourses = nil
@@ -1071,14 +1339,18 @@ public final class GradeViewerStore {
             }
             await refresh(manual: false, scope: provider == .campus ? .campus : .carmen)
         } catch {
+            guard await current(epoch) else { return }
             portalFeedback[provider] = requestFeedback(error)
         }
     }
 
     public func fetchCarmenCompatibilityReport() async throws -> String {
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        let epoch = sessionEpoch
         guard let report = try await api.carmenCompatibilityReport() else {
             throw RequestError(code: "compatibilityUnavailable", provider: "carmen")
         }
+        try await check(epoch)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(report)
@@ -1088,28 +1360,37 @@ public final class GradeViewerStore {
     // MARK: - Host Admin (Owner-Only)
 
     public func loadAdminOverview() async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard features.admin else { return }
         adminLoading = true
         adminError = nil
-        defer { adminLoading = false }
+        defer { if epoch == sessionEpoch { adminLoading = false } }
         do {
-            adminOverview = try await api.adminOverview()
+            let overview = try await api.adminOverview()
+            guard await current(epoch) else { return }
+            adminOverview = overview
         } catch {
+            guard await current(epoch) else { return }
             adminError = "Couldn’t load host admin overview. " + errorMessage(error)
         }
     }
 
     public func inviteUser(email: String, features: EditableUserFeatures) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard self.features.admin, !adminInviting else { return }
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         adminInviting = true
         adminError = nil
         adminNotice = nil
-        defer { adminInviting = false }
+        defer { if epoch == sessionEpoch { adminInviting = false } }
         do {
             let res = try await api.adminInviteUser(email: trimmed, features: features)
+            guard await current(epoch) else { return }
             let origin = await api.currentOrigin()
+            guard await current(epoch) else { return }
             if let url = URL(string: "\(origin)/#invite=\(res.inviteToken)") {
                 generatedInvite = GeneratedInviteLink(
                     email: res.user.email,
@@ -1120,19 +1401,24 @@ public final class GradeViewerStore {
             }
             await loadAdminOverview()
         } catch {
+            guard await current(epoch) else { return }
             adminError = errorMessage(error)
         }
     }
 
     public func createInviteLink(for target: AdminUserSummary) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard features.admin, adminMutatingUserId == nil else { return }
         adminMutatingUserId = target.id
         adminError = nil
         adminNotice = nil
-        defer { adminMutatingUserId = nil }
+        defer { if epoch == sessionEpoch { adminMutatingUserId = nil } }
         do {
             let res = try await api.adminCreateInviteLink(userId: target.id)
+            guard await current(epoch) else { return }
             let origin = await api.currentOrigin()
+            guard await current(epoch) else { return }
             if let url = URL(string: "\(origin)/#invite=\(res.inviteToken)") {
                 generatedInvite = GeneratedInviteLink(
                     email: res.user.email,
@@ -1143,6 +1429,7 @@ public final class GradeViewerStore {
             }
             await loadAdminOverview()
         } catch {
+            guard await current(epoch) else { return }
             adminError = errorMessage(error)
         }
     }
@@ -1152,13 +1439,16 @@ public final class GradeViewerStore {
         approved: Bool? = nil,
         features: EditableUserFeatures? = nil
     ) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard self.features.admin, adminMutatingUserId == nil else { return }
         adminMutatingUserId = target.id
         adminError = nil
         adminNotice = nil
-        defer { adminMutatingUserId = nil }
+        defer { if epoch == sessionEpoch { adminMutatingUserId = nil } }
         do {
             _ = try await api.adminUpdateUser(userId: target.id, approved: approved, features: features)
+            guard await current(epoch) else { return }
             if approved == false {
                 adminNotice = "Revoked access for \(target.email) and signed out their active sessions."
             } else if approved == true {
@@ -1167,25 +1457,31 @@ public final class GradeViewerStore {
                 adminNotice = "Updated permissions for \(target.email)."
             }
             await loadAdminOverview()
+            guard await current(epoch) else { return }
             if target.role == .owner {
                 await refresh(manual: false)
             }
         } catch {
+            guard await current(epoch) else { return }
             adminError = errorMessage(error)
         }
     }
 
     public func deleteUser(_ target: AdminUserSummary) async {
+        guard !transitioning else { return }
+        let epoch = sessionEpoch
         guard features.admin, adminMutatingUserId == nil else { return }
         adminMutatingUserId = target.id
         adminError = nil
         adminNotice = nil
-        defer { adminMutatingUserId = nil }
+        defer { if epoch == sessionEpoch { adminMutatingUserId = nil } }
         do {
             _ = try await api.adminDeleteUser(userId: target.id)
+            guard await current(epoch) else { return }
             adminNotice = "Removed \(target.email) and permanently purged their encrypted vault."
             await loadAdminOverview()
         } catch {
+            guard await current(epoch) else { return }
             adminError = errorMessage(error)
         }
     }

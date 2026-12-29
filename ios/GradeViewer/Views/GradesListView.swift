@@ -3,6 +3,7 @@ import GradeCore
 
 struct GradesListView: View {
     @Bindable var store: GradeViewerStore
+    @State private var selectedCourse: Course?
     @State private var showGpaSheet = false
     @State private var showManageClasses = false
     @State private var showHiddenSection = false
@@ -20,13 +21,39 @@ struct GradesListView: View {
             List {
                 if let feedback = store.syncFeedback {
                     Section {
-                        GVNoticeBanner(
-                            tone: bannerTone(for: feedback.tone),
-                            message: bannerMessage(for: feedback),
-                            actionTitle: feedback.tone == .cooldown ? nil : "Retry",
-                            action: feedback.tone == .cooldown ? nil : {
-                                Task { await store.refresh(manual: true) }
+                        if feedback.tone == .cooldown, let until = store.cooldownUntil {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                GVNoticeBanner(
+                                    tone: .warning,
+                                    message: cooldownMessage(for: feedback, until: until, now: context.date)
+                                )
                             }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        } else {
+                            GVNoticeBanner(
+                                tone: bannerTone(for: feedback.tone),
+                                message: feedback.message,
+                                actionTitle: feedback.tone == .cooldown ? nil : "Retry",
+                                action: feedback.tone == .cooldown ? nil : {
+                                    Task { await store.refresh(manual: true) }
+                                }
+                            )
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        }
+                    }
+                }
+
+                if let visibilityError = store.visibilityError {
+                    Section {
+                        GVNoticeBanner(
+                            tone: .error,
+                            message: visibilityError,
+                            actionTitle: "Dismiss",
+                            action: { store.visibilityError = nil }
                         )
                         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                         .listRowBackground(Color.clear)
@@ -75,14 +102,9 @@ struct GradesListView: View {
                 } else {
                     Section {
                         ForEach(visibleCourses) { course in
-                            ZStack {
-                                NavigationLink {
-                                    CourseDetailView(store: store, initialCourse: course)
-                                } label: {
-                                    EmptyView()
-                                }
-                                .opacity(0)
-
+                            Button {
+                                selectedCourse = course
+                            } label: {
                                 CourseCardRow(
                                     course: course,
                                     workspace: store.workspace,
@@ -92,6 +114,8 @@ struct GradesListView: View {
                                     dublinEnabled: store.features.dublinGpa && store.primaryLms == .schoology
                                 )
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens course grades and What-If calculator")
                             .listRowInsets(EdgeInsets(
                                 top: isCompact ? 4 : 6,
                                 leading: 16,
@@ -115,7 +139,7 @@ struct GradesListView: View {
                                     } label: {
                                         Label("Reset What-If", systemImage: "arrow.uturn.backward")
                                     }
-                                    .tint(GVColors.accentBlue)
+                                    .tint(GVColors.accentBlueFill)
                                 }
                             }
                         }
@@ -196,6 +220,14 @@ struct GradesListView: View {
                     .accessibilityLabel(store.isSyncing ? "Syncing grades" : "Refresh grades")
                 }
             }
+            .navigationDestination(item: $selectedCourse) { course in
+                CourseDetailView(store: store, initialCourse: course)
+            }
+            .onChange(of: store.activeGpaPolicy) { _, newPolicy in
+                if newPolicy == nil {
+                    showGpaSheet = false
+                }
+            }
             .sheet(isPresented: $showGpaSheet) {
                 if let policy = store.activeGpaPolicy {
                     GpaOverviewSheet(store: store, policy: policy)
@@ -249,9 +281,9 @@ struct GradesListView: View {
         }
     }
 
-    private func bannerMessage(for feedback: RequestFeedback) -> String {
-        if feedback.tone == .cooldown, let until = store.cooldownUntil, until > Date() {
-            let secs = max(1, Int(ceil(until.timeIntervalSinceNow)))
+    private func cooldownMessage(for feedback: RequestFeedback, until: Date, now: Date) -> String {
+        if until > now {
+            let secs = max(1, Int(ceil(until.timeIntervalSince(now))))
             return "\(feedback.message) Automatic retry in \(secs)s."
         }
         return feedback.message

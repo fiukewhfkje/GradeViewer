@@ -460,6 +460,7 @@ public struct SavedState: Codable, Hashable, Sendable {
     public var account: String?
     public var courses: [Course]
     public var archivedSchoology: [Course]?
+    var portalFetches: [String: MetadataSummaryEntry]?
     public var campusSelected: [String]?
     public var hiddenSchoology: [String]?
     public var schoologyVisibility: SchoologyVisibilityMeta?

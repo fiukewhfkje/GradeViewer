@@ -132,7 +132,7 @@ public func planRefreshRetry(
     previous: RefreshRetry?, account: String, retryAfter: Double, now: Double = Date().timeIntervalSince1970 * 1000
 ) -> RefreshRetry {
     let prior = previous?.account == account ? previous : nil
-    let due = now + max(1, retryAfter.isFinite ? retryAfter : 60) * 1000 + retryBufferMs
+    let due = min(Double.greatestFiniteMagnitude, now + max(1, retryAfter.isFinite ? retryAfter : 60) * 1000 + retryBufferMs)
     return RefreshRetry(account: account, due: max(due, prior?.due ?? 0),
                         phase: (prior?.phase ?? .waiting) == .waiting ? .waiting : .failed)
 }
@@ -258,6 +258,7 @@ public actor LocalRepository {
         if !clearVisibility {
             let current = try loadActive(userId: userId)
             if current.account == next.account {
+                if next.metadata == nil { next.metadata = try loadMetadata(userId: userId) }
                 if let visibility = current.schoologyVisibility {
                     next.schoologyVisibility = visibility
                     next.hiddenSchoology = current.hiddenSchoology
@@ -298,6 +299,34 @@ public actor LocalRepository {
             try write(next, "active", in: directory(userId))
         }
         return next
+    }
+
+    func mutateSnapshot(
+        userId: String, generation: Int, clearVisibility: Bool = false,
+        _ transform: @Sendable (SavedState) throws -> SavedState
+    ) throws -> SavedState {
+        let current = try loadActive(userId: userId)
+        return try save(transform(current), userId: userId, expectedGeneration: generation, clearVisibility: clearVisibility)
+    }
+
+    func mergeVisibility(userId: String, generation: Int, account: String, remote: SchoologyVisibility) throws -> SavedState {
+        guard try writable(userId, generation) else { throw RepositoryError.accountChanged }
+        let current = try loadActive(userId: userId)
+        guard current.account == account else { throw RepositoryError.accountChanged }
+        let next = withVisibility(current, remote: remote)
+        if next != current { try write(next, "active", in: directory(userId)) }
+        return next
+    }
+
+    func cleanupPending() throws -> Bool { try read("cleanup", in: root) ?? false }
+    func setCleanupPending(_ pending: Bool) throws { try write(pending ? true : nil, "cleanup", in: root) }
+
+    func authorize(_ receipt: UserAccessReceipt, generation: Int) throws {
+        guard try self.generation(userId: receipt.userId) == generation, try !cleanupPending() else {
+            throw RepositoryError.accountChanged
+        }
+        try saveAccessReceipt(receipt, userId: receipt.userId)
+        try setLastUserId(receipt.userId)
     }
 
     public func preparePending(_ pending: PendingScan, userId: String) throws {
@@ -349,6 +378,16 @@ public actor LocalRepository {
     }
 
     public func lockAccess(userId: String) throws {
+        do {
+            try lockReceipt(userId: userId)
+        } catch {
+            if try lastUserId() == userId { try setLastUserId(nil) }
+            throw error
+        }
+        if try lastUserId() == userId { try setLastUserId(nil) }
+    }
+
+    private func lockReceipt(userId: String) throws {
         var receipt = try loadAccessReceipt(userId: userId)
         receipt?.locked = true
         let next = try generation(userId: userId) + 1
@@ -357,7 +396,6 @@ public actor LocalRepository {
             try write(true, "locked", in: stage)
             try write(next, "generation", in: stage)
         }
-        if try lastUserId() == userId { try setLastUserId(nil) }
     }
 
     public func loadRefreshRetry(userId: String) throws -> RefreshRetry? {
@@ -385,7 +423,27 @@ public actor LocalRepository {
         return true
     }
 
-    public func clearRefreshRetry(userId: String) throws {
+    func claimRetry(userId: String, retry: RefreshRetry, generation: Int) throws -> Bool {
+        let now = Date().timeIntervalSince1970 * 1000
+        guard try writable(userId, generation), retry.phase == .waiting, retry.due <= now,
+              try loadRefreshRetry(userId: userId) == retry,
+              let receipt = try loadAccessReceipt(userId: userId), receipt.expires > now,
+              receipt.user.features.schoology, try lastUserId() == userId else { return false }
+        let state = try loadActive(userId: userId)
+        guard state.account == retry.account, state.primaryLms != .carmen || !receipt.user.features.carmen else { return false }
+        return try markRetryAttempted(userId: userId, account: retry.account)
+    }
+
+    func failRetry(userId: String, retry: RefreshRetry, generation: Int) throws -> RefreshRetry? {
+        guard try writable(userId, generation), var current = try loadRefreshRetry(userId: userId),
+              current.account == retry.account, current.due == retry.due, current.phase == .attempted else { return nil }
+        current.phase = .failed
+        try write(current, "refresh-retry", in: directory(userId))
+        return current
+    }
+
+    public func clearRefreshRetry(userId: String, expectedGeneration: Int? = nil) throws {
+        if let expectedGeneration, try generation(userId: userId) != expectedGeneration { throw RepositoryError.accountChanged }
         try write(nil as RefreshRetry?, "refresh-retry", in: directory(userId))
     }
 
@@ -393,7 +451,17 @@ public actor LocalRepository {
         try read("appearance", in: directory(userId)) ?? .init()
     }
 
-    public func saveAppearance(_ settings: UserAppearanceSettings, userId: String) throws {
+    func mergeAppearance(from prior: UserAppearanceSettings, to next: UserAppearanceSettings, userId: String, generation: Int) throws {
+        var settings = try loadAppearance(userId: userId)
+        if prior.theme != next.theme { settings.theme = next.theme }
+        if prior.gradeOrder != next.gradeOrder { settings.gradeOrder = next.gradeOrder }
+        if prior.courseDensity != next.courseDensity { settings.courseDensity = next.courseDensity }
+        if prior.biometricLockEnabled != next.biometricLockEnabled { settings.biometricLockEnabled = next.biometricLockEnabled }
+        try saveAppearance(settings, userId: userId, expectedGeneration: generation)
+    }
+
+    public func saveAppearance(_ settings: UserAppearanceSettings, userId: String, expectedGeneration: Int? = nil) throws {
+        if let expectedGeneration, try generation(userId: userId) != expectedGeneration { throw RepositoryError.accountChanged }
         try write(settings, "appearance", in: directory(userId))
     }
 
@@ -401,19 +469,21 @@ public actor LocalRepository {
         try read("onboarding", in: directory(userId)) ?? false
     }
 
-    public func setOnboardingCompleted(_ completed: Bool, userId: String) throws {
+    public func setOnboardingCompleted(_ completed: Bool, userId: String, expectedGeneration: Int? = nil) throws {
+        if let expectedGeneration, try generation(userId: userId) != expectedGeneration { throw RepositoryError.accountChanged }
         try write(completed, "onboarding", in: directory(userId))
     }
 
     @discardableResult
-    public func clear(userId: String, resetId: String? = nil) throws -> Bool {
+    public func clear(userId: String, resetId: String? = nil, expectedGeneration: Int? = nil) throws -> Bool {
+        if let expectedGeneration, try generation(userId: userId) != expectedGeneration { throw RepositoryError.accountChanged }
         let folder = try directory(userId)
         if let resetId, !resetId.isEmpty, try read("reset", in: folder) == resetId { return false }
         let next = try generation(userId: userId) + 1
         if try lastUserId() == userId { try setLastUserId(nil) }
         try transaction(in: folder) { stage in
             for key in ["active", "metadata", "metadata-index", "pending", "pending-metadata",
-                        "refresh-retry", "access", "locked"] {
+                        "refresh-retry", "access", "locked", "appearance", "onboarding"] {
                 try write(nil as String?, key, in: stage)
             }
             try write(next, "generation", in: stage)

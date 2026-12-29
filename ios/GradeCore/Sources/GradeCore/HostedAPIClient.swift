@@ -6,6 +6,8 @@ public struct RequestError: Error, Equatable, Sendable {
     public let status: Int?
     public let provider: String?
 
+    var sessionRejected: Bool { code == "signInRequired" || status == 401 }
+
     public init(code: String, retryAfter: Double? = nil, status: Int? = nil, provider: String? = nil) {
         self.code = code
         self.retryAfter = retryAfter
@@ -82,6 +84,7 @@ private let messages = [
     "portalBrowserMonthlyLimit": "The shared monthly sign-in browser limit was reached. It resets on the 1st of the month.",
     "emailDeliveryUnavailable": "Email sign-in delivery isn’t configured on this server yet.",
     "serverConfigRequired": "This hosted deployment is missing required server configuration.",
+    "visibilityLimit": "Up to 512 course visibility choices can be saved.",
     "invalidBackupFile": "That file isn’t a valid GradeViewer backup (.gvpack).",
     "invalidBackupPassword": "That backup password wasn’t accepted. Use the app password you entered when exporting.",
     "backupTooLarge": "That backup file is too large to import (max 10 MB).",
@@ -161,6 +164,7 @@ private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
 
 public actor HostedAPIClient {
     private var baseURL: URL
+    private var originGeneration = 0
     private let tokenStore: any SessionTokenStoring
     private let session: URLSession
 
@@ -183,7 +187,7 @@ public actor HostedAPIClient {
         }
     }
 
-    private static func originURL(_ url: URL) -> URL? {
+    static func originURL(_ url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty,
               url.user == nil, url.password == nil,
               scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1"].contains(host))
@@ -197,13 +201,17 @@ public actor HostedAPIClient {
 
     public func setBaseURL(_ url: URL) throws {
         guard let origin = Self.originURL(url) else { throw RequestError(code: "originRejected") }
+        originGeneration += 1
         baseURL = origin
     }
 
     public func currentBaseURL() -> URL { baseURL }
     public func currentOrigin() -> String { Self.originURL(baseURL)?.absoluteString ?? "" }
     public func hasSessionToken() -> Bool { tokenStore.loadToken(for: currentOrigin()) != nil }
-    public func clearLocalSessionToken() throws { try tokenStore.deleteToken(for: currentOrigin()) }
+    public func clearLocalSessionToken() throws {
+        originGeneration += 1
+        try tokenStore.deleteToken(for: currentOrigin())
+    }
 
     private func captureCookie(_ response: HTTPURLResponse, name: String, origin: String) throws {
         guard let header = response.value(forHTTPHeaderField: "Set-Cookie") else { return }
@@ -226,7 +234,9 @@ public actor HostedAPIClient {
     }
 
     private func request<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
+        try Task.checkCancellation()
         guard let server = Self.originURL(baseURL) else { throw RequestError(code: "originRejected") }
+        let generation = originGeneration
         let origin = server.absoluteString
         let name = server.scheme == "https" ? "__Host-gradeviewer-hosted" : "gradeviewer-hosted"
         let timeout: TimeInterval = ["campus/start", "carmen/start"].contains(path) ? 75 : 35
@@ -249,9 +259,8 @@ public actor HostedAPIClient {
         } catch is URLError {
             throw RequestError(code: "networkUnavailable")
         }
-        guard currentOrigin() == origin else { throw RequestError(code: "accountChanged") }
+        guard !Task.isCancelled, generation == originGeneration, currentOrigin() == origin else { throw RequestError(code: "accountChanged") }
         guard let http = response as? HTTPURLResponse else { throw RequestError(code: "invalidResponse") }
-        try captureCookie(http, name: name, origin: origin)
         let status = http.statusCode
         let invalid = RequestError(code: "invalidResponse", status: status)
         guard status != 206 else { throw invalid }
@@ -262,8 +271,12 @@ public actor HostedAPIClient {
                                retryAfter: value.objectValue?["retryAfter"]?.doubleValue, status: status,
                                provider: path.hasPrefix("carmen/") ? "carmen" : nil)
         }
-        do { return try decoder.decode(T.self, from: data) }
+        let value: T
+        do { value = try decoder.decode(T.self, from: data) }
         catch { throw invalid }
+        try captureCookie(http, name: name, origin: origin)
+        if ["auth/login", "auth/invite/accept", "auth/verify-code"].contains(path) { originGeneration += 1 }
+        return value
     }
 
     private func post<T: Decodable>(_ path: String, _ body: JSONRow = [:]) async throws -> T {

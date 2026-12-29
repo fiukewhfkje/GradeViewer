@@ -33,8 +33,41 @@ struct OnboardingFlowView: View {
         store.features.campus || store.features.carmen
     }
 
+    private var availableSteps: [Step] {
+        var steps: [Step] = []
+        if store.features.schoology {
+            steps.append(.schoology)
+        }
+        if store.features.schoology || store.features.dublinGpa {
+            steps.append(.classesAndGpa)
+        }
+        steps.append(.appearance)
+        if hasOptionalPortals {
+            steps.append(.portals)
+        }
+        return steps
+    }
+
+    private var currentStep: Step {
+        availableSteps.contains(step) ? step : (availableSteps.first ?? .appearance)
+    }
+
+    private var currentStepIndex: Int {
+        availableSteps.firstIndex(of: currentStep) ?? 0
+    }
+
     private var totalSteps: Int {
-        hasOptionalPortals ? 4 : 3
+        availableSteps.count
+    }
+
+    private var previousStep: Step? {
+        let idx = currentStepIndex
+        return idx > 0 ? availableSteps[idx - 1] : nil
+    }
+
+    private var nextStep: Step? {
+        let idx = currentStepIndex
+        return idx + 1 < availableSteps.count ? availableSteps[idx + 1] : nil
     }
 
     var body: some View {
@@ -44,7 +77,7 @@ struct OnboardingFlowView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        switch step {
+                        switch currentStep {
                         case .schoology:
                             schoologyStepView
                         case .classesAndGpa:
@@ -62,8 +95,13 @@ struct OnboardingFlowView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .background(GVColors.background.ignoresSafeArea())
-            .navigationTitle(step.title)
+            .navigationTitle(currentStep.title)
             .navigationBarTitleDisplayMode(.large)
+            .onAppear {
+                if !availableSteps.contains(step), let first = availableSteps.first {
+                    step = first
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Skip") {
@@ -85,24 +123,8 @@ struct OnboardingFlowView: View {
                 }
             }
             .sheet(item: $activePortalSheet) { provider in
-                if let login = (provider == .campus ? store.campusLogin : store.carmenLogin),
-                   let url = URL(string: login.url) {
-                    PortalSignInSheet(
-                        title: provider == .campus ? "Campus Student" : "CarmenCanvas",
-                        url: url,
-                        statusMessage: "Waiting for portal sign-in to complete…",
-                        onCancel: {
-                            activePortalSheet = nil
-                            Task { await store.cancelPortalSignIn(provider) }
-                        },
-                        onFinishCheck: {
-                            Task {
-                                if await store.checkPortalProgress(provider, retry: true) {
-                                    activePortalSheet = nil
-                                }
-                            }
-                        }
-                    )
+                PortalLiveSignInContainer(store: store, provider: provider) {
+                    activePortalSheet = nil
                 }
             }
         }
@@ -113,14 +135,14 @@ struct OnboardingFlowView: View {
             HStack(spacing: 6) {
                 ForEach(0..<totalSteps, id: \.self) { index in
                     Capsule()
-                        .fill(index <= step.rawValue ? GVColors.accentBlue : GVColors.lineStrong)
+                        .fill(index <= currentStepIndex ? GVColors.accentBlue : GVColors.lineStrong)
                         .frame(height: 4)
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
             .padding(.bottom, 10)
-            .accessibilityLabel("Step \(step.rawValue + 1) of \(totalSteps)")
+            .accessibilityLabel("Step \(currentStepIndex + 1) of \(totalSteps)")
         }
         .background(GVColors.background)
     }
@@ -133,15 +155,22 @@ struct OnboardingFlowView: View {
                 GVNoticeBanner(tone: .success, message: "Schoology is connected and your courses are ready.")
 
                 Button {
-                    withAnimation { step = .classesAndGpa }
+                    withAnimation {
+                        if let next = nextStep {
+                            step = next
+                        } else {
+                            store.completeOnboarding()
+                        }
+                    }
                 } label: {
-                    Text("Continue to Classes & GPA")
+                    Text(nextStep == .classesAndGpa ? "Continue to Classes & GPA" : "Continue")
                         .font(.headline)
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     Button {
@@ -194,11 +223,12 @@ struct OnboardingFlowView: View {
                             Text(store.schoologyConnecting ? "Verifying grades…" : "Connect Schoology")
                                 .font(.headline)
                         }
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(GVColors.accentBlue)
+                    .tint(GVColors.accentBlueFill)
                     .disabled(store.schoologyConnecting || schoologyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || schoologySecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .gvCard(padding: 18)
@@ -323,21 +353,28 @@ struct OnboardingFlowView: View {
             }
 
             HStack(spacing: 12) {
-                Button("Back") {
-                    withAnimation { step = .schoology }
+                if let back = previousStep {
+                    Button("Back") {
+                        withAnimation { step = back }
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
 
                 Button {
-                    withAnimation { step = .appearance }
+                    if let next = nextStep {
+                        withAnimation { step = next }
+                    } else {
+                        store.completeOnboarding()
+                    }
                 } label: {
-                    Text("Continue")
+                    Text(nextStep != nil ? "Continue" : "Open My Grades")
                         .font(.headline)
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
             }
         }
     }
@@ -390,7 +427,7 @@ struct OnboardingFlowView: View {
                         percent: 94.25,
                         letter: nil,
                         order: store.appearance.gradeOrder,
-                        dublinDerivedLetter: dublinGrade(94.25)?.letter
+                        dublinDerivedLetter: store.features.dublinGpa ? dublinGrade(94.25)?.letter : nil
                     )
                 }
                 .padding(.top, 4)
@@ -398,25 +435,28 @@ struct OnboardingFlowView: View {
             .gvCard(padding: 18)
 
             HStack(spacing: 12) {
-                Button("Back") {
-                    withAnimation { step = .classesAndGpa }
+                if let back = previousStep {
+                    Button("Back") {
+                        withAnimation { step = back }
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
 
                 Button {
-                    if hasOptionalPortals {
-                        withAnimation { step = .portals }
+                    if let next = nextStep {
+                        withAnimation { step = next }
                     } else {
                         store.completeOnboarding()
                     }
                 } label: {
-                    Text(hasOptionalPortals ? "Continue" : "Open My Grades")
+                    Text(nextStep != nil ? "Continue" : "Open My Grades")
                         .font(.headline)
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
             }
         }
     }
@@ -450,21 +490,24 @@ struct OnboardingFlowView: View {
             }
 
             HStack(spacing: 12) {
-                Button("Back") {
-                    withAnimation { step = .appearance }
+                if let back = previousStep {
+                    Button("Back") {
+                        withAnimation { step = back }
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
 
                 Button {
                     store.completeOnboarding()
                 } label: {
                     Text("Open My Grades")
                         .font(.headline)
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
             }
         }
     }
@@ -600,11 +643,12 @@ struct BackupImportSheet: View {
                         } label: {
                             Text("Open My Grades")
                                 .font(.headline)
+                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(GVColors.accentBlue)
+                        .tint(GVColors.accentBlueFill)
                     } else {
                         Text("Import an encrypted .gvpack backup exported from GradeViewer. Grades, history, and What-If edits stay private on this iPhone; only provider connections sync to your vault.")
                             .font(.subheadline)
@@ -652,11 +696,12 @@ struct BackupImportSheet: View {
                                     Text(importing ? "Decrypting & importing…" : "Import grades & settings")
                                         .font(.headline)
                                 }
+                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(GVColors.accentBlue)
+                            .tint(GVColors.accentBlueFill)
                             .disabled(importing || rawBackupText == nil || passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                         .gvCard(padding: 18)
@@ -695,6 +740,14 @@ struct BackupImportSheet: View {
             let granted = url.startAccessingSecurityScopedResource()
             defer { if granted { url.stopAccessingSecurityScopedResource() } }
             do {
+                let resourceValues = try url.resourceValues(forKeys: [.fileSizeKey])
+                if let reportedSize = resourceValues.fileSize, reportedSize > maxBackupBytes {
+                    error = errorMessage(MigrationError.backupTooLarge)
+                    rawBackupText = nil
+                    selectedFileName = nil
+                    selectedFileSize = nil
+                    return
+                }
                 let data = try Data(contentsOf: url)
                 if data.count > maxBackupBytes {
                     error = errorMessage(MigrationError.backupTooLarge)

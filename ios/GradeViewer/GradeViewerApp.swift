@@ -7,38 +7,77 @@ struct GradeViewerApp: App {
     @State private var lockManager = BiometricLockManager()
     @Environment(\.scenePhase) private var scenePhase
 
+    private var lockPreferenceEnabled: Bool {
+        store.appearance.biometricLockEnabled || UserDefaults.standard.bool(forKey: BiometricLockManager.preferredKey)
+    }
+
     var body: some Scene {
         WindowGroup {
-            RootContainerView(store: store, lockManager: lockManager)
-                .preferredColorScheme(store.appearance.theme.colorScheme)
-                .tint(GVColors.accentBlue)
-                .task {
-                    await store.bootstrap()
-                    if store.appearance.biometricLockEnabled {
+            RootContainerView(
+                store: store,
+                lockManager: lockManager,
+                showPrivacyCurtain: scenePhase != .active && store.phase == .ready && lockPreferenceEnabled && !lockManager.isAuthenticating
+            )
+            .preferredColorScheme(store.appearance.theme.colorScheme)
+            .tint(GVColors.accentBlue)
+            .task {
+                await store.bootstrap()
+                lockManager.setPreferredLockEnabled(store.appearance.biometricLockEnabled)
+                lockManager.refreshBiometryAvailability()
+                if store.phase == .signedOut || store.phase == .onboarding {
+                    lockManager.clearLockForUnauthenticatedPhase()
+                } else if store.phase == .ready && store.appearance.biometricLockEnabled {
+                    lockManager.lockIfEnabled(true)
+                    await lockManager.unlock()
+                } else if !store.appearance.biometricLockEnabled {
+                    lockManager.lockIfEnabled(false)
+                }
+            }
+            .onOpenURL { url in
+                store.handleIncomingURL(url)
+            }
+            .onChange(of: store.appearance.biometricLockEnabled) { _, enabled in
+                lockManager.setPreferredLockEnabled(enabled)
+                if !enabled {
+                    lockManager.lockIfEnabled(false)
+                }
+            }
+            .onChange(of: store.phase) { oldPhase, newPhase in
+                switch newPhase {
+                case .signedOut, .onboarding:
+                    lockManager.clearLockForUnauthenticatedPhase()
+                case .ready:
+                    if oldPhase == .signedOut || oldPhase == .onboarding {
+                        lockManager.markUnlockedForCurrentSession()
+                    } else if store.appearance.biometricLockEnabled {
                         lockManager.lockIfEnabled(true)
-                        await lockManager.unlock()
+                    } else {
+                        lockManager.lockIfEnabled(false)
                     }
+                case .booting:
+                    break
                 }
-                .onOpenURL { url in
-                    store.handleIncomingURL(url)
-                }
-                .onChange(of: scenePhase) { oldPhase, newPhase in
-                    switch newPhase {
-                    case .background:
+            }
+            .onChange(of: scenePhase) { oldPhase, newPhase in
+                switch newPhase {
+                case .inactive, .background:
+                    if store.phase == .ready && !lockManager.isAuthenticating {
                         lockManager.lockIfEnabled(store.appearance.biometricLockEnabled)
-                    case .active:
-                        if oldPhase == .background {
-                            Task {
-                                if lockManager.isLocked {
-                                    await lockManager.unlock()
-                                }
-                                await store.handleForeground()
-                            }
-                        }
-                    default:
-                        break
                     }
+                case .active:
+                    lockManager.refreshBiometryAvailability()
+                    Task {
+                        if store.phase == .ready && lockManager.isLocked && !lockManager.isAuthenticating {
+                            await lockManager.unlock()
+                        }
+                        if oldPhase == .background {
+                            await store.handleForeground()
+                        }
+                    }
+                @unknown default:
+                    break
                 }
+            }
         }
     }
 }
@@ -46,6 +85,7 @@ struct GradeViewerApp: App {
 private struct RootContainerView: View {
     @Bindable var store: GradeViewerStore
     @Bindable var lockManager: BiometricLockManager
+    let showPrivacyCurtain: Bool
 
     var body: some View {
         ZStack {
@@ -58,16 +98,42 @@ private struct RootContainerView: View {
                 case .onboarding:
                     OnboardingFlowView(store: store)
                 case .ready:
-                    MainTabView(store: store, lockManager: lockManager)
+                    if lockManager.shouldShowLockOverlay(lockEnabled: store.appearance.biometricLockEnabled) {
+                        BiometricLockOverlay(lockManager: lockManager)
+                    } else {
+                        MainTabView(store: store, lockManager: lockManager)
+                    }
                 }
             }
 
-            if lockManager.isLocked && store.phase != .signedOut {
-                BiometricLockOverlay(lockManager: lockManager)
+            if showPrivacyCurtain {
+                PrivacyCurtainView()
                     .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.2), value: lockManager.isLocked)
+        .animation(.easeOut(duration: 0.12), value: showPrivacyCurtain)
+    }
+}
+
+private struct PrivacyCurtainView: View {
+    var body: some View {
+        ZStack {
+            GVColors.background.ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "graduationcap.fill")
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundStyle(GVColors.gradeText)
+                    .frame(width: 72, height: 72)
+                    .background(GVColors.gradeBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .accessibilityHidden(true)
+
+                Text("GradeViewer")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(GVColors.ink)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -131,11 +197,12 @@ private struct BiometricLockOverlay: View {
                         systemImage: lockManager.biometryIconName
                     )
                     .font(.headline)
+                    .foregroundStyle(.white)
                     .frame(maxWidth: 280)
                     .padding(.vertical, 12)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
                 .disabled(lockManager.isAuthenticating)
             }
             .padding(24)

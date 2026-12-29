@@ -29,9 +29,10 @@ public enum GVColors {
     public static let chartStroke = dynamic(light: 0x176A42, dark: 0x49D15E)
 
     public static let accentBlue = dynamic(light: 0x14529B, dark: 0x8FC1FF)
+    public static let accentBlueFill = dynamic(light: 0x2563EB, dark: 0x1D4ED8)
     public static let accentBlueBackground = accentBlue.opacity(0.13)
 
-    public static let warning = dynamic(light: 0xB4690E, dark: 0xF2B84B)
+    public static let warning = dynamic(light: 0x8A4B00, dark: 0xF2B84B)
     public static let warningBackground = warning.opacity(0.14)
 
     public static let danger = dynamic(light: 0xBD342B, dark: 0xF58A80)

@@ -59,6 +59,12 @@ struct AuthView: View {
                     .presentationDetents([.medium])
                     .presentationDragIndicator(.visible)
             }
+            .onChange(of: store.pendingInviteToken != nil) { _, _ in
+                password = ""
+                confirmPassword = ""
+                localValidationError = nil
+                store.authError = nil
+            }
         }
     }
 
@@ -173,7 +179,7 @@ struct AuthView: View {
                     primaryButtonLabel(store.authBusy ? "Verifying…" : "Verify and sign in")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
                 .disabled(store.authBusy || verificationCode.count != 6)
 
                 HStack {
@@ -244,7 +250,7 @@ struct AuthView: View {
                     )
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
                 .disabled(
                     store.authBusy ||
                     email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -254,6 +260,7 @@ struct AuthView: View {
                 if store.authCapabilities.emailCode {
                     Button {
                         authMode = authMode == .password ? .emailCode : .password
+                        password = ""
                         store.authError = nil
                         localValidationError = nil
                     } label: {
@@ -333,7 +340,7 @@ struct AuthView: View {
                     )
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
                 .disabled(store.authBusy || password.count < 12 || confirmPassword.isEmpty)
 
                 Button {
@@ -352,12 +359,15 @@ struct AuthView: View {
                     GVNoticeBanner(tone: .error, message: error)
                 }
                 Button {
+                    password = ""
+                    confirmPassword = ""
+                    localValidationError = nil
                     store.clearInviteFlow()
                 } label: {
                     primaryButtonLabel("Back to sign in")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
             }
         }
         .gvCard(padding: 20)
@@ -404,6 +414,7 @@ struct AuthView: View {
             Text(title)
                 .font(.headline)
         }
+        .foregroundStyle(.white)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
     }
@@ -458,11 +469,14 @@ private struct PasteInviteSheet: View {
 
                     Spacer()
 
-                    Button("Continue") {
+                    Button {
                         onSubmit(inviteInput)
+                    } label: {
+                        Text("Continue")
+                            .foregroundStyle(.white)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(GVColors.accentBlue)
+                    .tint(GVColors.accentBlueFill)
                     .disabled(inviteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 

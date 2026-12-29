@@ -7,7 +7,8 @@ struct GradeProgressionChart: View {
     let workspace: [Course]
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedIndex: Int?
+    @State private var selectedPointID: String?
+    @State private var selectedFraction: Double = 1.0
     @State private var hapticCounter = 0
 
     private var basis: Course {
@@ -22,6 +23,32 @@ struct GradeProgressionChart: View {
         gradeCurve(recentProgression(course, all: workspace)).points
     }
 
+    private var observedPoints: [GraphPoint] {
+        curvePoints.filter { !$0.calculated }
+    }
+
+    private var calculatedPoints: [GraphPoint] {
+        curvePoints.filter(\.calculated)
+    }
+
+    private var hasValidDates: Bool {
+        !curvePoints.isEmpty && curvePoints.allSatisfy { $0.date.isFinite && $0.date > 0 }
+    }
+
+    private var dateDomain: ClosedRange<Date> {
+        let dates = curvePoints.map(pointDate)
+        guard let minDate = dates.min(), let maxDate = dates.max() else {
+            let now = Date()
+            return now.addingTimeInterval(-43_200)...now.addingTimeInterval(43_200)
+        }
+        let span = maxDate.timeIntervalSince(minDate)
+        if span <= 0 {
+            return minDate.addingTimeInterval(-43_200)...maxDate.addingTimeInterval(43_200)
+        }
+        let pad = max(3_600, span * 0.04)
+        return minDate.addingTimeInterval(-pad)...maxDate.addingTimeInterval(pad)
+    }
+
     private var yBounds: ClosedRange<Double> {
         let values = curvePoints.map(\.percent)
         guard let low = values.min(), let high = values.max() else { return 0...100 }
@@ -31,8 +58,8 @@ struct GradeProgressionChart: View {
     }
 
     private var selectedPoint: GraphPoint? {
-        guard let idx = selectedIndex, idx >= 0 && idx < curvePoints.count else { return nil }
-        return curvePoints[idx]
+        guard let id = selectedPointID else { return nil }
+        return curvePoints.first(where: { $0.id == id })
     }
 
     var body: some View {
@@ -54,48 +81,293 @@ struct GradeProgressionChart: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 12)
             } else {
-                ZStack(alignment: .topLeading) {
+                ZStack(alignment: selectedFraction < 0.5 ? .topTrailing : .topLeading) {
                     chartCanvas
 
                     if let point = selectedPoint {
                         tooltipCallout(for: point)
+                            .padding(.top, 2)
+                            .padding(.horizontal, 4)
                             .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
                 }
                 .sensoryFeedback(.selection, trigger: hapticCounter)
+
+                if !calculatedPoints.isEmpty {
+                    seriesLegend
+                }
             }
         }
         .gvCard(padding: 16)
     }
 
-    private var chartCanvas: some View {
-        let indexed = Array(curvePoints.enumerated())
-        return Chart {
-            ForEach(indexed, id: \.element.id) { index, point in
-                AreaMark(
-                    x: .value("Event", index),
-                    yStart: .value("Baseline", yBounds.lowerBound),
-                    yEnd: .value("Grade", point.percent)
-                )
-                .interpolationMethod(.catmullRom)
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [GVColors.grade.opacity(0.22), GVColors.grade.opacity(0.0)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+    private var seriesLegend: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(GVColors.chartStroke)
+                    .frame(width: 7, height: 7)
+                Text("Recorded")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(GVColors.muted)
+            }
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(GVColors.surface)
+                    .overlay(Circle().strokeBorder(GVColors.muted, lineWidth: 1.5))
+                    .frame(width: 7, height: 7)
+                Text("Calculated")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(GVColors.muted)
+            }
+            Spacer()
+        }
+        .accessibilityHidden(true)
+    }
 
-                LineMark(
-                    x: .value("Event", index),
+    @ViewBuilder
+    private var chartCanvas: some View {
+        if hasValidDates {
+            dateChartCanvas
+        } else {
+            indexChartCanvas
+        }
+    }
+
+    private var dateChartCanvas: some View {
+        Chart {
+            if observedPoints.count >= 2 {
+                ForEach(observedPoints) { point in
+                    AreaMark(
+                        x: .value("Date", pointDate(point)),
+                        yStart: .value("Baseline", yBounds.lowerBound),
+                        yEnd: .value("Grade", point.percent),
+                        series: .value("Series", "Observed")
+                    )
+                    .interpolationMethod(.linear)
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [GVColors.grade.opacity(0.20), GVColors.grade.opacity(0.0)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+            }
+
+            if observedPoints.count >= 2 {
+                ForEach(observedPoints) { point in
+                    LineMark(
+                        x: .value("Date", pointDate(point)),
+                        y: .value("Grade", point.percent),
+                        series: .value("Series", "Observed")
+                    )
+                    .interpolationMethod(.linear)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    .foregroundStyle(GVColors.chartStroke)
+                }
+            }
+
+            ForEach(observedPoints) { point in
+                PointMark(
+                    x: .value("Date", pointDate(point)),
                     y: .value("Grade", point.percent)
                 )
-                .interpolationMethod(.catmullRom)
-                .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                .symbolSize(observedPoints.count == 1 ? 64 : 26)
                 .foregroundStyle(GVColors.chartStroke)
             }
 
-            if let idx = selectedIndex, let point = selectedPoint {
+            if calculatedPoints.count >= 2 {
+                ForEach(calculatedPoints) { point in
+                    LineMark(
+                        x: .value("Date", pointDate(point)),
+                        y: .value("Grade", point.percent),
+                        series: .value("Series", "Calculated")
+                    )
+                    .interpolationMethod(.linear)
+                    .lineStyle(StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round, dash: [5, 4]))
+                    .foregroundStyle(GVColors.muted)
+                }
+            }
+
+            ForEach(calculatedPoints) { point in
+                PointMark(
+                    x: .value("Date", pointDate(point)),
+                    y: .value("Grade", point.percent)
+                )
+                .symbolSize(calculatedPoints.count == 1 ? 64 : 40)
+                .foregroundStyle(GVColors.muted)
+
+                PointMark(
+                    x: .value("Date", pointDate(point)),
+                    y: .value("Grade", point.percent)
+                )
+                .symbolSize(calculatedPoints.count == 1 ? 30 : 18)
+                .foregroundStyle(GVColors.surface)
+            }
+
+            if let point = selectedPoint {
+                RuleMark(x: .value("Selected", pointDate(point)))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .foregroundStyle(GVColors.lineStrong)
+
+                PointMark(
+                    x: .value("Selected", pointDate(point)),
+                    y: .value("Grade", point.percent)
+                )
+                .symbolSize(92)
+                .foregroundStyle(GVColors.surface)
+
+                PointMark(
+                    x: .value("Selected", pointDate(point)),
+                    y: .value("Grade", point.percent)
+                )
+                .symbolSize(52)
+                .foregroundStyle(point.calculated ? GVColors.muted : GVColors.chartStroke)
+            }
+        }
+        .chartXScale(domain: dateDomain)
+        .chartYScale(domain: yBounds)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 3)) { value in
+                AxisValueLabel {
+                    if let d = value.as(Date.self) {
+                        Text(d.formatted(.dateTime.month(.abbreviated).day()))
+                            .font(.caption2)
+                            .foregroundStyle(GVColors.muted)
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.75, dash: [3, 5]))
+                    .foregroundStyle(GVColors.line)
+                AxisValueLabel {
+                    if let v = value.as(Double.self) {
+                        Text("\(Int(v.rounded()))%")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(GVColors.muted)
+                    }
+                }
+            }
+        }
+        .frame(height: 164)
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard let plotFrame = proxy.plotFrame else { return }
+                                let frame = geo[plotFrame]
+                                let xPos = value.location.x - frame.origin.x
+                                let fraction = max(0, min(1, xPos / max(1, frame.width)))
+                                let nextPoint: GraphPoint?
+                                if let scrubDate = proxy.value(atX: xPos, as: Date.self) {
+                                    nextPoint = curvePoints.min {
+                                        abs(pointDate($0).timeIntervalSince(scrubDate)) <
+                                            abs(pointDate($1).timeIntervalSince(scrubDate))
+                                    }
+                                } else {
+                                    let idx = Int((fraction * Double(max(0, curvePoints.count - 1))).rounded())
+                                    nextPoint = curvePoints[idx]
+                                }
+                                if let nextPoint {
+                                    selectedFraction = fraction
+                                    if nextPoint.id != selectedPointID {
+                                        selectedPointID = nextPoint.id
+                                        hapticCounter += 1
+                                    }
+                                }
+                            }
+                            .onEnded { _ in
+                                clearSelection()
+                            }
+                    )
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Grade progression chart")
+        .accessibilityValue(accessibilitySummary)
+        .accessibilityAdjustableAction(adjustSelection)
+    }
+
+    private var indexChartCanvas: some View {
+        let indexed = Array(curvePoints.enumerated())
+        let observed = indexed.filter { !$0.element.calculated }
+        let calculated = indexed.filter { $0.element.calculated }
+        return Chart {
+            if observed.count >= 2 {
+                ForEach(observed, id: \.element.id) { index, point in
+                    AreaMark(
+                        x: .value("Event", index),
+                        yStart: .value("Baseline", yBounds.lowerBound),
+                        yEnd: .value("Grade", point.percent),
+                        series: .value("Series", "Observed")
+                    )
+                    .interpolationMethod(.linear)
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [GVColors.grade.opacity(0.20), GVColors.grade.opacity(0.0)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                    LineMark(
+                        x: .value("Event", index),
+                        y: .value("Grade", point.percent),
+                        series: .value("Series", "Observed")
+                    )
+                    .interpolationMethod(.linear)
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    .foregroundStyle(GVColors.chartStroke)
+                }
+            }
+
+            ForEach(observed, id: \.element.id) { index, point in
+                PointMark(
+                    x: .value("Event", index),
+                    y: .value("Grade", point.percent)
+                )
+                .symbolSize(observed.count == 1 ? 64 : 26)
+                .foregroundStyle(GVColors.chartStroke)
+            }
+
+            if calculated.count >= 2 {
+                ForEach(calculated, id: \.element.id) { index, point in
+                    LineMark(
+                        x: .value("Event", index),
+                        y: .value("Grade", point.percent),
+                        series: .value("Series", "Calculated")
+                    )
+                    .interpolationMethod(.linear)
+                    .lineStyle(StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round, dash: [5, 4]))
+                    .foregroundStyle(GVColors.muted)
+                }
+            }
+
+            ForEach(calculated, id: \.element.id) { index, point in
+                PointMark(
+                    x: .value("Event", index),
+                    y: .value("Grade", point.percent)
+                )
+                .symbolSize(calculated.count == 1 ? 64 : 40)
+                .foregroundStyle(GVColors.muted)
+
+                PointMark(
+                    x: .value("Event", index),
+                    y: .value("Grade", point.percent)
+                )
+                .symbolSize(calculated.count == 1 ? 30 : 18)
+                .foregroundStyle(GVColors.surface)
+            }
+
+            if let idx = indexed.first(where: { $0.element.id == selectedPointID })?.offset,
+               let point = selectedPoint {
                 RuleMark(x: .value("Selected", idx))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .foregroundStyle(GVColors.lineStrong)
@@ -104,15 +376,15 @@ struct GradeProgressionChart: View {
                     x: .value("Selected", idx),
                     y: .value("Grade", point.percent)
                 )
-                .symbolSize(80)
+                .symbolSize(92)
                 .foregroundStyle(GVColors.surface)
 
                 PointMark(
                     x: .value("Selected", idx),
                     y: .value("Grade", point.percent)
                 )
-                .symbolSize(44)
-                .foregroundStyle(GVColors.chartStroke)
+                .symbolSize(52)
+                .foregroundStyle(point.calculated ? GVColors.muted : GVColors.chartStroke)
             }
         }
         .chartXScale(domain: 0...max(1, curvePoints.count - 1))
@@ -145,19 +417,15 @@ struct GradeProgressionChart: View {
                                 let xPos = value.location.x - frame.origin.x
                                 let fraction = max(0, min(1, xPos / max(1, frame.width)))
                                 let nextIndex = Int((fraction * Double(max(0, curvePoints.count - 1))).rounded())
-                                if nextIndex != selectedIndex {
-                                    selectedIndex = nextIndex
+                                let nextPoint = curvePoints[nextIndex]
+                                selectedFraction = fraction
+                                if nextPoint.id != selectedPointID {
+                                    selectedPointID = nextPoint.id
                                     hapticCounter += 1
                                 }
                             }
                             .onEnded { _ in
-                                if reduceMotion {
-                                    selectedIndex = nil
-                                } else {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        selectedIndex = nil
-                                    }
-                                }
+                                clearSelection()
                             }
                     )
             }
@@ -165,18 +433,37 @@ struct GradeProgressionChart: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Grade progression chart")
         .accessibilityValue(accessibilitySummary)
-        .accessibilityAdjustableAction { direction in
-            guard !curvePoints.isEmpty else { return }
-            let current = selectedIndex ?? (curvePoints.count - 1)
-            switch direction {
-            case .increment:
-                selectedIndex = min(curvePoints.count - 1, current + 1)
-            case .decrement:
-                selectedIndex = max(0, current - 1)
-            @unknown default:
-                break
+        .accessibilityAdjustableAction(adjustSelection)
+    }
+
+    private func clearSelection() {
+        if reduceMotion {
+            selectedPointID = nil
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) {
+                selectedPointID = nil
             }
         }
+    }
+
+    private func adjustSelection(_ direction: AccessibilityAdjustmentDirection) {
+        guard !curvePoints.isEmpty else { return }
+        let currentIndex = curvePoints.firstIndex(where: { $0.id == selectedPointID }) ?? (curvePoints.count - 1)
+        let nextIndex: Int
+        switch direction {
+        case .increment:
+            nextIndex = min(curvePoints.count - 1, currentIndex + 1)
+        case .decrement:
+            nextIndex = max(0, currentIndex - 1)
+        @unknown default:
+            return
+        }
+        selectedPointID = curvePoints[nextIndex].id
+        selectedFraction = curvePoints.count > 1 ? Double(nextIndex) / Double(curvePoints.count - 1) : 0.5
+    }
+
+    private func pointDate(_ point: GraphPoint) -> Date {
+        Date(timeIntervalSince1970: point.date / 1000.0)
     }
 
     // Strictly shows grade + date ONLY per GradeViewer invariant.
@@ -185,7 +472,7 @@ struct GradeProgressionChart: View {
             Text(String(format: "%.2f%%", point.percent))
                 .font(.subheadline.weight(.bold).monospacedDigit())
                 .foregroundStyle(GVColors.ink)
-            Text(Date(timeIntervalSince1970: point.date / 1000.0).formatted(date: .abbreviated, time: .omitted))
+            Text(pointDate(point).formatted(date: .abbreviated, time: .omitted))
                 .font(.caption)
                 .foregroundStyle(GVColors.muted)
         }
@@ -201,13 +488,13 @@ struct GradeProgressionChart: View {
 
     private var accessibilitySummary: String {
         if let point = selectedPoint {
-            let dateStr = Date(timeIntervalSince1970: point.date / 1000.0).formatted(date: .abbreviated, time: .omitted)
+            let dateStr = pointDate(point).formatted(date: .abbreviated, time: .omitted)
             return "\(String(format: "%.2f%%", point.percent)) on \(dateStr)"
         }
         guard let first = curvePoints.first, let last = curvePoints.last else {
             return "No recent history"
         }
-        let latestDate = Date(timeIntervalSince1970: last.date / 1000.0).formatted(date: .abbreviated, time: .omitted)
+        let latestDate = pointDate(last).formatted(date: .abbreviated, time: .omitted)
         if curvePoints.count == 1 {
             return "\(String(format: "%.2f%%", last.percent)) on \(latestDate)"
         }

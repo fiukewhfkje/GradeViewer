@@ -68,6 +68,13 @@ struct CourseDetailView: View {
                 gradeHeaderCard
                 quickActionBar
 
+                if !canEditWhatIf {
+                    GVNoticeBanner(
+                        tone: .info,
+                        message: "What-If editing is unavailable because this course’s grading rules aren’t recognized."
+                    )
+                }
+
                 if let problem = projection.periodProblem {
                     GVNoticeBanner(tone: .warning, message: whatIfProblemMessage(problem))
                 }
@@ -127,7 +134,7 @@ struct CourseDetailView: View {
                     possible: nil
                 )
             }
-            .presentationDetents([.height(340)])
+            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
     }
@@ -158,7 +165,7 @@ struct CourseDetailView: View {
                         .padding(.vertical, 8)
                         .foregroundStyle(isSelected ? .white : GVColors.ink)
                         .background(
-                            isSelected ? GVColors.accentBlue : GVColors.surface,
+                            isSelected ? GVColors.accentBlueFill : GVColors.surface,
                             in: Capsule()
                         )
                         .overlay(
@@ -369,13 +376,19 @@ struct CourseDetailView: View {
         }
 
         func categoryAverage(for category: GradeCore.Category, items: [Assignment]) -> Double? {
+            guard activeCourse.method != .unknown, !category.excluded else { return nil }
+            let courseMethod: GradingMethod
+            switch category.method {
+            case .percent: courseMethod = .percent
+            case .points: courseMethod = .points
+            }
             let synthetic = SourceCourse(
                 id: activeCourse.id,
                 title: activeCourse.title,
                 term: activeCourse.term,
                 categories: [GradeCore.Category(id: category.id, name: category.name, weight: 100, method: category.method, dropLowest: category.dropLowest, excluded: false)],
                 assignments: items.filter { $0.fields["hypothetical"] != "true" },
-                method: category.method == .percent ? .percent : .points
+                method: courseMethod
             )
             let localScenario = Scenario(
                 scores: activeScenario.scores,
@@ -757,6 +770,7 @@ private struct EditAssignmentScoreSheet: View {
 
     @State private var earnedText = ""
     @State private var possibleText = ""
+    @State private var validationError: String?
 
     var body: some View {
         NavigationStack {
@@ -774,6 +788,7 @@ private struct EditAssignmentScoreSheet: View {
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
+                            .onChange(of: earnedText) { _, _ in validationError = nil }
                     }
                     HStack {
                         Text("Possible")
@@ -782,6 +797,15 @@ private struct EditAssignmentScoreSheet: View {
                             .keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
+                            .onChange(of: possibleText) { _, _ in validationError = nil }
+                    }
+                }
+
+                if let validationError {
+                    Section {
+                        Text(validationError)
+                            .font(.footnote)
+                            .foregroundStyle(GVColors.danger)
                     }
                 }
 
@@ -808,9 +832,31 @@ private struct EditAssignmentScoreSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
-                        let e = scoreInput(earnedText)
-                        let p = scoreInput(possibleText)
-                        onSave(e, p)
+                        let earnedTrimmed = earnedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let possibleTrimmed = possibleText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                        let parsedEarned: Double?
+                        if earnedTrimmed.isEmpty {
+                            parsedEarned = nil
+                        } else if let value = scoreInput(earnedTrimmed), value.isFinite {
+                            parsedEarned = value
+                        } else {
+                            validationError = "Enter a valid number for earned points, or leave blank to clear."
+                            return
+                        }
+
+                        let parsedPossible: Double?
+                        if possibleTrimmed.isEmpty {
+                            parsedPossible = nil
+                        } else if let value = scoreInput(possibleTrimmed), value.isFinite, value >= 0 {
+                            parsedPossible = value
+                        } else {
+                            validationError = "Enter a valid non-negative number for possible points, or leave blank to clear."
+                            return
+                        }
+
+                        validationError = nil
+                        onSave(parsedEarned, parsedPossible)
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -1029,7 +1075,7 @@ struct FinalCalculatorSheet: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
                                 .foregroundStyle(selected ? .white : GVColors.ink)
-                                .background(selected ? GVColors.accentBlue : GVColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .background(selected ? GVColors.accentBlueFill : GVColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .buttonStyle(.plain)
                             }
                         }

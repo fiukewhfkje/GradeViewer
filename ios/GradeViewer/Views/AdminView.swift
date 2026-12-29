@@ -151,19 +151,30 @@ struct AdminView: View {
             HStack(spacing: 10) {
                 ShareLink(
                     item: invite.url,
-                    subject: Text("GradeViewer Invite"),
-                    message: Text("Open this one-time link to set up your GradeViewer account:")
+                    subject: Text(invite.mode == .reset ? "GradeViewer Password Reset" : "GradeViewer Invite"),
+                    message: Text(
+                        invite.mode == .reset
+                            ? "Open this one-time link to reset your GradeViewer password:"
+                            : "Open this one-time link to set up your GradeViewer account:"
+                    )
                 ) {
                     Label("Share Link", systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlue)
+                .tint(GVColors.accentBlueFill)
 
                 Button {
-                    UIPasteboard.general.string = invite.url.absoluteString
+                    UIPasteboard.general.setItems(
+                        [[UIPasteboard.typeAutomatic: invite.url]],
+                        options: [
+                            .localOnly: true,
+                            .expirationDate: Date().addingTimeInterval(180)
+                        ]
+                    )
                     copiedInvite = true
                     copyTrigger += 1
                     Task {
@@ -356,9 +367,11 @@ struct AdminView: View {
             Button {
                 let targetEmail = inviteEmail
                 let targetFeatures = inviteFeatures
+                let previousToken = store.generatedInvite?.token
                 Task {
                     await store.inviteUser(email: targetEmail, features: targetFeatures)
-                    if store.adminError == nil {
+                    let createdNewInvite = store.generatedInvite.map { $0.token != previousToken } ?? false
+                    if createdNewInvite || store.adminError == nil {
                         inviteEmail = ""
                         inviteFeatures = .memberDefault
                         copiedInvite = false
@@ -370,11 +383,12 @@ struct AdminView: View {
                     Label(store.adminInviting ? "Creating invite…" : "Approve & create invite link", systemImage: "person.badge.plus")
                         .font(.subheadline.weight(.semibold))
                 }
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .tint(GVColors.accentBlue)
+            .tint(GVColors.accentBlueFill)
             .disabled(
                 store.adminInviting ||
                 inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||

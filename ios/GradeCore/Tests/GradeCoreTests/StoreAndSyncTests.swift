@@ -14,13 +14,15 @@ private final class TestWorker: URLProtocol, @unchecked Sendable {
     struct Script: Sendable {
         var pending: [Reply] = []
         var paths: [String] = []
+        var visibility: [JSONRow] = []
     }
 
     static let scripts = OSAllocatedUnfairLock(initialState: [String: Script]())
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
+    override func stopLoading() { stopped.withLock { $0 = true } }
 
     override func startLoading() {
         let url = request.url!
@@ -28,6 +30,20 @@ private final class TestWorker: URLProtocol, @unchecked Sendable {
         let reply = Self.scripts.withLock { scripts -> Reply? in
             let host = url.host!
             scripts[host]?.paths.append(path)
+            if path == "course-visibility" {
+                var data = request.httpBody ?? Data()
+                if let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var bytes = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let n = stream.read(&bytes, maxLength: bytes.count)
+                        guard n > 0 else { break }
+                        data.append(contentsOf: bytes.prefix(n))
+                    }
+                }
+                scripts[host]?.visibility.append((try? JSONDecoder().decode(JSONRow.self, from: data)) ?? [:])
+            }
             guard scripts[host]?.pending.first?.path == path else { return nil }
             return scripts[host]?.pending.removeFirst()
         }
@@ -47,6 +63,11 @@ private final class TestWorker: URLProtocol, @unchecked Sendable {
     }
 
     private func respond(_ reply: Reply, url: URL) {
+        guard !stopped.withLock({ $0 }) else { return }
+        if reply.status == 0 {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         let path = reply.path
         var headers = ["Content-Type": "application/json"]
         if path == "auth/login" || path == "auth/invite/accept" {
@@ -74,13 +95,13 @@ private struct Fixture {
         HostedStatus(authenticated: true, connected: true, schoologyConnected: true, user: user, account: "sample")
     }
 
-    init() {
+    init(tokens: any SessionTokenStoring = InMemorySessionStore()) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [TestWorker.self]
         config.httpCookieStorage = nil
         config.urlCache = nil
         session = URLSession(configuration: config)
-        let api = HostedAPIClient(baseURL: URL(string: "https://" + host)!, tokenStore: InMemorySessionStore(), session: session)
+        let api = HostedAPIClient(baseURL: URL(string: "https://" + host)!, tokenStore: tokens, session: session)
         store = GradeViewerStore(api: api, repository: LocalRepository(rootDirectory: root))
         TestWorker.scripts.withLock { [host] in $0[host] = .init() }
     }
@@ -144,6 +165,14 @@ private struct Fixture {
             initial: refresh.schoology, expectedGeneration: generation).state
     }
 
+    func waitForRequest(_ path: String, count: Int = 1) async throws {
+        for _ in 0..<200 {
+            if paths.filter({ $0 == path }).count >= count { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("Request did not start")
+    }
+
     func waitForPersistence() async throws {
         let expected = store.saved.scenarios
         for _ in 0..<200 {
@@ -152,6 +181,21 @@ private struct Fixture {
         }
         XCTFail("Scenario changes did not reach local storage")
     }
+}
+
+private final class FailingDeletionStore: SessionTokenStoring {
+    let tokens = InMemorySessionStore()
+    func loadToken(for origin: String) -> String? { tokens.loadToken(for: origin) }
+    func saveToken(_ token: String, for origin: String) { tokens.saveToken(token, for: origin) }
+    func deleteToken(for origin: String) throws { throw RepositoryError.storageFailed }
+}
+
+private actor ReplyGate {
+    var released = false
+    func wait() async {
+        while !released { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+    func release() { released = true }
 }
 
 @MainActor
@@ -421,5 +465,355 @@ final class StoreAndSyncTests: XCTestCase {
         XCTAssertNil(receipt)
         XCTAssertNil(f.store.refreshRetry)
         XCTAssertNil(f.store.cooldownUntil)
+    }
+
+    func testVisibilitySendsSectionAndMergesLocalEdits() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        let g = try Golden.load()
+        let course = g.engine.courses[0]
+        var remote = f.status
+        remote.schoologyVisibility = .init(account: g.account, scope: "scope", revision: 1, hidden: [])
+        try f.reply("auth/login", VerifyCodeResponse(user: f.user, sessionExpires: 4e12))
+        try f.reply("refresh/start", RefreshStart(status: remote, schoology: .failure(error: "providerUnavailable", status: 503, retryAfter: nil)))
+        await f.store.login(email: f.user.email, password: "fixture")
+        let key = physicalKey(course)
+        let gate = ReplyGate()
+        try f.reply("course-visibility", SchoologyVisibility(account: g.account, scope: "scope", revision: 2, hidden: [key])) {
+            await gate.wait()
+        }
+        let hide = Task { await f.store.setCourseHidden(course, hidden: true) }
+        try await f.waitForRequest("course-visibility")
+        f.store.enableGpa(policy: .dublin)
+        f.store.setWhatIfScore(courseID: course.id, assignmentID: "a", earned: 2, possible: 4)
+        try await f.waitForPersistence()
+        await gate.release()
+        await hide.value
+        let body = TestWorker.scripts.withLock { $0[f.host]?.visibility.first }
+        XCTAssertEqual(body, ["section": .string(key), "hidden": true, "account": .string(g.account), "scope": "scope"])
+        let saved = try await f.repo.load(userId: f.uid)
+        XCTAssertEqual(saved.hiddenSchoology, [key])
+        XCTAssertEqual(saved.scenarios[course.id]?.scores["a"], 2)
+        XCTAssertNotNil(saved.gpa)
+    }
+
+    func testCookieOnlyBootstrapAndRevocation() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try f.signIn()
+        _ = try await f.store.api.login(email: f.user.email, password: "fixture")
+        await f.store.bootstrap()
+        XCTAssertEqual(f.store.user, f.user)
+        try f.reply("refresh/start", ["error": "signInRequired"], status: 401)
+        await f.store.handleForeground()
+        let locked = try await f.repo.loadAccessReceipt(userId: f.uid)
+        let last = try await f.repo.lastUserId()
+        XCTAssertTrue(locked?.locked == true)
+        XCTAssertNil(last)
+        XCTAssertEqual(f.store.phase, .signedOut)
+        try f.reply("status", JSONRow(), status: 0)
+        await f.store.bootstrap()
+        XCTAssertNil(f.store.user)
+    }
+
+    func testDelayedRefreshCannotUndoOfflineLogoutOrAccountSwitch() async throws {
+        for switchAccount in [true, false] {
+            let f = Fixture()
+            defer { f.close() }
+            try await f.login()
+            let gate = ReplyGate()
+            try f.reply("refresh/start", RefreshStart(status: f.status)) { await gate.wait() }
+            let refresh = Task { await f.store.refresh(manual: true) }
+            try await f.waitForRequest("refresh/start", count: 2)
+            var other = f.user
+            other.id = "u_other"
+            if switchAccount {
+                var remote = f.status
+                remote.user = other
+                remote.schoologyConnected = false
+                try f.reply("auth/login", VerifyCodeResponse(user: other, sessionExpires: 4e12))
+                try f.reply("refresh/start", RefreshStart(status: remote))
+                await f.store.login(email: other.email, password: "fixture")
+            } else {
+                try f.reply("auth/logout-all", JSONRow(), status: 0)
+                do { try await f.store.logout(allDevices: true); XCTFail("Expected network failure") }
+                catch { XCTAssertTrue(isOffline(error)) }
+                let token = await f.store.api.hasSessionToken()
+                XCTAssertFalse(token)
+            }
+            await gate.release()
+            await refresh.value
+            XCTAssertEqual(f.store.user, switchAccount ? other : nil)
+            let old = try await f.repo.loadAccessReceipt(userId: f.uid)
+            let last = try await f.repo.lastUserId()
+            XCTAssertEqual(old?.locked, true)
+            XCTAssertEqual(last, switchAccount ? other.id : nil)
+        }
+    }
+
+    func testCampusDeselectionStaleAndMalformedSnapshots() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        let g = try Golden.load()
+        var state = try await f.repo.save(.init(account: g.account), userId: f.uid)
+        var portal = PortalStatus(connected: true, needsReconnect: false, selected: g.campus.selected ?? [])
+        let courses = g.campus.courses
+        let fetched = try XCTUnwrap(courses.first?.fetched)
+        func apply(_ payload: PortalSnapshot) async throws -> SavedState {
+            try await f.sync.refreshPortal(userId: f.uid, previous: state, status: portal, provider: .campus,
+                prefetched: .ok(value: payload, generation: nil))
+        }
+        state = try await apply(.init(account: g.account, courses: courses))
+        let original = state.courses
+        XCTAssertFalse(original.flatMap(\.history).isEmpty)
+        portal.selected = []
+        state = try await apply(.init(account: g.account, courses: [], fetched: fetched + 1))
+        XCTAssertEqual(state.courses, original)
+        XCTAssertTrue(workspaceCourses(state).isEmpty)
+        portal.selected = g.campus.selected ?? []
+        let stale = try await apply(.init(account: g.account, courses: [], fetched: fetched))
+        XCTAssertEqual(stale, state)
+        var malformed = courses
+        malformed[0].fields["provider"] = "carmen"
+        for invalid in [PortalSnapshot(account: g.account, courses: []), .init(account: g.account, courses: malformed)] {
+            do { _ = try await apply(invalid); XCTFail("Invalid snapshot accepted") }
+            catch let error as RequestError { XCTAssertEqual(error.code, "invalidResponse") }
+        }
+        state = try await apply(.init(account: g.account, courses: [], fetched: fetched + 2))
+        XCTAssertTrue(state.courses.isEmpty)
+        let older = try await apply(.init(account: g.account, courses: courses))
+        XCTAssertTrue(older.courses.isEmpty)
+    }
+
+    func testDisabledCachedProvidersAndRemoteReset() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        let g = try Golden.load()
+        var member = f.user
+        member.features.campus = false
+        let courses = [g.engine.courses[0], Course(source: g.campus.courses[0]), Course(source: g.canvas[0].courses[0])]
+        try await f.repo.save(.init(primaryLms: .carmen, account: g.account, courses: courses), userId: f.uid)
+        try await f.repo.saveAppearance(.init(theme: .dark), userId: f.uid)
+        try await f.repo.saveAccessReceipt(.init(userId: f.uid, user: member, expires: 4e12), userId: f.uid)
+        try await f.repo.setLastUserId(f.uid)
+        try f.reply("refresh/start", JSONRow(), status: 0)
+        await f.store.bootstrap()
+        XCTAssertEqual(f.store.workspace, [courses[0]])
+        XCTAssertEqual(f.store.saved.courses, courses)
+        XCTAssertEqual(f.store.activeGpaPolicy, .dublin)
+        XCTAssertEqual(f.store.appearance.theme, .dark)
+        var remote = f.status
+        remote.resetId = "remote-reset"
+        remote.schoologyConnected = false
+        remote.account = nil
+        try f.reply("refresh/start", RefreshStart(status: remote))
+        await f.store.handleForeground()
+        XCTAssertEqual(f.store.appearance, .init())
+        XCTAssertEqual(f.store.saved, .empty())
+        let reopened = try await f.repo.loadAccessReceipt(userId: f.uid)
+        let last = try await f.repo.lastUserId()
+        XCTAssertEqual(reopened?.locked, false)
+        XCTAssertEqual(last, f.uid)
+    }
+
+    func testRestoredRetryBlocksManualAndStopsOnNetworkFailure() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try await f.login()
+        let now = Date().timeIntervalSince1970 * 1000
+        try await f.repo.planRetry(userId: f.uid, account: "sample", retryAfter: 1, now: now - 5400)
+        let reopened = GradeViewerStore(api: f.store.api, repository: f.repo)
+        try f.reply("status", f.status)
+        try f.reply("status", f.status)
+        try f.reply("refresh/start", JSONRow(), status: 0)
+        await reopened.bootstrap()
+        await reopened.refresh(manual: true)
+        XCTAssertEqual(reopened.refreshRetry?.phase, .waiting)
+        for _ in 0..<200 where reopened.refreshRetry?.phase != .failed {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let retry = try await f.repo.loadRefreshRetry(userId: f.uid)
+        XCTAssertEqual(retry?.phase, .failed)
+        XCTAssertEqual(f.paths.suffix(3), ["status", "status", "refresh/start"])
+        try f.reply("schoology/disconnect", OkResponse())
+        var remote = f.status
+        remote.schoologyConnected = false
+        try f.reply("status", remote)
+        try await reopened.disconnectSchoology()
+        let cleared = try await f.repo.loadRefreshRetry(userId: f.uid)
+        XCTAssertNil(cleared)
+    }
+
+    func testBackupConflictsBlockAndNonConflictRestores() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try await f.login()
+        var payload = try Golden.load().payload
+        payload.credentials = .init(schoology: .init(key: "fixture", secret: "fixture"))
+        let raw = try encryptMigrationBackup(payload, passphrase: "fixture")
+        let before = f.store.saved
+        let conflict = "disconnectBeforeSwitchingAccounts"
+        try f.reply("account/import-backup", ["error": conflict], status: 409)
+        try f.reply("account/import-backup", ImportBackupResponse(revision: "one", schoology: .init(status: "failed", error: conflict),
+            visibility: .init(status: "none", count: 0), campus: .init(status: "none"), carmen: .init(status: "none")))
+        for _ in 0..<2 {
+            do { _ = try await f.store.importGvpack(rawText: raw, passphrase: "fixture"); XCTFail("Conflict accepted") }
+            catch let error as RequestError { XCTAssertEqual(error.code, conflict) }
+            let stored = try await f.repo.load(userId: f.uid)
+            XCTAssertEqual(stored, before)
+        }
+        try f.reply("account/import-backup", ["error": "backupTooLarge"], status: 413)
+        try f.reply("status", f.status)
+        let rows = try await f.store.importGvpack(rawText: raw, passphrase: "fixture")
+        XCTAssertTrue(rows.contains { $0.tone == .warn && $0.text.contains("Reconnect") })
+        XCTAssertEqual(f.store.saved.courses, payload.local?.saved?.courses)
+    }
+
+    func testOriginValidationRejectedCookieAndRoundTrip() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try f.reply("auth/login", ["error": "invalidPassword"], status: 403)
+        await f.store.login(email: f.user.email, password: "fixture")
+        let token = await f.store.api.hasSessionToken()
+        XCTAssertFalse(token)
+        try await f.login()
+        do { try await f.store.updateServerURL("http://untrusted.invalid"); XCTFail("Invalid origin accepted") }
+        catch let error as RequestError { XCTAssertEqual(error.code, "originRejected") }
+        let stored = try await f.repo.serverURLOverride()
+        XCTAssertNil(stored)
+        XCTAssertEqual(f.store.user, f.user)
+        let gate = ReplyGate()
+        try f.reply("auth/login", VerifyCodeResponse(user: f.user, sessionExpires: 4e12)) { await gate.wait() }
+        let pending = Task { try await f.store.api.login(email: f.user.email, password: "fixture") }
+        try await f.waitForRequest("auth/login", count: 3)
+        try await f.store.updateServerURL("https://other.invalid")
+        try await f.store.api.setBaseURL(URL(string: "https://" + f.host)!)
+        await gate.release()
+        do { _ = try await pending.value; XCTFail("Stale cookie accepted") }
+        catch let error as RequestError { XCTAssertEqual(error.code, "accountChanged") }
+        let oldToken = await f.store.api.hasSessionToken()
+        XCTAssertFalse(oldToken)
+    }
+
+    func testDistinctScopeQueuesAndEqualScopeCoalesces() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try await f.login()
+        let gate = ReplyGate()
+        var remote = f.status
+        remote.schoologyConnected = false
+        try f.reply("refresh/start", RefreshStart(status: remote)) { await gate.wait() }
+        try f.reply("refresh/start", RefreshStart(status: remote))
+        let first = Task { await f.store.refresh(manual: false, scope: .schoologyOnly) }
+        try await f.waitForRequest("refresh/start", count: 2)
+        let duplicate = Task { await f.store.refresh(manual: false, scope: .schoologyOnly) }
+        let campus = Task { await f.store.refresh(manual: false, scope: .campus) }
+        await Task.yield()
+        await gate.release()
+        await first.value
+        await duplicate.value
+        await campus.value
+        XCTAssertEqual(f.paths.filter { $0 == "refresh/start" }.count, 3)
+        XCTAssertFalse(f.store.isSyncing)
+    }
+
+    func testPermissionDowngradeDiscardsLateAdminFailure() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        var admin = f.user
+        admin.features.admin = true
+        var remote = f.status
+        remote.user = admin
+        remote.schoologyConnected = false
+        try f.reply("auth/login", VerifyCodeResponse(user: admin, sessionExpires: 4e12))
+        try f.reply("refresh/start", RefreshStart(status: remote))
+        await f.store.login(email: admin.email, password: "fixture")
+        let gate = ReplyGate()
+        try f.reply("admin/overview", ["error": "adminRequired"], status: 403) { await gate.wait() }
+        let loading = Task { await f.store.loadAdminOverview() }
+        try await f.waitForRequest("admin/overview")
+        remote.user = f.user
+        try f.reply("refresh/start", RefreshStart(status: remote))
+        await f.store.refresh(manual: false)
+        await gate.release()
+        await loading.value
+        XCTAssertFalse(f.store.features.admin)
+        XCTAssertFalse(f.store.adminLoading)
+        XCTAssertNil(f.store.adminError)
+        XCTAssertNil(f.store.adminOverview)
+    }
+
+    func testLeanLocalEditsPreserveMetadataAndNewObservations() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try await f.login()
+        let g = try Golden.load()
+        let state = try await f.scan(g.schoology[0].input, id: "new-observation")
+        let course = try XCTUnwrap(state.courses.first)
+        let lean = try await f.repo.loadActive(userId: f.uid)
+        try await f.repo.save(lean, userId: f.uid)
+        f.store.setWhatIfScore(courseID: course.id, assignmentID: "one", earned: 2, possible: 3)
+        f.store.enableGpa(policy: .dublin)
+        f.store.updateGpaSettings(policy: .dublin) { $0.courses["one"] = .init(credits: 2) }
+        f.store.updateAppearance { $0.theme = .dark }
+        f.store.updateAppearance { $0.gradeOrder = .letter }
+        f.store.setWhatIfScore(courseID: course.id, assignmentID: "two", earned: 1, possible: 3)
+        try await f.waitForPersistence()
+        let latest = try await f.repo.load(userId: f.uid)
+        let appearance = try await f.repo.loadAppearance(userId: f.uid)
+        XCTAssertEqual(latest.courses, state.courses)
+        XCTAssertEqual(latest.metadata, state.metadata)
+        XCTAssertEqual(latest.gpa?.courses["one"]?.credits, 2)
+        XCTAssertEqual(latest.scenarios[course.id]?.scores.count, 2)
+        XCTAssertEqual(appearance, .init(theme: .dark, gradeOrder: .letter))
+    }
+
+    func testServerCooldownPreventsFallbackAndManualScan() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        var remote = f.status
+        remote.refreshAvailableAt = Date().timeIntervalSince1970 * 1000 + 60_000
+        try f.reply("auth/login", VerifyCodeResponse(user: f.user, sessionExpires: 4e12))
+        try f.reply("refresh/start", RefreshStart(status: remote))
+        try f.reply("status", remote)
+        await f.store.login(email: f.user.email, password: "fixture")
+        await f.store.refresh(manual: true)
+        XCTAssertEqual(f.paths, ["auth/login", "refresh/start", "status"])
+        XCTAssertNotNil(f.store.cooldownUntil)
+    }
+
+    func testFailedKeychainCleanupBlocksCookieOnlyReopen() async throws {
+        let f = Fixture(tokens: FailingDeletionStore())
+        defer { f.close() }
+        try await f.login()
+        try f.reply("auth/logout", JSONRow(), status: 0)
+        do { try await f.store.logout(); XCTFail("Local cleanup failure was hidden") }
+        catch let error as RepositoryError { XCTAssertEqual(error, .storageFailed) }
+        XCTAssertNotNil(f.store.authError)
+        let reopened = GradeViewerStore(api: f.store.api, repository: f.repo)
+        await reopened.bootstrap()
+        XCTAssertEqual(reopened.phase, .signedOut)
+        XCTAssertNil(reopened.user)
+        XCTAssertNotNil(reopened.authError)
+        XCTAssertEqual(f.paths.last, "auth/logout")
+    }
+
+    func testRepositoryGenerationRejectsDelayedRefresh() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try await f.login()
+        let gate = ReplyGate()
+        try f.reply("refresh/start", RefreshStart(status: f.status)) { await gate.wait() }
+        let refresh = Task { await f.store.refresh(manual: false) }
+        try await f.waitForRequest("refresh/start", count: 2)
+        try await f.repo.lockAccess(userId: f.uid)
+        await gate.release()
+        await refresh.value
+        let receipt = try await f.repo.loadAccessReceipt(userId: f.uid)
+        let last = try await f.repo.lastUserId()
+        XCTAssertEqual(receipt?.locked, true)
+        XCTAssertNil(last)
+        XCTAssertFalse(f.store.isSyncing)
+        XCTAssertNil(f.store.lastSyncedAt)
     }
 }

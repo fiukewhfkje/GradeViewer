@@ -165,11 +165,12 @@ struct GpaOverviewSheet: View {
             } label: {
                 Text(isOsu ? "Use Ohio State GPA scale" : "Use Dublin GPA scale")
                     .font(.headline)
+                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .tint(GVColors.accentBlue)
+            .tint(GVColors.accentBlueFill)
         }
         .gvCard(padding: 18)
     }
@@ -313,6 +314,7 @@ private struct GpaEditCoursesView: View {
 
     @State private var weighting: GpaWeighting
     @State private var overrides: [String: GpaCourseSettings]
+    @State private var creditDrafts: [String: String]
 
     private var isOsu: Bool { policy == .osu }
 
@@ -339,6 +341,13 @@ private struct GpaEditCoursesView: View {
         self.onDone = onDone
         _weighting = State(initialValue: initialSettings.weighting)
         _overrides = State(initialValue: initialSettings.courses)
+        var drafts: [String: String] = [:]
+        for (key, entry) in initialSettings.courses {
+            if let credits = entry.credits {
+                drafts[key] = formatDecimal(credits, maxFractionDigits: 3)
+            }
+        }
+        _creditDrafts = State(initialValue: drafts)
     }
 
     var body: some View {
@@ -385,19 +394,38 @@ private struct GpaEditCoursesView: View {
                     }
 
                     if weighting == .credits && !excluded {
-                        HStack {
-                            Text("Semester credits")
-                            Spacer()
-                            TextField("e.g. 0.5", text: Binding(
-                                get: { current.credits.map { formatDecimal($0, maxFractionDigits: 3) } ?? "" },
-                                set: { text in
-                                    let parsed = scoreInput(text)
-                                    updateCourse(row.key) { $0.credits = validSemesterCredits(parsed) ? parsed : nil }
+                        let draftBinding = Binding<String>(
+                            get: { creditDrafts[row.key] ?? "" },
+                            set: { text in
+                                creditDrafts[row.key] = text
+                                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if trimmed.isEmpty {
+                                    updateCourse(row.key) { $0.credits = nil }
+                                } else {
+                                    let parsed = scoreInput(trimmed)
+                                    if validSemesterCredits(parsed) {
+                                        updateCourse(row.key) { $0.credits = parsed }
+                                    } else {
+                                        updateCourse(row.key) { $0.credits = nil }
+                                    }
                                 }
-                            ))
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
+                            }
+                        )
+                        VStack(alignment: .trailing, spacing: 4) {
+                            HStack {
+                                Text("Semester credits")
+                                Spacer()
+                                TextField("e.g. 0.5", text: draftBinding)
+                                    .keyboardType(.decimalPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .monospacedDigit()
+                            }
+                            let trimmed = (creditDrafts[row.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty, trimmed != "0", !trimmed.hasSuffix("."), !validSemesterCredits(scoreInput(trimmed)) {
+                                Text("Enter a valid credit value greater than 0.")
+                                    .font(.caption)
+                                    .foregroundStyle(GVColors.warning)
+                            }
                         }
                     }
                 }

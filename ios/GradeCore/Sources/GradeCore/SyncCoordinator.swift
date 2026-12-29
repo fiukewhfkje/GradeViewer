@@ -166,23 +166,22 @@ public struct SyncCoordinator: Sendable {
         }
         body["includeCampus"] = .bool(provider == "schoology" && scope != .schoologyOnly)
 
-        let gen: Int
-        if let expectedGeneration {
-            gen = expectedGeneration
-        } else {
-            gen = try await repository.generation(userId: userId)
+        var generation = expectedGeneration
+        if !userId.isEmpty, generation == nil {
+            generation = try await repository.generation(userId: userId)
         }
-
+        let started: RefreshStart
         do {
-            let started = try await api.refreshStart(body: body)
-            return (started, gen)
+            started = try await api.refreshStart(body: body)
         } catch let error as RequestError {
-            let fallback = error.status == 404 || error.status == 405 ||
-                error.code == "signInRequired" || error.code == "featureDisabled"
-            guard fallback else { throw error }
-            let status = try await api.status()
-            return (RefreshStart(status: status), gen)
+            let fallback = error.status == 404 || error.status == 405 || error.code == "featureDisabled"
+            guard fallback, !error.sessionRejected else { throw error }
+            started = RefreshStart(status: try await api.status())
         }
+        if started.status.authenticated, let id = started.status.user?.id, !id.isEmpty, id != userId {
+            generation = try await repository.generation(userId: id)
+        }
+        return (started, generation ?? 0)
     }
 
     public func recoverPendingIfCommitted(
@@ -215,11 +214,11 @@ public struct SyncCoordinator: Sendable {
     public func synchronizeVisibility(
         userId: String,
         local: SavedState,
-        status: HostedStatus
+        status: HostedStatus, expectedGeneration: Int? = nil
     ) async throws -> SavedState {
         guard status.authenticated,
               var remote = status.schoologyVisibility,
-              local.account == status.account else {
+              let account = local.account, account == status.account else {
             return local
         }
         if let existing = local.schoologyVisibility,
@@ -228,6 +227,9 @@ public struct SyncCoordinator: Sendable {
             return local
         }
 
+        let generation: Int
+        if let expectedGeneration { generation = expectedGeneration }
+        else { generation = try await repository.generation(userId: userId) }
         if local.schoologyVisibility == nil,
            let legacyHidden = local.hiddenSchoology,
            !legacyHidden.isEmpty {
@@ -239,34 +241,30 @@ public struct SyncCoordinator: Sendable {
                     }
                     .map(physicalKey)
             ))
-            if !legacy.isEmpty {
+            guard legacy.count <= 512 else { throw RequestError(code: "visibilityLimit") }
+            let sections = legacy.sorted()
+            for start in stride(from: 0, to: sections.count, by: 64) {
+                try Task.checkCancellation()
                 remote = try await api.updateCourseVisibility(body: [
                     "account": .string(remote.account),
                     "scope": .string(remote.scope),
-                    "import": .array(legacy.map(JSONValue.string)),
+                    "import": .array(sections[start...].prefix(64).map(JSONValue.string)),
                 ])
             }
         }
 
-        return try await mergeVisibility(userId: userId, account: local.account!, remote: remote)
+        return try await mergeVisibility(userId: userId, account: account, remote: remote, expectedGeneration: generation)
     }
 
     public func mergeVisibility(
         userId: String,
         account: String,
-        remote: SchoologyVisibility
+        remote: SchoologyVisibility, expectedGeneration: Int? = nil
     ) async throws -> SavedState {
-        let gen = try await repository.generation(userId: userId)
-        let current = try await repository.load(userId: userId)
-        guard current.account == account else { return current }
-        let updated = withVisibility(current, remote: remote)
-        guard updated != current else { return current }
-        return try await repository.save(
-            updated,
-            userId: userId,
-            expectedGeneration: gen,
-            clearVisibility: true
-        )
+        let gen: Int
+        if let expectedGeneration { gen = expectedGeneration }
+        else { gen = try await repository.generation(userId: userId) }
+        return try await repository.mergeVisibility(userId: userId, generation: gen, account: account, remote: remote)
     }
 
     public func readSnapshotWithCooldown(
@@ -280,6 +278,7 @@ public struct SyncCoordinator: Sendable {
     ) async throws -> SnapshotSyncResult {
         let startGeneration: Int
         if case .ok(_, let gen?) = initial {
+            if let expectedGeneration, gen != expectedGeneration { throw RepositoryError.accountChanged }
             startGeneration = gen
         } else if let expectedGeneration {
             startGeneration = expectedGeneration
@@ -506,6 +505,8 @@ public struct SyncCoordinator: Sendable {
                         ?? (grades.count == 1 ? grades[0] : nil)
                     if match == nil && !grades.isEmpty { throw RequestError(code: "malformed") }
                     batches.append((id: id, match: match))
+                } catch let error as RequestError where error.sessionRejected {
+                    throw error
                 } catch {
                     gradeFailures.append((id: id, error: error))
                 }
@@ -558,6 +559,8 @@ public struct SyncCoordinator: Sendable {
                     didNetworkCall = true
                     try await api.scanReuse(scan: scan, sections: slice)
                     slice.forEach { reused.insert($0) }
+                } catch let error as RequestError where error.sessionRejected || error.code == "rateLimited" {
+                    throw error
                 } catch {}
                 offset = end
             }
@@ -653,7 +656,9 @@ public struct SyncCoordinator: Sendable {
                 .filter(\.needsScales)
                 .map { ScanJob(resource: "scales", section: $0.enrollment) }
             if !scaleJobs.isEmpty {
-                try? await preload(scaleJobs)
+                do { try await preload(scaleJobs) }
+                catch let error as RequestError where error.sessionRejected || error.code == "rateLimited" { throw error }
+                catch {}
             }
 
             var sources: [SourceCourse] = []
@@ -676,6 +681,8 @@ public struct SyncCoordinator: Sendable {
                         parsedEntries[idx].payload.scales = scales
                         metadata[parsedEntries[idx].enrollment]?.payload.scales = scales
                         parsedEntries[idx].courses = try parseSection(parsedEntries[idx].payload)
+                    } catch let error as RequestError where error.sessionRejected || error.code == "rateLimited" {
+                        throw error
                     } catch {
                         let nowCheck = Date().timeIntervalSince1970 * 1000
                         for cIdx in parsedEntries[idx].courses.indices {
@@ -772,7 +779,7 @@ public struct SyncCoordinator: Sendable {
                             try await preload(uniqueLookups.map {
                                 ScanJob(resource: "assignment", section: enrollment, extra: $0)
                             })
-                        } catch let error as RequestError where error.code == "rateLimited" {
+                        } catch let error as RequestError where error.sessionRejected || error.code == "rateLimited" {
                             throw error
                         } catch {}
 
@@ -782,7 +789,7 @@ public struct SyncCoordinator: Sendable {
                             if !hasTitle(a), let aid = a.fields["assignment_id"], queried.insert(aid).inserted {
                                 do {
                                     applyItems(try await read("assignment", section: enrollment, extra: aid, optional: true))
-                                } catch let error as RequestError where error.code == "rateLimited" {
+                                } catch let error as RequestError where error.sessionRejected || error.code == "rateLimited" {
                                     throw error
                                 } catch {}
                             }
@@ -904,7 +911,9 @@ public struct SyncCoordinator: Sendable {
         } catch {
             if !preservePending {
                 try? await repository.cancelPending(scan: scan, userId: userId)
-                _ = try? await api.scanCancel(scan: scan)
+                if !Task.isCancelled, (error as? RequestError)?.sessionRejected != true {
+                    _ = try? await api.scanCancel(scan: scan)
+                }
             }
             throw error
         }
@@ -918,81 +927,81 @@ public struct SyncCoordinator: Sendable {
         scan: String?,
         metadataUnchanged: Bool
     ) async throws -> SavedState {
-        let current = try await repository.loadActive(userId: userId)
-        var next = nextInput
+        let saved = try await repository.mutateSnapshot(
+            userId: userId, generation: expectedGeneration, clearVisibility: providerSchoologyAccount == nil
+        ) { current in
+            var next = nextInput
 
-        if current.account == nextInput.account {
-            let local = schoologyState(current, schoologyAccount: providerSchoologyAccount)
-            var existingMap: [String: Course] = [:]
-            for c in (local.archivedSchoology ?? []) + local.courses.filter(isSchoology) {
-                existingMap[c.id] = c
-            }
-            let incomingIDs = Set(nextInput.courses.filter(isSchoology).map(\.id))
-
-            var archived: [Course] = []
-            if let student = providerSchoologyAccount {
-                for c in existingMap.values where !incomingIDs.contains(c.id) {
-                    if let uid = c.fields["user_id"], uid != student { continue }
-                    var copy = c
-                    copy.fields["user_id"] = student
-                    archived.append(copy)
+            if current.account == nextInput.account {
+                let local = schoologyState(current, schoologyAccount: providerSchoologyAccount)
+                var existingMap: [String: Course] = [:]
+                for c in (local.archivedSchoology ?? []) + local.courses.filter(isSchoology) {
+                    existingMap[c.id] = c
                 }
-            }
+                let incomingIDs = Set(nextInput.courses.filter(isSchoology).map(\.id))
 
-            var scenarios = local.scenarios
-            let remappedSchoology: [Course] = nextInput.courses.filter(isSchoology).map { c in
-                guard let old = existingMap[c.id] else { return c }
-                let aliases = aliasRemap(old, next: c)
-                var updated = c
-                updated.order = old.order
-                if aliases.isEmpty {
-                    updated.removed = old.removed
-                    return updated
-                }
-                func remapIDs(_ ids: [String]) -> [String] {
-                    var seen = Set<String>()
-                    return ids.compactMap { id in
-                        let mapped = aliases[id] ?? id
-                        return seen.insert(mapped).inserted ? mapped : nil
+                var archived: [Course] = []
+                if let student = providerSchoologyAccount {
+                    for c in existingMap.values where !incomingIDs.contains(c.id) {
+                        if let uid = c.fields["user_id"], uid != student { continue }
+                        var copy = c
+                        copy.fields["user_id"] = student
+                        archived.append(copy)
                     }
                 }
-                func remapScores(_ scores: [String: Double]) -> [String: Double] {
-                    var result = scores
-                    for (legacy, target) in aliases {
-                        if let val = result.removeValue(forKey: legacy), result[target] == nil {
-                            result[target] = val
+
+                var scenarios = local.scenarios
+                let remappedSchoology: [Course] = nextInput.courses.filter(isSchoology).map { c in
+                    guard let old = existingMap[c.id] else { return c }
+                    let aliases = aliasRemap(old, next: c)
+                    var updated = c
+                    updated.order = old.order
+                    if aliases.isEmpty {
+                        updated.removed = old.removed
+                        return updated
+                    }
+                    func remapIDs(_ ids: [String]) -> [String] {
+                        var seen = Set<String>()
+                        return ids.compactMap { id in
+                            let mapped = aliases[id] ?? id
+                            return seen.insert(mapped).inserted ? mapped : nil
                         }
                     }
-                    return result
-                }
-                if var scenario = scenarios[c.id] {
-                    scenario.scores = remapScores(scenario.scores)
-                    if let pp = scenario.possiblePoints {
-                        scenario.possiblePoints = remapScores(pp)
+                    func remapScores(_ scores: [String: Double]) -> [String: Double] {
+                        var result = scores
+                        for (legacy, target) in aliases {
+                            if let val = result.removeValue(forKey: legacy), result[target] == nil {
+                                result[target] = val
+                            }
+                        }
+                        return result
                     }
-                    scenario.ignored = remapIDs(scenario.ignored)
-                    scenarios[c.id] = scenario
+                    if var scenario = scenarios[c.id] {
+                        scenario.scores = remapScores(scenario.scores)
+                        if let pp = scenario.possiblePoints {
+                            scenario.possiblePoints = remapScores(pp)
+                        }
+                        scenario.ignored = remapIDs(scenario.ignored)
+                        scenarios[c.id] = scenario
+                    }
+                    updated.removed = remapIDs(old.removed)
+                    return updated
                 }
-                updated.removed = remapIDs(old.removed)
-                return updated
+
+                next.archivedSchoology = archived.isEmpty ? nil : archived.sorted(by: courseOrder)
+                next.courses = (remappedSchoology + local.courses.filter { !isSchoology($0) }).sorted(by: courseOrder)
+                next.scenarios = scenarios
+                next.portalFetches = local.portalFetches
+                next.campusSelected = local.campusSelected
+                next.primaryLms = local.primaryLms
+                next.gpa = local.gpa
+                next.carmenGpa = local.carmenGpa
+                next.hiddenSchoology = local.hiddenSchoology
+                next.schoologyVisibility = local.schoologyVisibility
             }
 
-            next.archivedSchoology = archived.isEmpty ? nil : archived.sorted(by: courseOrder)
-            next.courses = (remappedSchoology + local.courses.filter { !isSchoology($0) }).sorted(by: courseOrder)
-            next.scenarios = scenarios
-            next.primaryLms = local.primaryLms
-            next.gpa = local.gpa
-            next.carmenGpa = local.carmenGpa
-            next.hiddenSchoology = local.hiddenSchoology
-            next.schoologyVisibility = local.schoologyVisibility
+            return next
         }
-
-        let saved = try await repository.save(
-            next,
-            userId: userId,
-            expectedGeneration: expectedGeneration,
-            clearVisibility: providerSchoologyAccount == nil
-        )
         if let scan {
             try? await repository.cancelPending(scan: scan, userId: userId)
         }
@@ -1007,12 +1016,13 @@ public struct SyncCoordinator: Sendable {
         prefetched: ApiResult<PortalSnapshot>? = nil,
         expectedGeneration: Int? = nil
     ) async throws -> SavedState {
-        guard let status else { return previous }
+        guard let status, status.selected.allSatisfy({ !$0.isEmpty }) else { return previous }
         if !status.connected && status.needsReconnect {
             return previous
         }
         let gen: Int
         if case .ok(_, let g?) = prefetched {
+            if let expectedGeneration, g != expectedGeneration { throw RepositoryError.accountChanged }
             gen = g
         } else if let expectedGeneration {
             gen = expectedGeneration
@@ -1022,6 +1032,7 @@ public struct SyncCoordinator: Sendable {
 
         var courses: [SourceCourse] = []
         var providerAccount: String?
+        var timestamp: Double?
         if status.connected {
             let snapshot: PortalSnapshot
             if let prefetched {
@@ -1029,7 +1040,15 @@ public struct SyncCoordinator: Sendable {
             } else {
                 snapshot = try await api.portalSnapshot(provider)
             }
-            guard !snapshot.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            timestamp = snapshot.fetched ?? snapshot.courses.first?.fetched
+            guard !snapshot.account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  timestamp?.isFinite == true,
+                  snapshot.courses.allSatisfy({ course in
+                      course.id.hasPrefix(provider.rawValue + ":" + snapshot.account + ":") &&
+                      course.fields["provider"] == provider.rawValue &&
+                      course.fields["provider_account"] == snapshot.account &&
+                      course.fetched.isFinite && (snapshot.fetched == nil || course.fetched == snapshot.fetched)
+                  }) else {
                 throw RequestError(code: "invalidResponse", provider: provider.rawValue)
             }
             courses = snapshot.courses
@@ -1042,6 +1061,7 @@ public struct SyncCoordinator: Sendable {
 
         let fetchedCourses = courses
         let resolvedProviderAccount = providerAccount
+        let fetched = timestamp
 
         let updated = try await repository.update(
             userId: userId,
@@ -1051,16 +1071,27 @@ public struct SyncCoordinator: Sendable {
             let providerTag = provider.rawValue
             let existingForProvider = state.courses.filter { $0.fields["provider"] == providerTag }
             let others = state.courses.filter { $0.fields["provider"] != providerTag }
-            if status.connected {
-                let sameAccountPrev = existingForProvider.filter {
-                    resolvedProviderAccount == nil || $0.fields["provider_account"] == resolvedProviderAccount
+            if let resolvedProviderAccount, let fetched {
+                guard existingForProvider.allSatisfy({ $0.fields["provider_account"] == resolvedProviderAccount }) else {
+                    throw RepositoryError.accountChanged
                 }
-                let merged = reconcile(fetchedCourses, previous: sameAccountPrev)
-                state.courses = (others + merged).sorted(by: courseOrder)
+                if let last = state.portalFetches?[providerTag], last.account == resolvedProviderAccount,
+                   last.fetched > fetched { return }
+                guard !existingForProvider.contains(where: { $0.fetched > fetched }) else { return }
+                var stamps = state.portalFetches ?? [:]
+                stamps[providerTag] = .init(account: resolvedProviderAccount, fetched: fetched)
+                state.portalFetches = stamps
+                var merged = reconcile(fetchedCourses, previous: existingForProvider)
                 if provider == .campus {
+                    let refreshed = Set(merged.map(\.id))
+                    let selection = Set(status.selected)
+                    merged += existingForProvider.filter { !refreshed.contains($0.id) && !campusSelected($0, selected: selection) }
                     state.campusSelected = status.selected
                 }
+                state.courses = (others + merged).sorted(by: courseOrder)
             } else {
+                state.portalFetches?[providerTag] = nil
+                if state.portalFetches?.isEmpty == true { state.portalFetches = nil }
                 state.courses = others.sorted(by: courseOrder)
                 let prefix = providerTag + ":"
                 state.scenarios = state.scenarios.filter { !$0.key.hasPrefix(prefix) }

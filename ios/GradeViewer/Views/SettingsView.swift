@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var confirmSignOutAll = false
     @State private var activePortalSheet: PortalProvider?
     @State private var carmenReportText: String?
+    @State private var carmenReportError: String?
     @State private var accountBusy = false
     @State private var accountNotice: String?
     @State private var accountError: String?
@@ -36,6 +37,9 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.large)
             .refreshable {
                 await store.refresh(manual: false)
+            }
+            .onAppear {
+                lockManager.refreshBiometryAvailability()
             }
             .sheet(isPresented: $showChangePassword) {
                 ChangePasswordSheet(store: store) {
@@ -286,13 +290,22 @@ struct SettingsView: View {
 
                 if provider == .carmen && status?.compatibilityReportAvailable == true {
                     Button {
+                        carmenReportError = nil
                         Task {
-                            if let json = try? await store.fetchCarmenCompatibilityReport() {
-                                carmenReportText = json
+                            do {
+                                carmenReportText = try await store.fetchCarmenCompatibilityReport()
+                            } catch {
+                                carmenReportError = errorMessage(error)
                             }
                         }
                     } label: {
                         Label("View compatibility report", systemImage: "doc.text.magnifyingglass")
+                    }
+
+                    if let carmenReportError {
+                        Text(carmenReportError)
+                            .font(.footnote)
+                            .foregroundStyle(GVColors.danger)
                     }
                 }
 
@@ -346,7 +359,7 @@ struct SettingsView: View {
                     letter: nil,
                     order: store.appearance.gradeOrder,
                     compact: store.appearance.courseDensity == .compact,
-                    dublinDerivedLetter: dublinGrade(94.25)?.letter
+                    dublinDerivedLetter: store.features.dublinGpa ? dublinGrade(94.25)?.letter : nil
                 )
             }
 
@@ -368,15 +381,32 @@ struct SettingsView: View {
             Toggle(isOn: Binding(
                 get: { store.appearance.biometricLockEnabled },
                 set: { enabled in
-                    store.updateAppearance { $0.biometricLockEnabled = enabled }
-                    if !enabled {
-                        lockManager.lockIfEnabled(false)
+                    if enabled {
+                        lockManager.markUnlockedForCurrentSession()
+                        store.updateAppearance { $0.biometricLockEnabled = true }
+                        lockManager.setPreferredLockEnabled(true)
+                    } else {
+                        Task {
+                            let confirmed = await lockManager.confirmAuthentication(
+                                reason: "Confirm your identity to disable app lock."
+                            )
+                            guard confirmed else { return }
+                            store.updateAppearance { $0.biometricLockEnabled = false }
+                            lockManager.setPreferredLockEnabled(false)
+                            lockManager.lockIfEnabled(false)
+                        }
                     }
                 }
             )) {
                 Label("Require \(lockManager.biometryDisplayName)", systemImage: lockManager.biometryIconName)
             }
-            .disabled(!lockManager.isDeviceAuthenticationAvailable)
+            .disabled(!lockManager.isDeviceAuthenticationAvailable || lockManager.isAuthenticating)
+
+            if let error = lockManager.lastError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(GVColors.danger)
+            }
         } header: {
             Text("Privacy & Security")
         } footer: {
@@ -668,62 +698,6 @@ private struct SchoologyConnectionSheet: View {
     }
 }
 
-private struct PortalLiveSignInContainer: View {
-    @Bindable var store: GradeViewerStore
-    let provider: PortalProvider
-    let onClose: () -> Void
-
-    private var login: PortalLogin? {
-        provider == .campus ? store.campusLogin : store.carmenLogin
-    }
-
-    var body: some View {
-        Group {
-            if let login, let url = URL(string: login.url) {
-                PortalSignInSheet(
-                    title: provider == .campus ? "Campus Student" : "CarmenCanvas",
-                    url: url,
-                    statusMessage: login.attempt != nil
-                        ? "Sign in below — GradeViewer verifies automatically once complete."
-                        : "Sign in below, then tap Verify.",
-                    onCancel: {
-                        onClose()
-                        Task { await store.cancelPortalSignIn(provider) }
-                    },
-                    onFinishCheck: {
-                        Task {
-                            if await store.checkPortalProgress(provider, retry: true) {
-                                onClose()
-                            }
-                        }
-                    }
-                )
-                .task(id: login.attempt) {
-                    guard login.attempt != nil else { return }
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .seconds(2))
-                        guard !Task.isCancelled else { return }
-                        if await store.checkPortalProgress(provider, retry: false) {
-                            onClose()
-                            return
-                        }
-                        if (provider == .campus ? store.campusLogin : store.carmenLogin) == nil {
-                            onClose()
-                            return
-                        }
-                    }
-                }
-            } else {
-                VStack(spacing: 12) {
-                    Text("Sign-in window ended.")
-                        .foregroundStyle(GVColors.muted)
-                    Button("Close", action: onClose)
-                }
-            }
-        }
-    }
-}
-
 private struct CampusCoursePickerSheet: View {
     @Bindable var store: GradeViewerStore
     @Environment(\.dismiss) private var dismiss
@@ -743,10 +717,26 @@ private struct CampusCoursePickerSheet: View {
                     }
                 }
 
-                if let courses = store.campusCourses {
-                    if courses.isEmpty {
-                        Text("No Infinite Campus courses are available yet.")
+                if store.portalBusy == .campus && store.campusCourses == nil {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Loading Infinite Campus courses…")
                             .foregroundStyle(GVColors.muted)
+                    }
+                } else if let courses = store.campusCourses {
+                    if courses.isEmpty {
+                        Section {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("No Infinite Campus courses are available yet.")
+                                    .foregroundStyle(GVColors.muted)
+                                Button("Retry") {
+                                    Task { await store.loadCampusCourses() }
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(store.portalBusy == .campus)
+                            }
+                            .padding(.vertical, 4)
+                        }
                     } else {
                         Section {
                             ForEach(courses) { choice in
@@ -773,10 +763,22 @@ private struct CampusCoursePickerSheet: View {
                         }
                     }
                 } else {
-                    HStack {
-                        ProgressView()
-                        Text("Loading Infinite Campus courses…")
-                            .foregroundStyle(GVColors.muted)
+                    Section {
+                        VStack(alignment: .leading, spacing: 12) {
+                            GVNoticeBanner(
+                                tone: store.portalFeedback[.campus]?.tone == .offline ? .offline : .error,
+                                message: store.portalFeedback[.campus]?.message ?? "Couldn’t load Infinite Campus courses."
+                            )
+                            Button {
+                                Task { await store.loadCampusCourses() }
+                            } label: {
+                                Label("Retry", systemImage: "arrow.clockwise")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(store.portalBusy == .campus)
+                        }
+                        .padding(.vertical, 4)
                     }
                 }
             }
