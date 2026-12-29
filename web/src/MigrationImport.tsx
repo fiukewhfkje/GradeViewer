@@ -328,9 +328,9 @@ export function MigrationImport({
           ))}
         </ul>
         <p className="muted">
-          Your old personal GradeViewer is still untouched as a backup. Once
-          everything looks right, delete the downloaded <code>.gvpack</code>{" "}
-          file.
+          Once everything looks right, delete the downloaded{" "}
+          <code>.gvpack</code> file so your backup keys aren’t left in
+          Downloads.
         </p>
         <button type="button" className="primary full" onClick={onDone}>
           Open my grades

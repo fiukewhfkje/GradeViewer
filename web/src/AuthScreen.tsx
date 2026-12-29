@@ -149,7 +149,16 @@ export function AuthScreen({
               GradeViewer is invite-only. Enter your approved email to continue.
             </p>
           )}
-          {creating && <p>Use 12 to 256 characters.</p>}
+          {checked && step === "password" && (
+            <p>Enter your password to sign in.</p>
+          )}
+          {creating && (
+            <p>
+              {resetting
+                ? "Your host allowed a password reset. Choose a new password (at least 12 characters) — older devices will be signed out."
+                : "Your email is approved. Choose a password (at least 12 characters) so you can sign in on any device."}
+            </p>
+          )}
           {request && <p>Enter the 6-digit code sent to your email.</p>}
         </header>
         {!checked ? (
