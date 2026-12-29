@@ -1,7 +1,7 @@
 import type { SavedState } from "./model";
 
 export const HOSTED_APP_URL =
-  "https://gradeviewer-hosted.fiukewhfkje.workers.dev";
+  "https://gradeviewer.fiukewhfkje.workers.dev";
 export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
 export const MIGRATION_BANNER_DISMISSED_KEY =
   "gradeviewer:migration-banner-dismissed";
