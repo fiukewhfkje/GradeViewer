@@ -389,8 +389,7 @@ export function MigrationExport({
             {doneMode === "exported" && (
               <ol className="migration-steps-list">
                 <li>
-                  Open the new GradeViewer using your invite link or approved
-                  email.
+                  Open the new GradeViewer and sign in with your approved email.
                 </li>
                 <li>
                   Tap <strong>Import your backup</strong>, select{" "}
