@@ -18,7 +18,8 @@ let package = Package(
         .testTarget(
             name: "GradeCoreTests",
             dependencies: ["GradeCore"],
-            path: "Tests/GradeCoreTests"
+            path: "Tests/GradeCoreTests",
+            resources: [.copy("Fixtures")]
         ),
     ]
 )
