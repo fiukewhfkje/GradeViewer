@@ -1,6 +1,6 @@
 # Open acceptance and follow-up work
 
-- [ ] **Hosted live acceptance:** Set `OWNER_PASSWORD` on live `gradeviewer-hosted.fiukewhfkje.workers.dev`, verify live Schoology/IC/Carmen sign-ins, one friend `#invite=` onboarding, `.gvpack` migration import on real data, and whether to attach a custom domain before cutting over from personal Workers.
+- [ ] **Hosted live acceptance & primary URL cutover:** Set `OWNER_PASSWORD` on live `gradeviewer-hosted.fiukewhfkje.workers.dev`, verify live Schoology/IC/Carmen sign-ins and one friend single-URL onboarding + password reset, then decide when to run `npm run cutover:primary -- --confirm-replace-gradeviewer` (after exporting any needed personal backup) to move onto `https://gradeviewer.fiukewhfkje.workers.dev` and optionally attach a custom domain + Resend later.
 - [ ] Confirm v0.3.6 publication and rollout to a personal copy when checking the next update.
 
 - [ ] **Native iOS mobile interactions on a physical iPhone** — Verify the fixed navigation bar translucency and safe-area spacing, a visible spinner below the bar during pull-to-refresh on Detail and Q2 Assignments, and no Q2 flash on refresh, left-edge swipe-back without colliding with Safari's edge gesture, bottom-sheet drag-to-dismiss with keyboard and safe-area clearance, pull-to-refresh rubber-band overscroll, one-tap assignment editing, and inset-grouped course list touch feel in installed Home Screen mode.

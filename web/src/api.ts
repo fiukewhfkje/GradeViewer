@@ -5,9 +5,9 @@ export type {
   EditableUserFeatures,
   AdminOverview,
   AdminUserSummary,
-  AdminInviteResponse,
+  AdminUserResponse,
   AuthCapabilities,
-  InviteInspectResponse,
+  CheckEmailResponse,
   BrowserUsageOverview,
   RequestCodeResponse,
   VerifyCodeResponse,
@@ -149,13 +149,13 @@ const messages: Record<string, string> = {
   invalidEmail: "Enter a valid email address.",
   invalidPassword: "That email or password wasn’t accepted.",
   passwordTooShort: "Choose a password with at least 12 characters.",
-  invalidInviteLink:
-    "This invite link has already been used or expired. Ask your host for a new invite link.",
-  inviteLinkRequired:
-    "Open the one-time invite link from your host to set your password first.",
+  invalidPasswordFormat: "Choose a password with 12 to 256 characters.",
+  passwordSetupRequired: "Select Change and enter your email again to choose a password.",
+  passwordAlreadySet: "A password is already set. Select Change and enter your email again to sign in.",
+  ownerCannotReset: "Use the OWNER_PASSWORD_RESET Worker secret to reset the owner password.",
+  userNotApproved: "Restore access before allowing a password reset.",
   ownerPasswordNotConfigured:
     "Set the OWNER_PASSWORD secret on your Cloudflare Worker to sign in with a password.",
-  userRevoked: "Restore access for this user before creating an invite link.",
   invalidCode:
     "That verification code wasn’t accepted. Check the code and try again.",
   codeExpired: "That verification code expired. Request a new code.",

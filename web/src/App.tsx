@@ -114,7 +114,7 @@ import {
 } from "./core/calculator";
 import { AssignmentScore } from "./AssignmentScore";
 import { GpaSummary, type GpaEdit } from "./GpaSummary";
-import { AuthScreen, clearInviteHash } from "./AuthScreen";
+import { AuthScreen } from "./AuthScreen";
 
 const AdminPanel = lazy(() => import("./AdminPanel"));
 import type { VerifyCodeResponse } from "./api";
@@ -239,20 +239,6 @@ function Workspace({
   initialStatus?: Status;
 }) {
   const userId = repository.currentUser();
-  const [showInviteNotice, setShowInviteNotice] = useState(false);
-  useEffect(() => {
-    const checkInvite = () => {
-      if (clearInviteHash()) setShowInviteNotice(true);
-    };
-    checkInvite();
-    window.addEventListener("hashchange", checkInvite);
-    return () => window.removeEventListener("hashchange", checkInvite);
-  }, []);
-  const inviteNotice = showInviteNotice && (
-    <p className="notice" role="status">
-      Sign out first to open an invite or reset link.
-    </p>
-  );
   const setupPreference = "gradeviewer-hosted:setup-seen:" + userId;
   const initialReadable = repository.canReadCache(
     initial.saved,
@@ -2852,7 +2838,6 @@ function Workspace({
                     </div>
                   )}
                 </header>
-                {inviteNotice}
                 {error?.tone === "error" && !offlineGrades && (
                   <p role="alert" className="notice error">
                     {error.message}
@@ -3512,7 +3497,6 @@ function Workspace({
       )}
       {setupStage && (
         <SetupGuide
-          notice={inviteNotice}
           stage={setupStage}
           busy={busy}
           hasGrades={state.courses.length > 0}

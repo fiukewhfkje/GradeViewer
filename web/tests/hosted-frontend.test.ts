@@ -1,8 +1,8 @@
 import "fake-indexeddb/auto";
 import { restoreBackup } from "../src/MigrationImport";
-import { clearInviteHash, extractInviteHash } from "../src/AuthScreen";
+
 import { MEMBER_DEFAULT_FEATURES } from "../shared/contracts";
-import { afterEach, describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import * as repo from "../src/repository";
 import { emptyState, type SavedState } from "../src/core/model";
 import { errorMessage, RequestError } from "../src/api";
@@ -157,6 +157,19 @@ it.each([
     "inviteRequired",
     "GradeViewer is invite-only. Ask the host to approve your email.",
   ],
+  [
+    "passwordSetupRequired",
+    "Select Change and enter your email again to choose a password.",
+  ],
+  [
+    "passwordAlreadySet",
+    "A password is already set. Select Change and enter your email again to sign in.",
+  ],
+  [
+    "ownerCannotReset",
+    "Use the OWNER_PASSWORD_RESET Worker secret to reset the owner password.",
+  ],
+  ["userNotApproved", "Restore access before allowing a password reset."],
   ["invalidEmail", "Enter a valid email address."],
   [
     "invalidCode",
@@ -189,24 +202,7 @@ it.each([
   expect(errorMessage(new RequestError(code))).toBe(message),
 );
 
-describe("hosted invite and local migration", () => {
-  afterEach(() => vi.unstubAllGlobals());
-  it("reads an invite repeatedly before the signed-in effect strips it once", () => {
-    const token = "a".repeat(32);
-    const url = new URL("https://fixture.test/grades?x=1#invite=" + token);
-    const replaceState = vi.fn(() => {
-      url.hash = "";
-    });
-    vi.stubGlobal("location", url);
-    vi.stubGlobal("history", { replaceState, state: {} });
-    expect(extractInviteHash()).toBe(token);
-    expect(extractInviteHash()).toBe(token);
-    expect(replaceState).not.toHaveBeenCalled();
-    expect(clearInviteHash()).toBe(true);
-    expect(clearInviteHash()).toBeFalsy();
-    expect(replaceState).toHaveBeenCalledExactlyOnceWith({}, "", "/grades?x=1");
-  });
-
+describe("hosted local migration", () => {
   function fixture(user: string) {
     const saved = sample("new");
     saved.gpa = {

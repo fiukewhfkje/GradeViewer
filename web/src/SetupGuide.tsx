@@ -13,7 +13,6 @@ export type SetupStage =
 
 export function SetupGuide({
   stage,
-  notice,
   busy,
   hasGrades,
   connection,
@@ -27,7 +26,6 @@ export function SetupGuide({
   allowDublinGpa,
 }: {
   stage: SetupStage;
-  notice?: ReactNode;
   busy: boolean;
   hasGrades: boolean;
   connection: ReactNode;
@@ -80,7 +78,6 @@ export function SetupGuide({
           if (form) form.dataset.dirty = "true";
         }}
       >
-        {notice}
         {stage !== "import" && (
           <p className="setup-progress" aria-label={`Step ${stepIndex} of ${stepTotal}`}>
             Step {stepIndex} of {stepTotal}

@@ -5,7 +5,6 @@ import {
   Copy,
   Globe,
   KeyRound,
-  Link2,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -17,7 +16,7 @@ import { MEMBER_DEFAULT_FEATURES } from "../shared/contracts";
 import {
   api,
   errorMessage,
-  type AdminInviteResponse,
+  type AdminUserResponse,
   type AdminOverview,
   type AdminUserSummary,
   type EditableUserFeatures,
@@ -75,12 +74,7 @@ function formatMinutes(ms: number) {
 function deliveryLabel(
   mode: AdminOverview["deployment"]["emailDelivery"],
 ): string {
-  return {
-    resend: "Invite links + Resend",
-    webhook: "Invite links + Webhook",
-    dev: "Invite links + Local codes",
-    unconfigured: "Invite links & passwords",
-  }[mode];
+  return mode === "unconfigured" ? "Email & passwords" : "Email codes";
 }
 
 function connectedSummary(user: AdminUserSummary): string {
@@ -134,12 +128,6 @@ export function AdminPanel({
   const [filter, setFilter] = useState<UserFilter>("all");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [generatedInvite, setGeneratedInvite] = useState<{
-    email: string;
-    url: string;
-    mode: "activate" | "reset";
-  }>();
-  const [copiedInvite, setCopiedInvite] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [remove, setRemove] = useState<AdminUserSummary>();
 
@@ -177,16 +165,6 @@ export function AdminPanel({
     }
   }
 
-  async function copyInviteUrl(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedInvite(true);
-      setTimeout(() => setCopiedInvite(false), 2000);
-    } catch {
-      setNotice("Copy this one-time link: " + url);
-    }
-  }
-
   async function inviteUser() {
     const trimmed = email.trim();
     if (!trimmed || inviting) return;
@@ -194,15 +172,17 @@ export function AdminPanel({
     setError("");
     setNotice("");
     try {
-      const response = await api<AdminInviteResponse>(
-        "admin/users/invite",
-        { email: trimmed, features },
-      );
-      const url = `${location.origin}/#invite=${response.inviteToken}`;
+      const response = await api<AdminUserResponse>("admin/users/invite", {
+        email: trimmed,
+        features,
+      });
       setEmail("");
       setFeatures(defaults);
-      setCopiedInvite(false);
-      setGeneratedInvite({ email: response.user.email, url, mode: "activate" });
+      setNotice(
+        response.user.hasPassword
+          ? `Restored access for ${response.user.email}. They can sign in with their existing password.`
+          : `Approved ${response.user.email}. Share your GradeViewer link — they’ll choose their own password on first sign-in.`,
+      );
       await refresh();
     } catch (e) {
       setError(errorMessage(e));
@@ -211,23 +191,18 @@ export function AdminPanel({
     }
   }
 
-  async function createInviteLink(user: AdminUserSummary) {
+  async function allowReset(user: AdminUserSummary) {
     if (mutatingId) return;
     setMutatingId(user.id);
     setError("");
     setNotice("");
     try {
-      const response = await api<AdminInviteResponse>(
-        "admin/users/invite-link",
-        { userId: user.id },
-      );
-      const url = `${location.origin}/#invite=${response.inviteToken}`;
-      setCopiedInvite(false);
-      setGeneratedInvite({
-        email: response.user.email,
-        url,
-        mode: user.hasPassword ? "reset" : "activate",
+      const response = await api<AdminUserResponse>("admin/users/allow-reset", {
+        userId: user.id,
       });
+      setNotice(
+        `Signed out all devices for ${response.user.email}. They can now choose a new password at the normal sign-in screen.`,
+      );
       await refresh();
     } catch (e) {
       setError(errorMessage(e));
@@ -288,7 +263,10 @@ export function AdminPanel({
     ? Math.max(0, overview.maxUsers - overview.approvedCount)
     : 0;
   const browserPercent = browser
-    ? Math.min(100, Math.round((browser.usedMs / Math.max(1, browser.limitMs)) * 100))
+    ? Math.min(
+        100,
+        Math.round((browser.usedMs / Math.max(1, browser.limitMs)) * 100),
+      )
     : 0;
   const browserTone =
     browserPercent >= 95 ? "danger" : browserPercent >= 75 ? "warn" : "ok";
@@ -363,45 +341,9 @@ export function AdminPanel({
       </div>
 
       {!remove && alert}
-      {generatedInvite && (
-        <div className="admin-banner admin-invite-banner" role="status" aria-live="polite">
-          <div className="admin-invite-banner-copy">
-            <strong>
-              {generatedInvite.mode === "reset"
-                ? `Password reset link ready for ${generatedInvite.email}`
-                : `One-time invite link ready for ${generatedInvite.email}`}
-            </strong>
-            <span>
-              Single-use link (expires in 7 days). Send it over iMessage or
-              email — once used, nobody else can reuse it.
-            </span>
-          </div>
-          <div className="admin-invite-banner-actions">
-            <button
-              type="button"
-              className="primary"
-              onClick={() => void copyInviteUrl(generatedInvite.url)}
-            >
-              {copiedInvite ? (
-                <Check size={16} aria-hidden="true" />
-              ) : (
-                <Copy size={16} aria-hidden="true" />
-              )}
-              {copiedInvite ? "Copied invite link" : "Copy invite link"}
-            </button>
-          </div>
-        </div>
-      )}
       {notice && (
         <div className="admin-banner" role="status" aria-live="polite">
           <span>{notice}</span>
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => void copyAppLink()}
-          >
-            {copiedLink ? "Copied" : "Copy app link"}
-          </button>
         </div>
       )}
 
@@ -434,7 +376,9 @@ export function AdminPanel({
               <div className="admin-metric">
                 <span className="admin-metric-label">Active connections</span>
                 <strong className="admin-metric-value">
-                  {connections.schoology + connections.campus + connections.carmen}
+                  {connections.schoology +
+                    connections.campus +
+                    connections.carmen}
                 </strong>
                 <p className="admin-metric-sub">
                   Schoology {connections.schoology} · IC {connections.campus} ·
@@ -447,7 +391,8 @@ export function AdminPanel({
                   Cloud Browser ({browser.month})
                 </span>
                 <strong className="admin-metric-value">
-                  {formatMinutes(browser.usedMs)} / {Math.round(browser.limitMs / 60000)}&nbsp;min
+                  {formatMinutes(browser.usedMs)} /{" "}
+                  {Math.round(browser.limitMs / 60000)}&nbsp;min
                 </strong>
                 <div
                   className="admin-meter"
@@ -487,9 +432,8 @@ export function AdminPanel({
               <div className="admin-section-head">
                 <h2>Approve an email</h2>
                 <p>
-                  Generates a single-use invite link bound to that email so they
-                  can set their password. Friends get Schoology, Infinite
-                  Campus, and Dublin GPA by default.
+                  Share the app link when they’re ready. Anyone who knows this
+                  email can set the first password.
                 </p>
               </div>
               <label>
@@ -531,7 +475,7 @@ export function AdminPanel({
                 }
               >
                 <UserPlus size={17} aria-hidden="true" />
-                {inviting ? "Creating invite…" : "Approve & create invite link"}
+                {inviting ? "Approving…" : "Approve email"}
               </button>
               {overview.approvedCount >= overview.maxUsers && (
                 <p className="muted">
@@ -597,9 +541,11 @@ export function AdminPanel({
                                 </span>
                                 {user.approved && user.role !== "owner" && (
                                   <span>
-                                    {user.hasPassword
-                                      ? "Account ready"
-                                      : "Invite pending"}
+                                    {user.passwordResetAllowed
+                                      ? "Reset allowed"
+                                      : user.hasPassword
+                                        ? "Account ready"
+                                        : "Waiting for password"}
                                   </span>
                                 )}
                                 {user.role !== "owner" &&
@@ -645,30 +591,38 @@ export function AdminPanel({
                             <div className="admin-member-actions">
                               <p className="muted">
                                 {user.approved
-                                  ? "Revoking signs them out immediately and cancels any unused invite link. Their vault stays intact if you restore them."
+                                  ? "Revoking signs them out immediately and cancels any pending reset. Their vault stays intact if you restore them."
                                   : "Restoring lets this email sign in again."}
                               </p>
-                              <div className="hosted-row">
-                                {user.approved && (
-                                  <button
-                                    type="button"
-                                    className="secondary"
-                                    disabled={anyBusy}
-                                    onClick={() => void createInviteLink(user)}
-                                  >
-                                    {user.hasPassword ? (
-                                      <>
-                                        <KeyRound size={16} aria-hidden="true" />
-                                        Password reset link
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Link2 size={16} aria-hidden="true" />
-                                        New invite link
-                                      </>
-                                    )}
-                                  </button>
+                              {user.approved && user.passwordResetAllowed && (
+                                <p className="muted">
+                                  Password reset enabled — they can choose a new
+                                  password at the normal sign-in screen.
+                                </p>
+                              )}
+                              {user.approved &&
+                                user.hasPassword &&
+                                !user.passwordResetAllowed && (
+                                  <p className="muted">
+                                    Allowing a reset signs out all devices.
+                                    Anyone who knows this email can choose the
+                                    new password until it’s set.
+                                  </p>
                                 )}
+                              <div className="hosted-row">
+                                {user.approved &&
+                                  user.hasPassword &&
+                                  !user.passwordResetAllowed && (
+                                    <button
+                                      type="button"
+                                      className="secondary"
+                                      disabled={anyBusy}
+                                      onClick={() => void allowReset(user)}
+                                    >
+                                      <KeyRound size={16} aria-hidden="true" />{" "}
+                                      Allow password reset
+                                    </button>
+                                  )}
                                 <button
                                   type="button"
                                   className="secondary"

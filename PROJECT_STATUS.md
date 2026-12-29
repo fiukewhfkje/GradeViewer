@@ -1,5 +1,12 @@
 # Project status
 
+## Single-URL auth & staged primary URL cutover on `hosted` · December 29, 2026
+
+Simplified hosted authentication and staged the cutover to replace `https://gradeviewer.fiukewhfkje.workers.dev` (dropping `-hosted`) without touching live `gradeviewer` or `main`:
+- **Single-URL email-first auth (zero invite links):** Removed `#invite=` links, invite tokens, and hash handling. Approved non-owner emails enter their email on the shared app URL (`POST /api/auth/check-email`) and set their own password directly on first sign-in (`POST /api/auth/set-password`). Owner accounts still require `OWNER_PASSWORD` / `OWNER_PASSWORD_RESET` secrets (never unauthenticated `set-password`). Host Admin now approves emails with one tap and provides **Allow password reset** (`POST /api/admin/users/allow-reset`), which immediately signs out older devices and lets the user choose a new password at the normal sign-in screen. Resend email-code support remains ready if a custom domain is added later.
+- **Staged primary URL cutover:** Added `web/wrangler.gradeviewer.jsonc` (`name: "gradeviewer"`, SQLite Durable Object migration `v1: CredentialVault` → `v2: Directory + UserVault, deleted CredentialVault`) and guarded `npm run cutover:primary` (`web/scripts/cutover-primary-url.mjs`, defaults to `--dry-run` and checks required secret names before `--confirm-replace-gradeviewer`).
+- **Verification:** Strict `tsc --noEmit`, `287/287` Vitest tests, Vite build (`AdminPanel` excluded from `dist/sw.js`), `wrangler deploy --dry-run`, `npm run cutover:primary` dry-run, and Hosted Chromium E2E all passed locally. Live cutover to `gradeviewer`, real district accounts, and physical-device acceptance remain open.
+
 ## Hosted branch security & migration audit hardening · December 29, 2026
 
 Hardened the multi-tenant hosted Worker and web client on branch `hosted` (not merged to `main`; personal `v0.3.6` Worker untouched):

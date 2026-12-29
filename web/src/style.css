@@ -3932,27 +3932,7 @@ footer .sidebar-admin-nav.active {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.admin-invite-banner {
-  align-items: center;
-  padding: 14px 16px;
-}
-.admin-invite-banner-copy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 260px;
-}
-.admin-invite-banner-copy span {
-  font-size: 0.84rem;
-  font-weight: 400;
-  opacity: 0.9;
-}
-.admin-invite-banner-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.hosted-invite-email {
+.hosted-approved-email {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3963,7 +3943,7 @@ footer .sidebar-admin-nav.active {
   border: 1px solid var(--border);
   font-size: 0.92rem;
 }
-.hosted-invite-email strong {
+.hosted-approved-email strong {
   overflow-wrap: anywhere;
 }
 .hosted-auth-switch {
