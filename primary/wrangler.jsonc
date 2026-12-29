@@ -1,0 +1,24 @@
+{
+  "name": "gradeviewer",
+  "main": "index.ts",
+  "compatibility_date": "2026-10-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./artifacts",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+  },
+  "browser": { "binding": "BROWSER" },
+  "durable_objects": {
+    "bindings": [{ "name": "VAULT", "class_name": "CredentialVault" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CredentialVault"] }],
+  "services": [{ "binding": "HOSTED", "service": "gradeviewer-hosted" }],
+  "vars": {
+    "PRIMARY_ORIGIN": "https://gradeviewer.fiukewhfkje.workers.dev",
+    "HOSTED_ORIGIN": "https://gradeviewer-hosted.fiukewhfkje.workers.dev",
+    "MIGRATION_SUNSET": "1",
+  },
+  "observability": { "enabled": false },
+  "send_metrics": false,
+}

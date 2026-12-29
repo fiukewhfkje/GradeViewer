@@ -1,5 +1,9 @@
 # Project status
 
+## Primary address rehearsal · December 29, 2026
+
+The separate primary/ Worker retains CredentialVault and forwards the app to the existing hosted service. A disposable alt Worker passed personal rollback, encrypted export, hosted sign-in and import with synthetic data. No stable release. Real history is accessible only in the original browser.
+
 ## v0.3.7 sunset migration hardening · December 29, 2026
 
 Hardened the `v0.3.7-migration` sunset branch (not yet merged to `main`, pushed, or released):

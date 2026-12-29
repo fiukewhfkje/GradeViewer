@@ -1,5 +1,7 @@
 # Open acceptance and follow-up work
 
+- [ ] Verify the owner’s personal backup in the original browser before retiring any legacy storage. Review the main branch build trigger before any push to main.
+
 - [x] Confirm v0.3.6 publication and rollout to a personal copy (`gradeviewer.fiukewhfkje-168.workers.dev` deployed matching build `a1fcd938d9e1e898` on Dec 28, 2026).
 - [ ] **Hosted cutover & v0.3.7 sunset rollout:** Set `OWNER_PASSWORD` secret on live `gradeviewer-hosted.fiukewhfkje.workers.dev`, sign in and verify live Schoology/IC/Carmen connections plus one friend `#invite=` onboarding on real accounts, confirm whether to keep `workers.dev` or attach a custom domain, then merge and release `v0.3.7` to sunset old personal Workers.
 

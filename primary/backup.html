@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Personal backup · GradeViewer</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 17px/1.5 system-ui;
+    }
+    main {
+      max-width: 27rem;
+      margin: 8vh auto;
+      padding: 1rem;
+    }
+    h1 {
+      font-size: 1.6rem;
+      line-height: 1.15;
+    }
+    input,
+    button {
+      display: block;
+      font: inherit;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 0.65rem;
+      border-radius: 0.7rem;
+      border: 1px solid GrayText;
+      margin: 0.4rem 0 1rem;
+    }
+    button {
+      background: CanvasText;
+      color: Canvas;
+      font-weight: 600;
+    }
+    output {
+      display: block;
+      margin-bottom: 1rem;
+    }
+  </style>
+  <main>
+    <h1>Save your personal grades</h1>
+    <p>
+      Use the browser where you checked grades before the move. Your encrypted
+      file includes saved grades, history, What-if edits and connections. Keep
+      it private.
+    </p>
+    <form method="post">
+      <label
+        >Old GradeViewer password<input
+          type="password"
+          required
+          autocomplete="current-password" /></label
+      ><button>Download encrypted backup</button>
+    </form>
+    <output aria-live="polite"></output
+    ><a id="download" hidden download="gradeviewer-backup.gvpack"
+      >Download again</a
+    >
+    <p><a href="/">Open GradeViewer</a></p>
+  </main>
+  <script src="/api/personal-backup.js"></script>
+</html>
