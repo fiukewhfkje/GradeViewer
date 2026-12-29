@@ -1,5 +1,6 @@
 # Open acceptance and follow-up work
 
+- [ ] **Native iOS physical-device acceptance:** Configure signing team / bundle ID in Xcode, install on a physical iPhone (or TestFlight), and verify Face ID cold launch + App Switcher curtain, dark/light contrast, `GradeProgressionChart` scrubbing, Campus/Carmen `WKWebView` SSO sign-in, and `.gvpack` import on real accounts.
 - [ ] **Hosted live acceptance:** Set `OWNER_PASSWORD` on live `gradeviewer-hosted.fiukewhfkje.workers.dev`, verify live Schoology/IC/Carmen sign-ins, one friend `#invite=` onboarding, `.gvpack` migration import on real data, and whether to attach a custom domain before cutting over from personal Workers.
 - [ ] Confirm v0.3.6 publication and rollout to a personal copy when checking the next update.
 
