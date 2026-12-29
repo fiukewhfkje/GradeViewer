@@ -113,7 +113,7 @@ private func restoredAssignments(_ source: SourceCourse, _ old: [Assignment]) ->
     }
 }
 
-private func changed(_ grade: Grade, _ provider: String, _ last: Observation?) -> Bool {
+private func changed(_ grade: Grade, _ provider: String, _ last: GradeObservation?) -> Bool {
     guard let last, last.provider == provider, last.grade.letter == grade.letter else { return true }
     if let a = grade.percent, let b = last.grade.percent { return abs(a - b) + 1e-9 >= 0.01 }
     return (grade.percent == nil) != (last.grade.percent == nil)
@@ -136,7 +136,7 @@ public func reconcile(
             changed(source.grade, provider, course.history.last)
         {
             course.history.append(
-                Observation(id: UUID().uuidString.lowercased(), date: now, grade: source.grade, provider: provider))
+                GradeObservation(id: UUID().uuidString.lowercased(), date: now, grade: source.grade, provider: provider))
         }
         return course
     }.sorted(by: courseOrder)

@@ -176,7 +176,7 @@ public struct SourceCourse: CourseLike, Codable, Hashable, Sendable, Identifiabl
     }
 }
 
-public struct Observation: Codable, Hashable, Sendable, Identifiable {
+public struct GradeObservation: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var date: Double
     public var grade: Grade
@@ -202,7 +202,7 @@ public struct Course: CourseLike, Codable, Hashable, Sendable, Identifiable {
     public var fetched: Double
     public var fields: [String: String]
     public var catalog: [Assignment]?
-    public var history: [Observation]
+    public var history: [GradeObservation]
     public var hidden: Bool
     public var order: Int
     public var removed: [String]
@@ -219,7 +219,7 @@ public struct Course: CourseLike, Codable, Hashable, Sendable, Identifiable {
         fetched: Double = 0,
         fields: [String: String] = [:],
         catalog: [Assignment]? = nil,
-        history: [Observation] = [],
+        history: [GradeObservation] = [],
         hidden: Bool = false,
         order: Int = 0,
         removed: [String] = []
@@ -243,7 +243,7 @@ public struct Course: CourseLike, Codable, Hashable, Sendable, Identifiable {
 
     public init(
         source: SourceCourse,
-        history: [Observation] = [],
+        history: [GradeObservation] = [],
         hidden: Bool = false,
         order: Int = 0,
         removed: [String] = []
@@ -300,7 +300,7 @@ public struct Course: CourseLike, Codable, Hashable, Sendable, Identifiable {
         fetched = try c.decode(Double.self, forKey: .fetched)
         fields = try c.decode([String: String].self, forKey: .fields)
         catalog = try c.decodeIfPresent([Assignment].self, forKey: .catalog)
-        history = try c.decode([Observation].self, forKey: .history)
+        history = try c.decode([GradeObservation].self, forKey: .history)
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
         order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
         removed = try c.decode([String].self, forKey: .removed)

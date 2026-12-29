@@ -295,8 +295,12 @@ public actor HostedAPIClient {
     }
 
     @discardableResult
-    public func changePassword(currentPassword: String, newPassword: String) async throws -> OkResponse {
-        try await post("auth/password", ["currentPassword": .string(currentPassword), "newPassword": .string(newPassword)])
+    public func changePassword(currentPassword: String? = nil, newPassword: String) async throws -> OkResponse {
+        var body: JSONRow = ["newPassword": .string(newPassword)]
+        if let currentPassword, !currentPassword.isEmpty {
+            body["currentPassword"] = .string(currentPassword)
+        }
+        return try await post("auth/password", body)
     }
 
     @discardableResult

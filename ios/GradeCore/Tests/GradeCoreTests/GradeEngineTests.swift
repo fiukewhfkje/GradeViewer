@@ -740,8 +740,8 @@ final class GradeEngineTests: XCTestCase {
         var c = Course(source: course("q", "Q1", 90.15))
         c.assignments = [row("a", 8, at: 1), row("b", 10, at: 3)]
         c.history = [
-            Observation(id: "first", date: 2, grade: Grade(percent: 80.01), provider: "schoology"),
-            Observation(id: "last", date: 3, grade: Grade(percent: 90.15), provider: "schoology"),
+            GradeObservation(id: "first", date: 2, grade: Grade(percent: 80.01), provider: "schoology"),
+            GradeObservation(id: "last", date: 3, grade: Grade(percent: 90.15), provider: "schoology"),
         ]
         let graph = progression(c, all: [c])
         XCTAssertEqual(graph.map(\.calculated), [true, false, false])
@@ -760,7 +760,7 @@ final class GradeEngineTests: XCTestCase {
     func testGraphRecentWindow() {
         var c = Course(source: course())
         c.history = [0.0, 1, 61, 62].map {
-            Observation(id: String($0), date: $0 * ms, grade: Grade(percent: 80), provider: "schoology")
+            GradeObservation(id: String($0), date: $0 * ms, grade: Grade(percent: 80), provider: "schoology")
         }
         XCTAssertEqual(recentProgression(c, all: [c], now: 61 * ms).map(\.date), [ms, 61 * ms])
         XCTAssertEqual(c.history.count, 4)
@@ -772,8 +772,8 @@ final class GradeEngineTests: XCTestCase {
         p[2].grade.percent = 85
         p[2].fetched = 4 * ms
         var saved = p.map { Course(source: $0) }
-        saved[0].history = [Observation(id: "a", date: ms, grade: Grade(percent: 70), provider: "schoology")]
-        saved[1].history = [Observation(id: "b", date: 2 * ms, grade: Grade(percent: 100), provider: "schoology")]
+        saved[0].history = [GradeObservation(id: "a", date: ms, grade: Grade(percent: 70), provider: "schoology")]
+        saved[1].history = [GradeObservation(id: "b", date: 2 * ms, grade: Grade(percent: 100), provider: "schoology")]
         let points = progression(saved[1], all: saved)
         XCTAssertEqual(points.map(\.percent), [70, 85, 85])
         XCTAssertTrue(points.allSatisfy(\.calculated))
