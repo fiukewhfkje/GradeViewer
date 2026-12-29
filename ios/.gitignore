@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+DerivedData/
+Signing.local.xcconfig
+GradeViewer.xcodeproj/xcuserdata/
+GradeViewer.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcuserstate
