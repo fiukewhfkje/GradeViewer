@@ -61,6 +61,7 @@ function usage(month: string) {
 }
 const lifetime = 90 * 86400,
   lockoutMs = 15 * 60 * 1000,
+  resetWindowMs = 24 * 60 * 60 * 1000,
   leaseLimit = 360000;
 function member(email: string, owner = false): Member {
   return {
@@ -175,6 +176,14 @@ export class Directory {
       for (const m of state.members) {
         m.sessions = m.sessions.filter((s) => s.expires > now);
         if ("invite" in m) delete m.invite;
+        if (
+          m.summary.passwordResetAllowed &&
+          m.summary.passwordResetExpiresAt !== undefined &&
+          m.summary.passwordResetExpiresAt <= now
+        ) {
+          delete m.summary.passwordResetAllowed;
+          delete m.summary.passwordResetExpiresAt;
+        }
       }
       if ("inviteFailures" in state) delete state.inviteFailures;
       const failures = state.emailFailures;
@@ -342,46 +351,49 @@ export class Directory {
       m.loginFailures = { count };
       return failure(new ApiError(401, "invalidPassword"));
     };
-    if (path === "/api/auth/check-email" || path === "/api/auth/set-password") {
-      const client = headers.get("X-GV-Client-IP") ?? "local";
-      const byClient = (state.emailFailures ??= {});
-      const failures = byClient[client] ?? [];
-      const reject = (status: number, code: string) => {
-        delete byClient[client];
-        const keys = Object.keys(byClient);
-        if (keys.length >= 128) delete byClient[keys[0]];
-        byClient[client] = [...failures, now];
-        return failure(new ApiError(status, code));
-      };
-      if (failures.length >= 30) {
+    const client = headers.get("X-GV-Client-IP") ?? "local";
+    const byClient = (state.emailFailures ??= {});
+    const clientFailures = byClient[client] ?? [];
+    const checkClientLimit = () => {
+      if (clientFailures.length >= 30)
         throw new ApiError(
           429,
           "loginLimited",
-          Math.max(1, Math.ceil((failures[0] + lockoutMs - now) / 1000)),
+          Math.max(1, Math.ceil((clientFailures[0] + lockoutMs - now) / 1000)),
         );
-      }
+    };
+    const rejectClient = (status: number, code: string) => {
+      delete byClient[client];
+      const keys = Object.keys(byClient);
+      if (keys.length >= 128) delete byClient[keys[0]];
+      byClient[client] = [...clientFailures, now];
+      return failure(new ApiError(status, code));
+    };
+    if (path === "/api/auth/check-email" || path === "/api/auth/set-password") {
+      checkClientLimit();
       const email = normalizeEmail(b.email);
-      if (!email) return reject(400, "invalidEmail");
+      if (!email) return rejectClient(400, "invalidEmail");
       const m = members.find((x) => x.summary.email === email);
       if (path === "/api/auth/set-password") {
         if (!validPassword(b.password))
-          return reject(400, "invalidPasswordFormat");
+          return rejectClient(400, "invalidPasswordFormat");
         if (!m?.summary.approved || m.deleting)
-          return reject(403, "inviteRequired");
+          return rejectClient(403, "inviteRequired");
         if (
           m.summary.role === "owner" ||
           (m.password && !m.summary.passwordResetAllowed)
         )
-          return reject(409, "passwordAlreadySet");
+          return rejectClient(409, "passwordAlreadySet");
         m.password = await hashPassword(b.password);
         delete m.summary.passwordResetAllowed;
+        delete m.summary.passwordResetExpiresAt;
         delete m.loginFailures;
         delete m.otp;
         m.sessions = [];
         return issueSession(m);
       }
       if (!m?.summary.approved || m.deleting)
-        return reject(403, "inviteRequired");
+        return rejectClient(403, "inviteRequired");
       const response: CheckEmailResponse = {
         ok: true,
         email,
@@ -408,15 +420,17 @@ export class Directory {
       return json({ ok: true }, 200, cookie());
     }
     if (path === "/api/auth/login") {
-      const email = address(b.email);
+      checkClientLimit();
+      const email = normalizeEmail(b.email);
+      if (!email) return rejectClient(400, "invalidEmail");
       if (
         typeof b.password !== "string" ||
         !b.password ||
         b.password.length > 256
       )
-        throw new ApiError(401, "invalidPassword");
+        return rejectClient(401, "invalidPassword");
       const m = members.find((x) => x.summary.email === email);
-      if (!m?.summary.approved) throw new ApiError(403, "inviteRequired");
+      if (!m?.summary.approved) return rejectClient(403, "inviteRequired");
       if (m.loginFailures?.lockedUntil && m.loginFailures.lockedUntil > now)
         throw new ApiError(
           429,
@@ -432,8 +446,10 @@ export class Directory {
         const bootstrap = this.env.OWNER_PASSWORD;
         if (!validPassword(bootstrap))
           throw new ApiError(503, "ownerPasswordNotConfigured");
-        if (!(await equal(b.password, bootstrap)))
+        if (!(await equal(b.password, bootstrap))) {
+          rejectClient(401, "invalidPassword");
           return recordPasswordFailure(m);
+        }
         m.password = await hashPassword(b.password);
         delete m.loginFailures;
         return await issueSession(m);
@@ -452,8 +468,10 @@ export class Directory {
         delete m.loginFailures;
         return await issueSession(m);
       }
-      if (!(await verifyPassword(b.password, m.password)))
+      if (!(await verifyPassword(b.password, m.password))) {
+        rejectClient(401, "invalidPassword");
         return recordPasswordFailure(m);
+      }
       delete m.loginFailures;
       return await issueSession(m);
     }
@@ -480,6 +498,7 @@ export class Directory {
       current.password = await hashPassword(b.newPassword);
       delete current.loginFailures;
       delete current.summary.passwordResetAllowed;
+      delete current.summary.passwordResetExpiresAt;
       current.sessions = current.sessions.filter(
         (s) => s.tokenHash === tokenHash,
       );
@@ -613,9 +632,22 @@ export class Directory {
       if (!target.summary.approved || target.deleting)
         throw new ApiError(409, "userNotApproved");
       target.summary.passwordResetAllowed = true;
+      target.summary.passwordResetExpiresAt = now + resetWindowMs;
       target.sessions = [];
       delete target.loginFailures;
       delete target.otp;
+      return json({
+        ok: true,
+        user: summarizeMember(target, adminEnabled),
+      } satisfies AdminUserResponse);
+    }
+    if (path === "/api/admin/users/cancel-reset") {
+      if (target.summary.role === "owner")
+        throw new ApiError(400, "ownerCannotReset");
+      if (!target.summary.approved || target.deleting)
+        throw new ApiError(409, "userNotApproved");
+      delete target.summary.passwordResetAllowed;
+      delete target.summary.passwordResetExpiresAt;
       return json({
         ok: true,
         user: summarizeMember(target, adminEnabled),
@@ -629,6 +661,7 @@ export class Directory {
       target.sessions = [];
       delete target.otp;
       delete target.summary.passwordResetAllowed;
+      delete target.summary.passwordResetExpiresAt;
       delete target.password;
       delete target.loginFailures;
       const id = target.summary.id;
@@ -657,6 +690,7 @@ export class Directory {
           target.sessions = [];
           delete target.otp;
           delete target.summary.passwordResetAllowed;
+          delete target.summary.passwordResetExpiresAt;
         }
       }
       target.summary.features = edit(target.summary.features, b.features);

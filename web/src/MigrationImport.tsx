@@ -1,8 +1,16 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import {
   AlertCircle,
   CheckCircle2,
   ChevronLeft,
+  Eye,
+  EyeOff,
   FileUp,
   Upload,
 } from "lucide-react";
@@ -52,23 +60,36 @@ function sanitizeSavedState(
     ? saved.archivedSchoology?.filter((c) => isSchoology(c))
     : undefined;
   return {
-    ...saved,
     schema: 1,
     account: verifiedAccount,
     courses,
-    archivedSchoology,
+    ...(archivedSchoology ? { archivedSchoology } : {}),
     scenarios,
-    gpa:
-      features.dublinGpa && saved.gpa
-        ? {
-            ...saved.gpa,
+    ...(features.dublinGpa && saved.gpa
+      ? {
+          gpa: {
+            weighting: saved.gpa.weighting,
             courses: Object.fromEntries(
               Object.entries(saved.gpa.courses ?? {}).filter(enabled),
             ),
-          }
-        : undefined,
-    carmenGpa: features.carmen && features.osuGpa ? saved.carmenGpa : undefined,
-    campusSelected: features.campus ? saved.campusSelected : undefined,
+          },
+        }
+      : {}),
+    ...(features.carmen && features.osuGpa && saved.carmenGpa
+      ? { carmenGpa: saved.carmenGpa }
+      : {}),
+    ...(features.schoology && saved.hiddenSchoology
+      ? { hiddenSchoology: saved.hiddenSchoology }
+      : {}),
+    ...(features.schoology && saved.schoologyVisibility
+      ? { schoologyVisibility: saved.schoologyVisibility }
+      : {}),
+    ...(features.schoology && saved.metadata
+      ? { metadata: saved.metadata }
+      : {}),
+    ...(features.campus && saved.campusSelected
+      ? { campusSelected: saved.campusSelected }
+      : {}),
     primaryLms:
       features.carmen && saved.primaryLms === "carmen" ? "carmen" : "schoology",
   };
@@ -110,22 +131,38 @@ function applyAppearance(
 interface RestoreOptions {
   features: UserFeatures;
   appearance: ReturnType<typeof useAppearance>;
+  currentAccount?: string;
   onImported: (
     saved: SavedState | undefined,
     response: ImportBackupResponse | undefined,
+    importedAccount?: string,
   ) => Promise<void>;
 }
 
 export function checkImportAccount(response?: ImportBackupResponse) {
-  if (response?.schoology.error === "disconnectBeforeSwitchingAccounts")
-    throw new RequestError(response.schoology.error, undefined, 409);
+  if (
+    response?.schoology.error === "disconnectBeforeSwitchingAccounts" ||
+    response?.campus.error === "disconnectBeforeSwitchingAccounts" ||
+    response?.carmen.error === "disconnectBeforeSwitchingAccounts"
+  )
+    throw new RequestError("disconnectBeforeSwitchingAccounts", undefined, 409);
 }
 
 export async function restoreBackup(
   payload: MigrationPayload,
-  { features, appearance, onImported }: RestoreOptions,
+  { features, appearance, currentAccount, onImported }: RestoreOptions,
 ) {
   const rows: SummaryRow[] = [];
+  const backupAccount =
+    payload.credentials?.schoology?.account ?? payload.local?.saved?.account;
+  if (currentAccount && payload.local?.saved) {
+    if (!backupAccount || backupAccount !== currentAccount)
+      throw new RequestError(
+        "disconnectBeforeSwitchingAccounts",
+        undefined,
+        409,
+      );
+  }
 
   let response: ImportBackupResponse | undefined;
   const creds = payload.credentials;
@@ -149,7 +186,9 @@ export async function restoreBackup(
       } catch (error) {
         if (
           error instanceof RequestError &&
-          (error.status === 409 ||
+          (error.status === 401 ||
+            error.code === "signInRequired" ||
+            error.status === 409 ||
             error.code === "disconnectBeforeSwitchingAccounts")
         )
           throw error;
@@ -161,7 +200,12 @@ export async function restoreBackup(
     }
     if (response) {
       checkImportAccount(response);
-      if (response.schoology.status === "connected") {
+      if (response.schoology.keptExisting) {
+        rows.push({
+          tone: "ok",
+          text: "Kept your existing active Schoology connection.",
+        });
+      } else if (response.schoology.status === "connected") {
         rows.push({
           tone: "ok",
           text: "Schoology API keys verified and saved to your private vault.",
@@ -184,7 +228,12 @@ export async function restoreBackup(
           text: `Restored ${response.visibility.count} hidden ${response.visibility.count === 1 ? "class" : "classes"}.`,
         });
       }
-      if (response.campus.status === "connected") {
+      if (response.campus.keptExisting) {
+        rows.push({
+          tone: "ok",
+          text: "Kept your existing active Infinite Campus connection.",
+        });
+      } else if (response.campus.status === "connected") {
         rows.push({
           tone: "ok",
           text: "Infinite Campus session verified and active.",
@@ -200,7 +249,12 @@ export async function restoreBackup(
           text: "Infinite Campus couldn’t be imported. Reconnect it in Settings.",
         });
       }
-      if (response.carmen.status === "connected") {
+      if (response.carmen.keptExisting) {
+        rows.push({
+          tone: "ok",
+          text: "Kept your existing active CarmenCanvas connection.",
+        });
+      } else if (response.carmen.status === "connected") {
         rows.push({
           tone: "ok",
           text: "CarmenCanvas session verified and active.",
@@ -217,23 +271,13 @@ export async function restoreBackup(
     }
   }
 
-  const appearanceRestored = applyAppearance(
-    payload.local?.appearance,
-    appearance,
-  );
-  if (appearanceRestored) {
-    rows.push({
-      tone: "ok",
-      text: "Theme, grade order, and layout preferences restored.",
-    });
-  }
-
   let sanitized: SavedState | undefined;
+  const resolvedAccount = response?.account ?? currentAccount;
   if (payload.local?.saved) {
     sanitized = sanitizeSavedState(
       payload.local.saved,
       features,
-      response?.account,
+      resolvedAccount,
     );
     const courseCount = sanitized.courses.length;
     const scenarioCount = Object.keys(sanitized.scenarios).length;
@@ -247,6 +291,23 @@ export async function restoreBackup(
     });
   }
 
+  await onImported(
+    sanitized,
+    response,
+    resolvedAccount ? undefined : backupAccount,
+  );
+
+  const appearanceRestored = applyAppearance(
+    payload.local?.appearance,
+    appearance,
+  );
+  if (appearanceRestored) {
+    rows.push({
+      tone: "ok",
+      text: "Theme, grade order, and layout preferences restored.",
+    });
+  }
+
   if (rows.length === 0) {
     rows.push({
       tone: "info",
@@ -254,22 +315,26 @@ export async function restoreBackup(
     });
   }
 
-  await onImported(sanitized, response);
   return rows;
 }
 
 export function MigrationImport({
   features,
   appearance,
+  currentAccount,
   onImported,
   onDone,
   onBack,
+  backLabel = "Back to setup",
 }: RestoreOptions & {
   onDone: () => void;
   onBack?: () => void;
+  backLabel?: string;
 }) {
+  const fileInputId = useId();
   const [file, setFile] = useState<File>();
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [summary, setSummary] = useState<SummaryRow[]>();
@@ -301,9 +366,11 @@ export function MigrationImport({
       const rows = await restoreBackup(payload, {
         features,
         appearance,
+        currentAccount,
         onImported,
       });
       setPassword("");
+      setShowPassword(false);
       setSummary(rows);
     } catch (failure) {
       setError(errorMessage(failure));
@@ -349,7 +416,7 @@ export function MigrationImport({
           onClick={onBack}
         >
           <ChevronLeft size={16} aria-hidden="true" />
-          Back to Schoology setup
+          {backLabel}
         </button>
       )}
       <p>
@@ -361,9 +428,10 @@ export function MigrationImport({
       <div className="migration-file">
         <input
           ref={fileInput}
-          id="gvpack-file"
+          id={fileInputId}
           type="file"
-          accept=".gvpack,.json,application/json"
+          tabIndex={-1}
+          aria-hidden="true"
           disabled={busy}
           onChange={pickFile}
         />
@@ -388,16 +456,34 @@ export function MigrationImport({
 
       <label>
         Backup password
-        <input
-          name="backupPassword"
-          type="password"
-          autoComplete="off"
-          placeholder="Your old GradeViewer password…"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          disabled={busy}
-          required
-        />
+        <span className="password-field">
+          <input
+            name="backupPassword"
+            type={showPassword ? "text" : "password"}
+            autoComplete="off"
+            placeholder="Your old GradeViewer password…"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            disabled={busy}
+            required
+          />
+          <button
+            type="button"
+            className="password-toggle"
+            aria-label={
+              showPassword ? "Hide backup password" : "Show backup password"
+            }
+            aria-pressed={showPassword}
+            disabled={busy}
+            onClick={() => setShowPassword((value) => !value)}
+          >
+            {showPassword ? (
+              <EyeOff size={18} aria-hidden="true" />
+            ) : (
+              <Eye size={18} aria-hidden="true" />
+            )}
+          </button>
+        </span>
       </label>
 
       {error && (

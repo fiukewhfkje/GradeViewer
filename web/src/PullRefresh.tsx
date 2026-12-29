@@ -24,22 +24,33 @@ export function PullRefresh({
   enabled: boolean;
   refresh: () => Promise<void>;
 }) {
-  const [state, setState] = useState({ distance: 0, phase: "idle" as Phase });
+  const [status, setStatus] = useState<{
+    phase: Phase;
+    armed: boolean;
+    visible: boolean;
+  }>({ phase: "idle", armed: false, visible: false });
+  const indicator = useRef<HTMLDivElement>(null);
+  const spinner = useRef<HTMLDivElement>(null);
   const latest = useRef({ active, enabled, refresh });
   const cancelPull = useRef<() => void>(() => {});
   const resetPull = useRef<() => void>(() => {});
   latest.current = { active, enabled, refresh };
+
   useLayoutEffect(() => {
     const element = content.current;
     if (!element) return;
-    element.dataset.pulling = String(!active || state.phase === "pulling");
-    element.style.setProperty(
-      "--pull-transform",
-      active && state.distance
-        ? `translate3d(0, ${state.distance}px, 0)`
-        : "none",
-    );
-  }, [active, content, state]);
+    element.dataset.pulling = String(!active || status.phase === "pulling");
+    element.style.willChange =
+      active && (status.phase === "pulling" || status.phase === "settling")
+        ? "transform"
+        : "";
+    if (!active) {
+      element.style.transform = "";
+      if (indicator.current)
+        indicator.current.style.transform = "translate3d(0, -50px, 0)";
+    }
+  }, [active, content, status.phase]);
+
   useEffect(() => {
     const element = container.current;
     if (!element) return;
@@ -54,25 +65,64 @@ export function PullRefresh({
         }
       | undefined;
     let phase: Phase = "idle",
+      armed = false,
+      visible = false,
       disposed = false,
+      moveAttached = false,
       refreshId = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
+
+    const detachMove = () => {
+      if (!moveAttached) return;
+      moveAttached = false;
+      element.removeEventListener("touchmove", move);
+    };
     const cancelFrame = () => {
       if (frame === undefined) return;
       cancelAnimationFrame(frame);
       frame = undefined;
     };
-    const update = (distance: number, next: Phase) => {
-      phase = next;
-      setState((current) =>
-        current.distance === distance && current.phase === next
-          ? current
-          : { distance, phase: next },
-      );
+    const applyDistance = (distance: number, nextPhase: Phase) => {
+      const contentEl = content.current;
+      if (contentEl) {
+        contentEl.dataset.pulling = String(
+          !latest.current.active || nextPhase === "pulling",
+        );
+        contentEl.style.transform =
+          latest.current.active && distance > 0
+            ? `translate3d(0, ${distance}px, 0)`
+            : "";
+      }
+      if (indicator.current) {
+        indicator.current.style.transform = `translate3d(0, ${distance - 50}px, 0)`;
+      }
+      if (spinner.current) {
+        spinner.current.style.transform =
+          nextPhase === "refreshing" ? "" : `rotate(${distance * 4}deg)`;
+      }
     };
+    const syncState = (distance: number, nextPhase: Phase) => {
+      phase = nextPhase;
+      const nextArmed = distance >= threshold;
+      const nextVisible = distance > 0;
+      applyDistance(distance, nextPhase);
+      if (
+        nextArmed !== armed ||
+        nextVisible !== visible ||
+        nextPhase !== statusPhase
+      ) {
+        armed = nextArmed;
+        visible = nextVisible;
+        statusPhase = nextPhase;
+        setStatus({ phase: nextPhase, armed: nextArmed, visible: nextVisible });
+      }
+    };
+    let statusPhase: Phase = "idle";
+
     const settle = () => {
       gesture = undefined;
+      detachMove();
       cancelFrame();
       clearTimeout(timer);
       const motion = document.documentElement.dataset.motion;
@@ -81,20 +131,22 @@ export function PullRefresh({
         (motion === undefined &&
           matchMedia("(prefers-reduced-motion: reduce)").matches)
       ) {
-        update(0, "idle");
+        syncState(0, "idle");
         return;
       }
-      update(0, "settling");
-      timer = setTimeout(() => update(0, "idle"), 240);
+      syncState(0, "settling");
+      timer = setTimeout(() => syncState(0, "idle"), 240);
     };
     const reset = () => {
       refreshId++;
       gesture = undefined;
+      detachMove();
       cancelFrame();
       clearTimeout(timer);
-      update(0, "idle");
+      syncState(0, "idle");
     };
     const cancel = () => {
+      detachMove();
       if (phase === "refreshing") return;
       if (phase === "pulling") settle();
       else {
@@ -104,50 +156,9 @@ export function PullRefresh({
     };
     cancelPull.current = cancel;
     resetPull.current = reset;
-    const start = (event: TouchEvent) => {
-      if (phase === "refreshing") return;
-      if (gesture || phase === "pulling") settle();
-      gesture = undefined;
-      if (
-        !phone.matches ||
-        !latest.current.active ||
-        !latest.current.enabled ||
-        event.touches.length !== 1 ||
-        element.scrollTop > 1
-      )
-        return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (
-        target?.closest(
-          "a,input,select,textarea,summary,dialog,[role=slider],[data-no-pull]",
-        )
-      )
-        return;
 
-      for (
-        let node = target;
-        node && node !== element;
-        node = node.parentElement
-      ) {
-        if (
-          node.scrollHeight > node.clientHeight + 1 &&
-          /auto|scroll/.test(getComputedStyle(node).overflowY)
-        )
-          return;
-      }
-      clearTimeout(timer);
-      update(0, "idle");
-      const touch = event.touches[0];
-      gesture = {
-        id: touch.identifier,
-        x: touch.clientX,
-        y: touch.clientY,
-        distance: 0,
-        captured: false,
-      };
-    };
     const move = (event: TouchEvent) => {
-      if (!gesture) return;
+      if (!gesture) return detachMove();
       if (
         !latest.current.active ||
         !latest.current.enabled ||
@@ -162,7 +173,6 @@ export function PullRefresh({
       if (!gesture.captured) {
         if (dy < -4 || dx > Math.max(10, dy)) return cancel();
         if (dy < 12) return;
-
         if (!event.cancelable) return cancel();
         gesture.captured = true;
       }
@@ -171,10 +181,46 @@ export function PullRefresh({
       if (frame === undefined)
         frame = requestAnimationFrame(() => {
           frame = undefined;
-          if (gesture) update(gesture.distance, "pulling");
+          if (gesture) syncState(gesture.distance, "pulling");
         });
     };
+
+    const start = (event: TouchEvent) => {
+      if (phase === "refreshing") return;
+      if (gesture || phase === "pulling") settle();
+      gesture = undefined;
+      detachMove();
+      if (
+        !phone.matches ||
+        !latest.current.active ||
+        !latest.current.enabled ||
+        event.touches.length !== 1 ||
+        element.scrollTop > 1
+      )
+        return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        target?.closest(
+          "a,input,select,textarea,summary,dialog,[role=slider],[data-no-pull],.pills,.table-scroll,.install-body,.setup-course-body",
+        )
+      )
+        return;
+      clearTimeout(timer);
+      syncState(0, "idle");
+      const touch = event.touches[0];
+      gesture = {
+        id: touch.identifier,
+        x: touch.clientX,
+        y: touch.clientY,
+        distance: 0,
+        captured: false,
+      };
+      moveAttached = true;
+      element.addEventListener("touchmove", move, { passive: false });
+    };
+
     const end = () => {
+      detachMove();
       if (!gesture) return;
       const ready =
         gesture.captured &&
@@ -186,7 +232,7 @@ export function PullRefresh({
       if (!ready && phase !== "pulling") return;
       if (!ready) return settle();
       const id = ++refreshId;
-      update(54, "refreshing");
+      syncState(54, "refreshing");
 
       void Promise.resolve()
         .then(() => latest.current.refresh())
@@ -199,7 +245,6 @@ export function PullRefresh({
       if (document.hidden) cancel();
     };
     element.addEventListener("touchstart", start, { passive: true });
-    element.addEventListener("touchmove", move, { passive: false });
     element.addEventListener("touchend", end, { passive: true });
     element.addEventListener("touchcancel", cancel, { passive: true });
     window.addEventListener("blur", cancel);
@@ -207,43 +252,40 @@ export function PullRefresh({
     document.addEventListener("visibilitychange", visibility);
     return () => {
       disposed = true;
+      detachMove();
       cancelFrame();
       clearTimeout(timer);
       element.removeEventListener("touchstart", start);
-      element.removeEventListener("touchmove", move);
       element.removeEventListener("touchend", end);
       element.removeEventListener("touchcancel", cancel);
       window.removeEventListener("blur", cancel);
       window.removeEventListener("resize", cancel);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [container]);
+  }, [container, content]);
+
   useEffect(() => {
     if (!enabled) cancelPull.current();
   }, [enabled]);
   useLayoutEffect(() => {
     if (!active) resetPull.current();
   }, [active]);
-  const { distance, phase } = state;
-  const refreshing = phase === "refreshing";
+
+  const refreshing = status.phase === "refreshing";
   return (
     <div
+      ref={indicator}
       className="pull-refresh"
       role="status"
       aria-live="polite"
-      data-armed={distance >= threshold}
-      data-visible={distance > 0}
-      data-phase={phase}
-      style={{ transform: `translate3d(0, ${distance - 50}px, 0)` }}
+      data-armed={status.armed}
+      data-visible={status.visible}
+      data-phase={status.phase}
+      style={{ transform: "translate3d(0, -50px, 0)" }}
     >
-      <LoadingIndicator
-        size={22}
-        active={refreshing}
-        progress={Math.min(1, distance / threshold)}
-        style={
-          refreshing ? undefined : { transform: `rotate(${distance * 4}deg)` }
-        }
-      />
+      <div ref={spinner} className="pull-refresh-spinner">
+        <LoadingIndicator size={22} active={refreshing} progress={1} />
+      </div>
       <span className="sr-only">{refreshing ? "Refreshing grades" : ""}</span>
     </div>
   );

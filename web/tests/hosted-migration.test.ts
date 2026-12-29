@@ -282,10 +282,18 @@ it("verifies the imported profile, filters jar cookies and preserves a healthy s
   expect(verified.subject).toBeUndefined();
   expect(verified.jar?.cookies).toHaveLength(1);
   const before = await stored();
+  expect(await service.importBackup({ ...backup, selected: [] })).toMatchObject({
+    status: "connected",
+    keptExisting: true,
+    selectedCount: 1,
+  });
   upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
-  expect((await service.importBackup({ ...backup, selected: [] })).status).toBe(
-    "needsReconnect",
-  );
+  expect(
+    await service.importBackup({ ...backup, account: undefined, selected: [] }),
+  ).toMatchObject({
+    status: "needsReconnect",
+    keptExisting: true,
+  });
   for (const cookies of [
     Array(401).fill(backup.jar.cookies[0]),
     [{ ...backup.jar.cookies[0], value: "x".repeat(10001) }],
@@ -331,4 +339,55 @@ it("binds Carmen identity to the live profile and keeps it through an expired im
   upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
   expect((await service.importBackup(backup)).status).toBe("needsReconnect");
   expect(await storage.get("portal-carmen")).toEqual(before);
+  upstream.mockResolvedValueOnce(Response.json({ id: 999 }));
+  await expect(service.importBackup(backup)).rejects.toMatchObject({
+    status: 409,
+    code: "disconnectBeforeSwitchingAccounts",
+  });
+  expect(await storage.get("portal-carmen")).toEqual(before);
+});
+
+it("rejects duplicate course or assignment IDs and malformed scenarios or GPA in backups", async () => {
+  const baseCourses = reconcile(syntheticCourses(1), [], 1);
+  const badVariants: unknown[] = [
+    {
+      schema: 1,
+      courses: [baseCourses[0], { ...baseCourses[0] }],
+      scenarios: {},
+    },
+    {
+      schema: 1,
+      courses: [
+        {
+          ...baseCourses[0],
+          assignments: [
+            baseCourses[0].assignments[0],
+            { ...baseCourses[0].assignments[0] },
+          ],
+        },
+      ],
+      scenarios: {},
+    },
+    {
+      schema: 1,
+      courses: baseCourses,
+      scenarios: { [baseCourses[0].id]: { scores: { x: "bad" }, ignored: [], added: [] } },
+    },
+    {
+      schema: 1,
+      courses: baseCourses,
+      scenarios: {},
+      gpa: { weighting: "invalid", courses: {} },
+    },
+  ];
+  for (const saved of badVariants) {
+    const text = await encryptMigrationBackup(
+      { schema: 1, exportedAt: 1, local: { saved: saved as never } },
+      "fixture-password",
+      100000,
+    );
+    await expect(
+      decryptMigrationBackup(text, "fixture-password"),
+    ).rejects.toMatchObject({ code: "invalidBackupFile" });
+  }
 });

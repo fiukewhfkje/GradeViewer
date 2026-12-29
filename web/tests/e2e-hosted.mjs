@@ -192,7 +192,9 @@ async function main() {
       (await page.getByText("CarmenCanvas").count()) >= 1,
       "Owner should see CarmenCanvas in Finish setup",
     );
-    await page.getByRole("button", { name: "View my grades" }).click();
+    await page.getByRole("button", { name: "Go to Settings" }).click();
+
+    await page.getByLabel("Schoology API key").waitFor();
 
     // 3. Owner Settings + dedicated Host Admin view + Invite friend
     await page.getByRole("button", { name: "Settings" }).click();
@@ -340,7 +342,7 @@ async function main() {
     await friendPage
       .getByRole("heading", { name: "Import from personal GradeViewer" })
       .waitFor();
-    await friendPage.locator("#gvpack-file").setInputFiles(backupFile);
+    await friendPage.locator('.migration-file input[type="file"]').setInputFiles(backupFile);
 
     // Wrong password rejected clearly
     await friendPage.locator('input[name="backupPassword"]').fill("wrong-password");
@@ -365,6 +367,8 @@ async function main() {
       .getByRole("button", { name: /AP Calculus BC.*A.*94\.5%/ })
       .waitFor({ timeout: 10000 });
     await shot(friendPage, "08-migration-imported-grades.png");
+    await friendPage.reload({ waitUntil: "networkidle" });
+    await friendPage.getByRole("main").getByRole("button", { name: /AP Calculus BC/ }).waitFor({ timeout: 3000 });
     assert.equal(
       await friendPage.evaluate(() => document.documentElement.dataset.theme),
       "dark",
@@ -417,7 +421,7 @@ async function main() {
     assert.equal(carmenProbe.status, 403);
     assert.equal(carmenProbe.body.error, "featureDisabled");
 
-    await page.getByRole("button",{name:"Refresh admin overview"}).click();
+    await page.getByRole("button", { name: /^Refresh/ }).click();
     const friendDetails = page
       .locator("details.admin-member")
       .filter({ hasText: "friend@example.test" });

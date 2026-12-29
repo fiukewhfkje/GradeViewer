@@ -1,5 +1,13 @@
 # Project status
 
+## Hosted onboarding, audit hardening & primary address · December 29, 2026
+
+Skip ends in Settings, GPA can be enabled later, and imported courses remain visible after reload for the same authenticated user without a connected provider. Compact transitions are shorter, and touch/backdrop-filter bottlenecks were removed for mobile PWA responsiveness. Four parallel read-only audits (`hosted`, `primary/`, `GradeCore`, and `GradeViewer` SwiftUI) were resolved across backend, web, and iOS: 24-hour password reset TTL + cancellation, unified login IP throttling, strict `.gvpack` duplicate-ID/field validation, portal account-switch protection, fast-path reuse of already-connected Schoology/IC/Carmen during `.gvpack` import (preserving `vault.metadata`/`gradeLinks` and showing "Kept your existing active connection"), Admin layout & public host alignment, `html_handling: "none"` on `primary/`, and iOS disconnected-import persistence, custom-origin storage scoping, WCAG AA contrast, instant cold-launch Face ID, and SwiftUI UX hardening.
+
+Local checks passed 293 hosted unit tests, hosted Chromium E2E, 64 synthetic onboarding combinations (`node tests/onboarding.mjs`), 540 `v0.3.7-migration` unit tests, 82 Swift tests (including live local Wrangler E2E), 7/7 JS↔Swift parity checks, and clean `generic/platform=iOS` `xcodebuild`. A disposable alt deployment rehearsed rollback and both personal exit routes. Real district sign-ins, physical phone performance, and physical iOS signing/TestFlight remain unverified.
+
+Use the `primary/` Worker on the `v0.3.7-migration` branch to preserve the legacy `CredentialVault` and route to `gradeviewer-hosted`. The older `v2` replacement (`web/wrangler.gradeviewer.jsonc`) would delete `CredentialVault` and create separate hosted storage. Keep both services and avoid deploying the personal branch over the primary address.
+
 ## Single-URL auth & staged primary URL cutover (`hosted` + `ios`) · December 29, 2026
 
 Simplified hosted and native iOS authentication and staged the cutover to replace `https://gradeviewer.fiukewhfkje.workers.dev` (dropping `-hosted`) without touching live `gradeviewer` or `main`:

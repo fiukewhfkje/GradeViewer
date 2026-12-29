@@ -49,7 +49,7 @@ self.addEventListener("message", event => {
     const windows = await self.clients.matchAll({type:"window", includeUncontrolled:true});
     if (!windows.length || windows.some(client => versions.get(client.id) !== build)) return;
     for (const key of await caches.keys())
-      if (key.startsWith(prefix) && key !== name) await caches.delete(key);
+      if (key.startsWith("gradeviewer-") && key !== name) await caches.delete(key);
   })());
 });
 self.addEventListener("fetch", event => {

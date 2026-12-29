@@ -58,6 +58,7 @@ export interface AdminUserSummary {
   lastSeenAt?: number;
   hasPassword?: boolean;
   passwordResetAllowed?: boolean;
+  passwordResetExpiresAt?: number;
   providers: ProviderFlags;
 }
 
@@ -129,6 +130,7 @@ export interface ImportBackupResponse {
   schoology: {
     status: "connected" | "skipped" | "disabled" | "failed";
     account?: string;
+    keptExisting?: boolean;
     error?: string;
   };
   visibility: {
@@ -138,10 +140,12 @@ export interface ImportBackupResponse {
   campus: {
     status: "connected" | "needsReconnect" | "skipped" | "disabled" | "failed";
     selectedCount?: number;
+    keptExisting?: boolean;
     error?: string;
   };
   carmen: {
     status: "connected" | "needsReconnect" | "skipped" | "disabled" | "failed";
+    keptExisting?: boolean;
     error?: string;
   };
 }

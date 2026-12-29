@@ -1174,6 +1174,11 @@ export class UserVault {
       carmen: { status: "skipped" },
     };
 
+    if (features.campus && b.campus !== undefined && b.campus !== null)
+      await this.portals("campus").checkImportConflict(b.campus);
+    if (features.carmen && b.carmen !== undefined && b.carmen !== null)
+      await this.portals("carmen").checkImportConflict(b.carmen);
+
     const rawSchoology = b.schoology;
     if (rawSchoology !== undefined && rawSchoology !== null) {
       if (!features.schoology) {
@@ -1198,44 +1203,77 @@ export class UserVault {
           out.schoology = {
             status: "failed",
             error: "schoologyCredentialsRejected",
+            ...(vault.credentials && vault.account
+              ? { keptExisting: true }
+              : {}),
           };
         } else {
-          try {
-            if (Date.now() < vault.cooldown)
-              throw new ApiError(
-                429,
-                "rateLimited",
-                Math.ceil((vault.cooldown - Date.now()) / 1000),
+          let reusedExisting = false;
+          if (vault.credentials && vault.account) {
+            try {
+              const existing = await unseal<Credentials>(
+                vault.credentials,
+                this.root,
+                this.identity.userId,
               );
-            const credentials: Credentials = { key, secret, account: "" };
-            const me = await readProvider(
-              "users/me",
-              credentials,
-              this.schoologyFetcher(vault),
-            );
-            const account = String(me.uid ?? me.id ?? "");
-            if (!validID(account)) throw new ApiError(502, "malformedProvider");
-            if (vault.account && vault.account !== account)
-              throw new ApiError(409, "disconnectBeforeSwitchingAccounts");
-            credentials.account = account;
-            vault.credentials = await seal(
-              credentials,
-              this.root,
-              this.identity.userId,
-            );
-            vault.account = account;
-            vault.scans = {};
-            vault.metadata = {};
-            vault.gradeLinks = {};
-            vault.revision = random();
-            out.schoology = { status: "connected", account };
-          } catch (error) {
-            const e =
-              error instanceof ApiError
-                ? error
-                : new ApiError(502, "providerUnavailable");
-            if (e.code === "disconnectBeforeSwitchingAccounts") throw e;
-            out.schoology = { status: "failed", error: e.code };
+              if (existing.key === key && existing.secret === secret) {
+                reusedExisting = true;
+                out.schoology = {
+                  status: "connected",
+                  account: vault.account,
+                  keptExisting: true,
+                };
+              }
+            } catch {}
+          }
+          if (!reusedExisting) {
+            try {
+              if (Date.now() < vault.cooldown)
+                throw new ApiError(
+                  429,
+                  "rateLimited",
+                  Math.ceil((vault.cooldown - Date.now()) / 1000),
+                );
+              const credentials: Credentials = { key, secret, account: "" };
+              const me = await readProvider(
+                "users/me",
+                credentials,
+                this.schoologyFetcher(vault),
+              );
+              const account = String(me.uid ?? me.id ?? "");
+              if (!validID(account))
+                throw new ApiError(502, "malformedProvider");
+              if (vault.account && vault.account !== account)
+                throw new ApiError(409, "disconnectBeforeSwitchingAccounts");
+              const sameExistingAccount = vault.account === account;
+              credentials.account = account;
+              vault.credentials = await seal(
+                credentials,
+                this.root,
+                this.identity.userId,
+              );
+              vault.account = account;
+              if (!sameExistingAccount) {
+                vault.scans = {};
+                vault.metadata = {};
+                vault.gradeLinks = {};
+              }
+              vault.revision = random();
+              out.schoology = { status: "connected", account };
+            } catch (error) {
+              const e =
+                error instanceof ApiError
+                  ? error
+                  : new ApiError(502, "providerUnavailable");
+              if (e.code === "disconnectBeforeSwitchingAccounts") throw e;
+              out.schoology = {
+                status: "failed",
+                error: e.code,
+                ...(vault.credentials && vault.account
+                  ? { keptExisting: true }
+                  : {}),
+              };
+            }
           }
         }
       }
@@ -1280,26 +1318,28 @@ export class UserVault {
       }
     }
 
-    if (b.campus !== undefined && b.campus !== null) {
+    const importCampus = async () => {
+      if (b.campus === undefined || b.campus === null) return;
       if (!features.campus) {
         out.campus = { status: "disabled" };
       } else if (!vault.account) {
         out.campus = { status: "failed", error: "schoologyFirst" };
       } else {
         try {
-          const imported = await this.portals("campus").importBackup(b.campus);
-          out.campus = imported;
+          out.campus = await this.portals("campus").importBackup(b.campus);
         } catch (error) {
           const e =
             error instanceof ApiError
               ? error
               : new ApiError(400, "invalidBackupFile");
+          if (e.code === "disconnectBeforeSwitchingAccounts") throw e;
           out.campus = { status: "failed", error: e.code };
         }
       }
-    }
+    };
 
-    if (b.carmen !== undefined && b.carmen !== null) {
+    const importCarmen = async () => {
+      if (b.carmen === undefined || b.carmen === null) return;
       if (!features.carmen) {
         out.carmen = { status: "disabled" };
       } else {
@@ -1307,16 +1347,22 @@ export class UserVault {
           const imported = await this.portals("carmen").importBackup(b.carmen);
           if (imported.status === "connected" && !vault.workspace)
             vault.workspace = vault.account ?? "workspace:" + random();
-          out.carmen = { status: imported.status };
+          out.carmen = {
+            status: imported.status,
+            ...(imported.keptExisting ? { keptExisting: true } : {}),
+          };
         } catch (error) {
           const e =
             error instanceof ApiError
               ? error
               : new ApiError(400, "invalidBackupFile");
+          if (e.code === "disconnectBeforeSwitchingAccounts") throw e;
           out.carmen = { status: "failed", error: e.code };
         }
       }
-    }
+    };
+
+    await Promise.all([importCampus(), importCarmen()]);
 
     if (
       out.schoology.status === "connected" ||

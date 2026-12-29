@@ -4,23 +4,20 @@ import { AppearanceSettings, type useAppearance } from "./Appearance";
 import { Dialog } from "./Dialogs";
 
 export type SetupStage =
-  | "open"
-  | "carmen"
-  | "import"
-  | "courses"
-  | "appearance"
-  | "extras";
+  "open" | "carmen" | "import" | "courses" | "appearance" | "extras";
 
 export function SetupGuide({
   stage,
   busy,
   hasGrades,
+  connected,
   connection,
   courseStep,
   importStep,
   appearance,
   carmen,
   campus,
+  backConnectionStage,
   advance,
   finish,
   allowDublinGpa,
@@ -28,12 +25,14 @@ export function SetupGuide({
   stage: SetupStage;
   busy: boolean;
   hasGrades: boolean;
+  connected: boolean;
   connection: ReactNode;
   courseStep: ReactNode;
   importStep?: ReactNode;
   appearance: ReturnType<typeof useAppearance>;
   carmen?: ReactNode;
   campus?: ReactNode;
+  backConnectionStage?: "open" | "carmen";
   advance: (step: SetupStage) => void;
   finish: () => void;
   allowDublinGpa: boolean;
@@ -79,7 +78,10 @@ export function SetupGuide({
         }}
       >
         {stage !== "import" && (
-          <p className="setup-progress" aria-label={`Step ${stepIndex} of ${stepTotal}`}>
+          <p
+            className="setup-progress"
+            aria-label={`Step ${stepIndex} of ${stepTotal}`}
+          >
             Step {stepIndex} of {stepTotal}
           </p>
         )}
@@ -89,6 +91,21 @@ export function SetupGuide({
           courseStep
         ) : stage === "appearance" ? (
           <>
+            {(connection || carmen) && (
+              <button
+                className="text-button"
+                disabled={busy}
+                onClick={() =>
+                  advance(
+                    hasGrades
+                      ? "courses"
+                      : backConnectionStage ?? (connection ? "open" : "carmen"),
+                  )
+                }
+              >
+                {hasGrades ? "Back to classes" : "Back to connections"}
+              </button>
+            )}
             <AppearanceSettings appearance={appearance} duringSetup />
             <button className="primary full" onClick={() => advance("extras")}>
               Continue
@@ -96,6 +113,13 @@ export function SetupGuide({
           </>
         ) : stage === "extras" ? (
           <>
+            <button
+              className="text-button"
+              disabled={busy}
+              onClick={() => advance("appearance")}
+            >
+              Back to appearance
+            </button>
             {(campus || carmen) && (
               <>
                 <h3>Optional connections</h3>
@@ -105,12 +129,14 @@ export function SetupGuide({
                 </div>
               </>
             )}
-            <p>
-              Bookmark this page or choose Add to Home Screen from your
-              browser’s share menu.
-            </p>
+            {!connected && (
+              <p>
+                You can connect later in Settings. No grades will appear until
+                you connect or import a backup.
+              </p>
+            )}
             <button className="primary full" disabled={busy} onClick={finish}>
-              View my grades
+              {connected ? "View my grades" : "Go to Settings"}
             </button>
           </>
         ) : (

@@ -162,6 +162,9 @@ export function SetupCourses({
             Use Dublin GPA scale
           </GpaToggle>
         )}
+        {allowDublinGpa && !enabled && (
+          <p className="muted">You can set this up later in Grades under Semester GPA.</p>
+        )}
         {enabled && (
           <>
             <p className="muted">

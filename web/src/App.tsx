@@ -262,6 +262,7 @@ function Workspace({
         if (saved === "1") return "seen";
         if (
           saved === "open" ||
+          saved === "import" ||
           saved === "carmen" ||
           saved === "courses" ||
           saved === "appearance" ||
@@ -271,6 +272,9 @@ function Workspace({
       } catch {}
       return "pending";
     }),
+    [lastConnectionStage, setLastConnectionStage] = useState<
+      "open" | "carmen"
+    >("open"),
     [cachedUntil, setCachedUntil] = useState<number | undefined>(() =>
       initialReadable ? initial.cachedUntil : undefined,
     ),
@@ -563,10 +567,16 @@ function Workspace({
       return false;
     }
     const accountMatches = saved.account === remote.account;
+    const importedOnly =
+      !remote.connected &&
+      !remote.account &&
+      !saved.account &&
+      hasSavedGrades(saved);
     apply(accountMatches ? saved : emptyState());
     setStatus(verified);
     setCachedUntil(undefined);
-    if (!remote.connected || !accountMatches) setFresh(false);
+    if (importedOnly) setFresh(true);
+    else if (!remote.connected || !accountMatches) setFresh(false);
     else if (ready !== undefined) setFresh(ready);
     return true;
   }
@@ -785,6 +795,10 @@ function Workspace({
               }
           if (await publishVerified(s, generation, current, false)) {
             setError(undefined);
+            if (!s.account && !stateRef.current.account && hasSavedGrades(stateRef.current)) {
+              setFresh(true);
+              return;
+            }
             setSelected(undefined);
             setPeriod(undefined);
             dismissScoreDialog();
@@ -833,13 +847,20 @@ function Workspace({
         let schoologyError:
           { cause: unknown; result: SchoologyCheck } | undefined;
         let schoologyCooldown: number | undefined;
+        const adoptImported =
+          !latest.account &&
+          hasSavedGrades(latest) &&
+          !!s.account &&
+          (!checked.importedAccount || checked.importedAccount === s.account);
         let next: SavedState =
           latest.account === s.account
             ? latest
-            : {
-                ...emptyState(),
-                primaryLms: !latest.account ? primaryLms : undefined,
-              };
+            : adoptImported
+              ? { ...latest, account: s.account }
+              : {
+                  ...emptyState(),
+                  primaryLms: !latest.account ? primaryLms : undefined,
+                };
         if (portalOnly && latest.account !== s.account) {
           const { readSnapshotWithCooldown } = await (snapshotModulePromise ??
             import("./refresh"));
@@ -2250,7 +2271,7 @@ function Workspace({
     const compact = matchMedia(compactQuery).matches;
     const from = compact
       ? horizontal
-        ? `translate3d(${returning ? -14 : 28}%, 0, 0)`
+        ? `translate3d(${returning ? -10 : 18}%, 0, 0)`
         : "translate3d(0, 6px, 0)"
       : horizontal
         ? `translate3d(${returning ? -18 : 22}px, 0, 0)`
@@ -2265,7 +2286,7 @@ function Workspace({
             { opacity: 1, transform: "translate3d(0, 0, 0)" },
           ],
       compact
-        ? { duration: horizontal ? 250 : 160, easing: iosEase }
+        ? { duration: horizontal ? 190 : 110, easing: iosEase }
         : { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
     );
     const cleanup = () => {
@@ -2332,6 +2353,8 @@ function Workspace({
     }
   }, [setup]);
   function advanceSetup(stage: SetupStage) {
+    if (stage === "open" || stage === "carmen")
+      setLastConnectionStage(stage);
     try {
       localStorage.setItem(setupPreference, stage);
     } catch {}
@@ -2392,7 +2415,7 @@ function Workspace({
     !locked &&
     (cachedUnlocked ||
       status?.account === state.account ||
-      (!status?.account && state.courses.length > 0));
+      (!status?.account && hasSavedGrades(state)));
   useLayoutEffect(() => {
     const media = matchMedia(compactQuery);
     const update = () => setCompact(media.matches);
@@ -2504,35 +2527,66 @@ function Workspace({
       busy={busy}
       connect={async (credentials) => {
         await refresh(credentials);
-        if (setupOpen) advanceSetup("courses");
+        if (setupOpen)
+          advanceSetup(
+            stateRef.current.courses.some(isSchoology)
+              ? "courses"
+              : "appearance",
+          );
         else setTab("grades");
       }}
       disconnect={disconnect}
       retainsCarmen={!!features?.carmen && !!status?.portals?.carmen?.connected}
     />
   );
-  function finishSetup(forceGrades = false) {
+  function finishSetup() {
     setSetup("seen");
-    const showGrades = forceGrades || status?.connected || stateRef.current.courses.length > 0;
+    const showGrades = status?.connected || hasSavedGrades(stateRef.current);
     setTab(showGrades ? "grades" : "profile");
     nextFocus.current = showGrades ? "h1" : "#connections-heading";
   }
   async function handleBackupImported(
     saved: SavedState | undefined,
     response: ImportBackupResponse | undefined,
+    importedAccount?: string,
   ) {
     checkImportAccount(response);
+    await flight.current?.catch(() => {});
+    const expectedGeneration = await repository.generation(userId);
     if (saved) {
-      const persisted = await repository.save(saved, { clearVisibility: false });
+      const persisted = await repository.save(
+        saved,
+        {
+          clearVisibility: false,
+          expectedGeneration,
+          importedAccount,
+          clearPending: true,
+        },
+        userId,
+      );
       apply(persisted);
       setFresh(true);
     }
-    if (
+    if (setupOpen) {
+      try {
+        localStorage.setItem(setupPreference, "1");
+      } catch {}
+    }
+    const connectedProvider =
+      response &&
+      (response.schoology.status === "connected" ||
+        response.campus.status === "connected" ||
+        response.carmen.status === "connected");
+    if (connectedProvider && !saved) {
+      await refresh(undefined, true).catch(() => {});
+    } else if (
       response &&
       (response.schoology.status === "connected" ||
         response.campus.status !== "skipped" ||
         response.carmen.status !== "skipped")
     ) {
+      await refreshStatus().catch(() => {});
+    } else if (saved && status?.authenticated) {
       await refreshStatus().catch(() => {});
     }
   }
@@ -2555,7 +2609,12 @@ function Workspace({
       setRetryingStatus(false);
     }
   }
-  const refreshStrip = showRetry &&
+  const refreshStrip = showRetry && status?.authenticated && !status.connected && hasSavedGrades(state) ? (
+    <div className="refresh-status" role="status">
+      <span>Showing imported grades. Connect for live updates.</span>
+      <button onClick={() => setTab("profile")}>Connect grades</button>
+    </div>
+  ) : showRetry &&
     (offline || (error && error.tone !== "cooldown") || retryingStatus) && (
       <div
         className={offline ? "refresh-status offline" : "refresh-status"}
@@ -2679,6 +2738,9 @@ function Workspace({
       saveSelection={saveCampusSelection}
       refreshStatus={refreshStatus}
       disabled={!schoologyConnected || busy || !status?.authenticated}
+      disabledLabel={
+        !schoologyConnected ? "Connect Schoology first" : undefined
+      }
       open={openConnections.campus}
       onToggle={(open) => disclose("campus", open)}
       signIn={portalSignIns.campus}
@@ -2702,6 +2764,7 @@ function Workspace({
       refreshStatus={refreshStatus}
       disabled={!status?.authenticated || busy}
       open={setupStage === "carmen" || openConnections.carmen}
+      lockedOpen={setupStage === "carmen"}
       onToggle={(open) => {
         if (!setupStage || setupStage === "extras") disclose("carmen", open);
       }}
@@ -2716,9 +2779,9 @@ function Workspace({
       refresh={async () => {
         await flight.current?.catch(() => {});
         await refresh(undefined, true, "carmen");
-        if (setupStage === "carmen" && stateRef.current.account) {
-          await switchLms(true);
-          advanceSetup("courses");
+        if (setupStage === "carmen") {
+          await switchLms(true).catch(() => {});
+          advanceSetup("appearance");
         }
       }}
     >
@@ -3198,6 +3261,14 @@ function Workspace({
                         </div>
                       </div>
                     </>
+                  ) : !status?.connected && status?.authenticated && !busy && !hasSavedGrades(state) ? (
+                    <div className="gate">
+                      <h2>No grades yet</h2>
+                      <p>Connect a grade source or import a personal backup in Settings.</p>
+                      <button className="primary" onClick={() => setTab("profile")}>
+                        Open Settings
+                      </button>
+                    </div>
                   ) : !gradesReady ? (
                     busy ? (
                       <div className="gate" role="status">
@@ -3499,17 +3570,49 @@ function Workspace({
         <SetupGuide
           stage={setupStage}
           busy={busy}
-          hasGrades={state.courses.length > 0}
+          hasGrades={
+            schoologyConnected &&
+            state.courses.some(isSchoology) &&
+            !usingCarmen
+          }
+          connected={!!status?.connected}
           connection={features?.schoology && schoologyForm}
           allowDublinGpa={!!features?.dublinGpa && !usingCarmen}
+          backConnectionStage={
+            lastConnectionStage === "carmen" && features?.carmen
+              ? "carmen"
+              : features?.schoology
+                ? "open"
+                : features?.carmen
+                  ? "carmen"
+                  : undefined
+          }
           importStep={
             features ? (
               <MigrationImport
                 features={features}
                 appearance={appearance}
+                currentAccount={status?.connected ? status.account : undefined}
                 onImported={handleBackupImported}
-                onDone={() => finishSetup(true)}
-                onBack={() => advanceSetup("open")}
+                onDone={finishSetup}
+                backLabel={
+                  lastConnectionStage === "carmen" && features.carmen
+                    ? "Back to CarmenCanvas setup"
+                    : features.schoology
+                      ? "Back to Schoology setup"
+                      : "Back to setup"
+                }
+                onBack={() =>
+                  advanceSetup(
+                    lastConnectionStage === "carmen" && features.carmen
+                      ? "carmen"
+                      : features.schoology
+                        ? "open"
+                        : features.carmen
+                          ? "carmen"
+                          : "appearance",
+                  )
+                }
               />
             ) : undefined
           }
@@ -3573,6 +3676,7 @@ function Workspace({
           <MigrationImport
             features={features}
             appearance={appearance}
+            currentAccount={status?.connected ? status.account : undefined}
             onImported={handleBackupImported}
             onDone={() => {
               setImportOpen(false);

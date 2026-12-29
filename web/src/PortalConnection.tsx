@@ -41,6 +41,7 @@ export function ConnectionDisclosure({
   tone = "neutral",
   open,
   onToggle,
+  lockedOpen = false,
   className = "",
   experimental = false,
   children,
@@ -51,11 +52,34 @@ export function ConnectionDisclosure({
   tone?: ConnectionTone;
   open: boolean;
   onToggle: (open: boolean) => void;
+  lockedOpen?: boolean;
   className?: string;
   experimental?: boolean;
   children: ReactNode;
 }) {
-  const disclosure = useDisclosureMotion(open, onToggle);
+  const disclosure = useDisclosureMotion(lockedOpen ? true : open, onToggle);
+  if (lockedOpen) {
+    return (
+      <div className={"settings-provider " + className}>
+        <div className="connection-heading">
+          <span className="settings-icon">{icon}</span>
+          <span className="connection-labels">
+            <strong>
+              {title}
+              {experimental && (
+                <small className="carmen-label">Experimental</small>
+              )}
+            </strong>
+            <span className="connection" data-health={tone}>
+              <span className="status-dot" />
+              {label}
+            </span>
+          </span>
+        </div>
+        <div className="connection-body">{children}</div>
+      </div>
+    );
+  }
   return (
     <details className={"settings-provider " + className} ref={disclosure.ref}>
       <summary
@@ -98,6 +122,8 @@ export function PortalConnection({
   saveSelection,
   open,
   onToggle,
+  lockedOpen = false,
+  disabledLabel,
   signIn,
   onSignInChange,
   signInWindow,
@@ -111,6 +137,8 @@ export function PortalConnection({
   saveSelection?: (selected: string[]) => Promise<void>;
   open: boolean;
   onToggle: (open: boolean) => void;
+  lockedOpen?: boolean;
+  disabledLabel?: string;
   signIn: PortalSignIn;
   onSignInChange: (
     next: PortalSignIn | ((prev: PortalSignIn) => PortalSignIn),
@@ -275,10 +303,13 @@ export function PortalConnection({
           ? signInOpened
             ? "Signing in"
             : "Ready to sign in"
-          : health.label
+          : disabled && disabledLabel && !status?.connected
+            ? disabledLabel
+            : health.label
       }
       open={open}
       onToggle={onToggle}
+      lockedOpen={lockedOpen}
     >
       <div className="portal-panels" aria-busy={busy}>
         {children}

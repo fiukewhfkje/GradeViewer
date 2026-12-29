@@ -44,10 +44,12 @@ export type RefreshContextData = WorkspaceData & {
   pending: Pending | undefined;
   refreshRetry: RefreshRetry | undefined;
   metadataSummary: MetadataSummary | undefined;
+  importedAccount: string | undefined;
 };
 const metadataKey = "metadata";
 const metadataIndexKey = "metadata-index";
 const pendingMetadataKey = "pending-metadata";
+const importedAccountKey = "imported-account";
 let connection: ReturnType<typeof openDB> | undefined;
 let activeUser: string | undefined;
 export function bindUser(userId: string) {
@@ -195,21 +197,31 @@ export async function refreshContext(
   userId = currentUser(),
 ): Promise<RefreshContextData> {
   const tx = (await db()).transaction("state");
-  const [rawSaved, rawReceipt, stored, rawPending, rawRetry, storedIndex] =
-    await Promise.all([
-      tx.store.get(scoped("active", userId)) as Promise<SavedState | undefined>,
-      tx.store.get(scoped("access", userId)) as Promise<
-        BrowserAccess | undefined
-      >,
-      tx.store.get(scoped("generation", userId)),
-      tx.store.get(scoped("pending", userId)) as Promise<Pending | undefined>,
-      tx.store.get(scoped("refresh-retry", userId)) as Promise<
-        RefreshRetry | undefined
-      >,
-      tx.store.get(scoped(metadataIndexKey, userId)) as Promise<
-        MetadataSummary | undefined
-      >,
-    ]);
+  const [
+    rawSaved,
+    rawReceipt,
+    stored,
+    rawPending,
+    rawRetry,
+    storedIndex,
+    importedAccount,
+  ] = await Promise.all([
+    tx.store.get(scoped("active", userId)) as Promise<SavedState | undefined>,
+    tx.store.get(scoped("access", userId)) as Promise<
+      BrowserAccess | undefined
+    >,
+    tx.store.get(scoped("generation", userId)),
+    tx.store.get(scoped("pending", userId)) as Promise<Pending | undefined>,
+    tx.store.get(scoped("refresh-retry", userId)) as Promise<
+      RefreshRetry | undefined
+    >,
+    tx.store.get(scoped(metadataIndexKey, userId)) as Promise<
+      MetadataSummary | undefined
+    >,
+    tx.store.get(scoped(importedAccountKey, userId)) as Promise<
+      string | undefined
+    >,
+  ]);
   let resolvedPending: Pending | undefined;
   if (rawPending) {
     let pendingMeta = rawPending.state.metadata;
@@ -242,11 +254,17 @@ export async function refreshContext(
     pending: resolvedPending,
     refreshRetry: rawRetry,
     metadataSummary,
+    importedAccount,
   };
 }
 export async function save(
   s: SavedState,
-  options?: { clearVisibility?: boolean; expectedGeneration?: number },
+  options?: {
+    clearVisibility?: boolean;
+    expectedGeneration?: number;
+    importedAccount?: string;
+    clearPending?: boolean;
+  },
   userId = currentUser(),
 ) {
   let saved: SavedState | undefined;
@@ -259,7 +277,7 @@ export async function save(
       tx.store.get(scoped("access", userId)),
       tx.store.get(scoped("active", userId)),
     ]);
-    if (currentGeneration(stored) === expected && !access?.locked)
+    if (currentGeneration(stored) === expected && !access?.locked) {
       saved = await writeSnapshot(
         userId,
         tx.store,
@@ -267,6 +285,27 @@ export async function save(
         options?.clearVisibility ? undefined : current,
         { writeMetadata: true },
       );
+      const extras: Promise<unknown>[] = [];
+      if (s.account)
+        extras.push(tx.store.delete(scoped(importedAccountKey, userId)));
+      else if (options?.importedAccount)
+        extras.push(
+          tx.store.put(
+            options.importedAccount,
+            scoped(importedAccountKey, userId),
+          ),
+        );
+      else if (options && "importedAccount" in options)
+        extras.push(tx.store.delete(scoped(importedAccountKey, userId)));
+      if (options?.clearPending) {
+        extras.push(
+          tx.store.delete(scoped("pending", userId)),
+          tx.store.delete(scoped(pendingMetadataKey, userId)),
+          tx.store.delete(scoped("refresh-retry", userId)),
+        );
+      }
+      if (extras.length) await Promise.all(extras);
+    }
     await tx.done;
   } catch {
     throw new Error("storageFailed");
@@ -308,6 +347,7 @@ async function writeSnapshot(
   const writes: Promise<unknown>[] = [
     store.put(lean, scoped("active", userId)),
   ];
+  if (next.account) writes.push(store.delete(scoped(importedAccountKey, userId)));
   if (options?.writeMetadata) {
     const skipMetaWrite =
       options.metadataUnchanged &&
@@ -847,6 +887,7 @@ export async function clear(resetId?: string, userId = currentUser()) {
     "access",
     "campus-snapshot",
     "carmen-snapshot",
+    importedAccountKey,
   ];
   if ((await tx.store.get("last-user")) === userId)
     await tx.store.delete("last-user");
@@ -1015,7 +1056,7 @@ function validExpiry(expires: number | undefined, now = Date.now()) {
 }
 function validReceipt(
   receipt: BrowserAccess | undefined,
-  account: string,
+  account: string | undefined,
   now: number,
 ) {
   return (
@@ -1060,8 +1101,10 @@ export async function confirmAccess(
     (expires === undefined || validExpiry(expires)) &&
     eligible();
   if (!roConfirmed || !eligible()) return undefined;
+  const hasImportedOnly =
+    !account && !!roSaved && !roSaved.account && hasSavedGrades(roSaved);
   const needsAccessWrite =
-    !!account &&
+    (!!account || hasImportedOnly) &&
     !!expires &&
     (roReceipt?.userId !== userId ||
       JSON.stringify(user) !== JSON.stringify(roReceipt.user) ||
@@ -1095,9 +1138,11 @@ export async function confirmAccess(
     (expires === undefined || validExpiry(expires)) &&
     eligible();
   const writes: Promise<unknown>[] = [];
+  const allowImportedReceipt =
+    !account && !!saved && !saved.account && hasSavedGrades(saved);
   if (
     confirmed &&
-    account &&
+    (account || allowImportedReceipt) &&
     expires &&
     (receipt?.userId !== userId ||
       JSON.stringify(user) !== JSON.stringify(receipt.user) ||
@@ -1107,7 +1152,13 @@ export async function confirmAccess(
   )
     writes.push(
       tx.store.put(
-        { userId, user, locked: false, account, expires },
+        {
+          userId,
+          user,
+          locked: false,
+          ...(account ? { account } : {}),
+          expires,
+        },
         scoped("access", userId),
       ),
       tx.store.put(userId, "last-user"),
@@ -1204,7 +1255,6 @@ export function canReadCache(
     !!userId &&
     receipt?.userId === userId &&
     (!receipt.user || receipt.user.id === userId) &&
-    !!state.account &&
     hasSavedGrades(state) &&
     validReceipt(receipt, state.account, now)
   );
