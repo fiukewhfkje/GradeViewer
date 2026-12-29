@@ -124,6 +124,14 @@ extension UserAppearanceSettings {
         if let density = migration?.courseDensity.flatMap(CourseDensity.init(rawValue:)) { result.courseDensity = density }
         return result
     }
+
+    public func applying(_ synced: SyncedAppearance?) -> Self {
+        var result = self
+        if let theme = synced?.theme.flatMap(AppTheme.init(rawValue:)) { result.theme = theme }
+        if let order = synced?.gradeOrder.flatMap(GradeOrder.init(rawValue:)) { result.gradeOrder = order }
+        if let density = synced?.courseDensity.flatMap(CourseDensity.init(rawValue:)) { result.courseDensity = density }
+        return result
+    }
 }
 
 public let retryBufferMs = 5000.0
@@ -508,6 +516,15 @@ public actor LocalRepository {
         try write(completed, "onboarding", in: directory(userId))
     }
 
+    public func loadWorkspaceRevision(userId: String) throws -> Int {
+        try read("workspace-revision", in: directory(userId)) ?? 0
+    }
+
+    public func saveWorkspaceRevision(_ revision: Int, userId: String, expectedGeneration: Int? = nil) throws {
+        if let expectedGeneration, try generation(userId: userId) != expectedGeneration { throw RepositoryError.accountChanged }
+        try write(max(0, revision), "workspace-revision", in: directory(userId))
+    }
+
     @discardableResult
     public func clear(userId: String, resetId: String? = nil, expectedGeneration: Int? = nil) throws -> Bool {
         if let expectedGeneration, try generation(userId: userId) != expectedGeneration { throw RepositoryError.accountChanged }
@@ -516,7 +533,8 @@ public actor LocalRepository {
         let next = try generation(userId: userId) + 1
         try transaction(in: folder) { stage in
             for key in ["active", "metadata", "metadata-index", "pending", "pending-metadata",
-                        "refresh-retry", "access", "locked", "appearance", "onboarding", "imported-account"] {
+                        "refresh-retry", "access", "locked", "appearance", "onboarding",
+                        "imported-account", "workspace-revision"] {
                 try write(nil as String?, key, in: stage)
             }
             try write(next, "generation", in: stage)

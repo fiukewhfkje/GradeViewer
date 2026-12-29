@@ -15,6 +15,8 @@ private final class TestWorker: URLProtocol, @unchecked Sendable {
         var pending: [Reply] = []
         var paths: [String] = []
         var visibility: [JSONRow] = []
+        var workspacePosts: [JSONRow] = []
+        var workspaceUsers: [String] = []
     }
 
     static let scripts = OSAllocatedUnfairLock(initialState: [String: Script]())
@@ -30,7 +32,7 @@ private final class TestWorker: URLProtocol, @unchecked Sendable {
         let reply = Self.scripts.withLock { scripts -> Reply? in
             let host = url.host!
             scripts[host]?.paths.append(path)
-            if path == "course-visibility" {
+            if path == "course-visibility" || path == "workspace" {
                 var data = request.httpBody ?? Data()
                 if let stream = request.httpBodyStream {
                     stream.open()
@@ -42,7 +44,16 @@ private final class TestWorker: URLProtocol, @unchecked Sendable {
                         data.append(contentsOf: bytes.prefix(n))
                     }
                 }
-                scripts[host]?.visibility.append((try? JSONDecoder().decode(JSONRow.self, from: data)) ?? [:])
+                if path == "course-visibility" {
+                    scripts[host]?.visibility.append((try? JSONDecoder().decode(JSONRow.self, from: data)) ?? [:])
+                } else {
+                    if let userHeader = request.value(forHTTPHeaderField: "X-Workspace-User") {
+                        scripts[host]?.workspaceUsers.append(userHeader)
+                    }
+                    if request.httpMethod == "POST" {
+                        scripts[host]?.workspacePosts.append((try? JSONDecoder().decode(JSONRow.self, from: data)) ?? [:])
+                    }
+                }
             }
             guard scripts[host]?.pending.first?.path == path else { return nil }
             return scripts[host]?.pending.removeFirst()
@@ -1042,5 +1053,218 @@ final class StoreAndSyncTests: XCTestCase {
         let cleaned = sanitizeSavedState(saved, features: features, verifiedAccount: nil)
         XCTAssertNil(cleaned.account)
         XCTAssertEqual(Array(cleaned.gpa?.courses.keys ?? [:].keys), ["[\"s1\",\"1001\"]"])
+    }
+
+    func testMergeSyncedStateUnionsHistoryArchivesAndRespectsEditPreference() throws {
+        let g = try Golden.load()
+        let baseCourse = g.engine.courses[0]
+        var localCourse = baseCourse
+        localCourse.fetched = 100
+        localCourse.removed = ["rem-local"]
+        localCourse.assignments = [
+            Assignment(id: "a1", title: "Quiz 1: Limits", fields: ["matched_item": "m1"]),
+            Assignment(id: "a2", title: "Assignment 2"),
+        ]
+        localCourse.history = [
+            GradeObservation(id: "o2", date: 2000, grade: Grade(percent: 90.0), provider: "schoology"),
+            GradeObservation(id: "o1", date: 1000, grade: Grade(percent: 88.0, letter: "B+"), provider: "schoology"),
+            GradeObservation(id: "o-letter-a", date: 1500, grade: Grade(percent: nil, letter: "A"), provider: "schoology"),
+        ]
+
+        var remoteCourse = baseCourse
+        remoteCourse.fetched = 200
+        remoteCourse.grade = Grade(percent: 94.5, letter: "A")
+        remoteCourse.removed = ["rem-local", "rem-remote"]
+        remoteCourse.assignments = [
+            Assignment(id: "a1", title: "Untitled Assignment", fields: ["matched_item": "m1"]),
+            Assignment(id: "a2", title: "Homework 2"),
+        ]
+        remoteCourse.history = [
+            GradeObservation(id: "o2-dup", date: 2000, grade: Grade(percent: 90.0, letter: "A-"), provider: "schoology"),
+            GradeObservation(id: "o3", date: 3000, grade: Grade(percent: 94.5, letter: "A"), provider: "schoology"),
+            GradeObservation(id: "o-letter-b", date: 1500, grade: Grade(percent: nil, letter: "B"), provider: "schoology"),
+        ]
+
+        var archivedLocal = Course(source: g.schoology[1].courses[0])
+        archivedLocal.fetched = 50
+        archivedLocal.history = [GradeObservation(id: "arc1", date: 500, grade: Grade(percent: 85), provider: "schoology")]
+        var archivedRemote = archivedLocal
+        archivedRemote.fetched = 90
+        archivedRemote.history = [GradeObservation(id: "arc2", date: 600, grade: Grade(percent: 87), provider: "schoology")]
+        var activeShadowInArchive = baseCourse
+        activeShadowInArchive.fetched = 999
+
+        let local = SavedState(
+            account: "sample",
+            courses: [localCourse],
+            archivedSchoology: [archivedLocal],
+            scenarios: [localCourse.id: Scenario(scores: ["a1": 10])],
+            gpa: GpaSettings(weighting: .equal, courses: ["k": .init(level: .honors)]),
+            carmenGpa: GpaSettings(weighting: .credits, courses: [:]),
+            metadata: ["100": .init(account: "sample", fetched: 1, fingerprint: "fp", payload: .init(section: [:], items: [], categories: [], periods: []))]
+        )
+        let remote = SavedState(
+            account: "sample",
+            courses: [remoteCourse],
+            archivedSchoology: [archivedRemote, activeShadowInArchive],
+            scenarios: [remoteCourse.id: Scenario(scores: ["a1": 20])],
+            gpa: GpaSettings(weighting: .credits, courses: ["k": .init(level: .advanced)]),
+            carmenGpa: nil
+        )
+
+        let preferRemote = mergeSyncedState(local: local, remote: remote, preferRemoteEdits: true)
+        XCTAssertEqual(preferRemote.courses.count, 1)
+        let merged = preferRemote.courses[0]
+        XCTAssertEqual(merged.fetched, 200)
+        XCTAssertEqual(merged.grade, Grade(percent: 94.5, letter: "A"))
+        XCTAssertEqual(merged.assignments.first { $0.id == "a1" }?.title, "Quiz 1: Limits")
+        XCTAssertEqual(merged.assignments.first { $0.id == "a2" }?.title, "Homework 2")
+        XCTAssertEqual(merged.removed, ["rem-local", "rem-remote"])
+        XCTAssertEqual(merged.history.map(\.date), [1000, 1500, 1500, 2000, 3000])
+        XCTAssertEqual(merged.history.first { $0.date == 2000 }?.grade.letter, "A-")
+        XCTAssertEqual(preferRemote.archivedSchoology?.map(\.id), [archivedLocal.id])
+        XCTAssertEqual(preferRemote.archivedSchoology?.first?.history.map(\.date), [500, 600])
+        XCTAssertEqual(preferRemote.scenarios[localCourse.id]?.scores["a1"], 20)
+        XCTAssertEqual(preferRemote.gpa?.weighting, .credits)
+        XCTAssertEqual(preferRemote.carmenGpa?.weighting, .credits)
+        XCTAssertNotNil(preferRemote.metadata)
+
+        let preferLocal = mergeSyncedState(local: local, remote: remote, preferRemoteEdits: false)
+        XCTAssertEqual(preferLocal.scenarios[localCourse.id]?.scores["a1"], 10)
+        XCTAssertEqual(preferLocal.gpa?.weighting, .equal)
+        XCTAssertNil(stripForSync(preferLocal).metadata)
+
+        let fresh = SavedState(account: "sample", metadata: local.metadata)
+        let adopted = mergeSyncedState(local: fresh, remote: remote, preferRemoteEdits: true)
+        XCTAssertEqual(adopted.courses.count, 1)
+        XCTAssertNotNil(adopted.metadata)
+    }
+
+    func testFreshDevicePullsSyncedWorkspaceAndAppliesAppearance() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        let g = try Golden.load()
+        var course = g.engine.courses[0]
+        course.history = [GradeObservation(id: "h1", date: 1000, grade: Grade(percent: 92.5, letter: "A-"), provider: "schoology")]
+        let archived = Course(source: g.schoology[1].courses[0])
+        let remoteSaved = SavedState(
+            account: "sample",
+            courses: [course],
+            archivedSchoology: [archived],
+            scenarios: [course.id: Scenario(scores: ["a1": 19])],
+            gpa: GpaSettings(weighting: .credits, courses: [:])
+        )
+        var remoteStatus = f.status
+        remoteStatus.schoologyConnected = false
+        remoteStatus.connected = false
+        remoteStatus.account = nil
+        remoteStatus.workspaceRevision = 4
+
+        try f.reply("auth/login", VerifyCodeResponse(user: f.user, sessionExpires: 4e12))
+        try f.reply("refresh/start", RefreshStart(status: remoteStatus))
+        try f.reply("workspace", SyncedWorkspaceResponse(
+            revision: 4,
+            updatedAt: 5000,
+            saved: remoteSaved,
+            appearance: SyncedAppearance(theme: "dark", gradeOrder: "letter", courseDensity: "compact"),
+            status: remoteStatus
+        ))
+        try await f.repo.saveAppearance(.init(biometricLockEnabled: true), userId: f.uid)
+        await f.store.login(email: f.user.email, password: "fixture password")
+
+        XCTAssertEqual(f.paths, ["auth/login", "refresh/start", "workspace"])
+        XCTAssertEqual(f.store.workspaceRevision, 4)
+        let storedRev = try await f.repo.loadWorkspaceRevision(userId: f.uid)
+        XCTAssertEqual(storedRev, 4)
+        XCTAssertEqual(f.store.saved.courses.map(\.id), [course.id])
+        XCTAssertEqual(f.store.saved.archivedSchoology?.map(\.id), [archived.id])
+        XCTAssertEqual(f.store.saved.scenarios[course.id]?.scores["a1"], 19)
+        XCTAssertEqual(f.store.saved.gpa?.weighting, .credits)
+        XCTAssertEqual(f.store.appearance, UserAppearanceSettings(
+            theme: .dark, gradeOrder: .letter, courseDensity: .compact, biometricLockEnabled: true
+        ))
+        XCTAssertEqual(f.store.phase, .ready)
+        let users = TestWorker.scripts.withLock { $0[f.host]?.workspaceUsers ?? [] }
+        XCTAssertEqual(users, [f.uid])
+    }
+
+    func testWorkspacePushOnZeroRevEditsImportConflictRetryAndClearResetsRevision() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        let g = try Golden.load()
+        let course = g.engine.courses[0]
+        let meta: [String: SectionMetadataCache] = [
+            "100": .init(account: "sample", fetched: 1, fingerprint: "fp", payload: .init(section: [:], items: [], categories: [], periods: []))
+        ]
+        try await f.repo.save(.init(account: "sample", courses: [course], metadata: meta), userId: f.uid)
+
+        var remoteStatus = f.status
+        remoteStatus.connected = false
+        remoteStatus.schoologyConnected = false
+        remoteStatus.account = nil
+        remoteStatus.workspaceRevision = 0
+        try f.reply("auth/login", VerifyCodeResponse(user: f.user, sessionExpires: 4e12))
+        try f.reply("refresh/start", RefreshStart(status: remoteStatus))
+        try f.reply("workspace", SaveWorkspaceResponse(revision: 1, updatedAt: 1000))
+        await f.store.login(email: f.user.email, password: "fixture password")
+        try await f.waitForRequest("workspace", count: 1)
+        for _ in 0..<200 where f.store.workspaceRevision != 1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(f.store.workspaceRevision, 1)
+        let firstPost = try XCTUnwrap(TestWorker.scripts.withLock { $0[f.host]?.workspacePosts.first })
+        XCTAssertEqual(firstPost["baseRevision"]?.doubleValue, 0)
+        XCTAssertNil(firstPost["saved"]?.objectValue?["metadata"])
+
+        // Edit triggers push -> 409 workspaceConflict -> GET + merge (prefer local) + retry POST
+        var conflictCourse = course
+        conflictCourse.history = [GradeObservation(id: "remote-h", date: 500, grade: Grade(percent: 80), provider: "schoology")]
+        let conflictSaved = SavedState(
+            account: "sample",
+            courses: [conflictCourse],
+            scenarios: [course.id: Scenario(scores: ["a1": 5])],
+            gpa: GpaSettings(weighting: .credits, courses: [:])
+        )
+        try f.reply("workspace", ["error": "workspaceConflict", "revision": 2] as JSONRow, status: 409)
+        try f.reply("workspace", SyncedWorkspaceResponse(revision: 2, updatedAt: 2000, saved: conflictSaved))
+        try f.reply("workspace", SaveWorkspaceResponse(revision: 3, updatedAt: 3000))
+        f.store.setWhatIfScore(courseID: course.id, assignmentID: "a1", earned: 17, possible: 20)
+        for _ in 0..<200 where f.store.workspaceRevision != 3 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(f.store.workspaceRevision, 3)
+        XCTAssertEqual(f.store.saved.scenarios[course.id]?.scores["a1"], 17)
+        XCTAssertEqual(f.store.saved.courses.first?.history.map(\.id), ["remote-h"] + course.history.map(\.id))
+        let retryPost = try XCTUnwrap(TestWorker.scripts.withLock { $0[f.host]?.workspacePosts.last })
+        XCTAssertEqual(retryPost["baseRevision"]?.doubleValue, 2)
+        XCTAssertNil(retryPost["saved"]?.objectValue?["metadata"])
+
+        // .gvpack import triggers workspace push
+        let payload = MigrationPayload(
+            exportedAt: g.now,
+            local: .init(saved: SavedState(account: "sample", courses: [course], scenarios: [:]))
+        )
+        let raw = try encryptMigrationBackup(payload, passphrase: "fixture-password-1")
+        var afterImportStatus = remoteStatus
+        afterImportStatus.workspaceRevision = 3
+        try f.reply("status", afterImportStatus)
+        try f.reply("workspace", SaveWorkspaceResponse(revision: 4, updatedAt: 4000))
+        _ = try await f.store.importGvpack(rawText: raw, passphrase: "fixture-password-1")
+        for _ in 0..<200 where f.store.workspaceRevision != 4 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(f.store.workspaceRevision, 4)
+
+        // clearAllUserData resets persisted workspaceRevision
+        try f.reply("account/clear-data", ClearDataResponse(resetId: "reset-ws"))
+        try f.reply("status", afterImportStatus)
+        try await f.store.clearAllUserData()
+        XCTAssertEqual(f.store.workspaceRevision, 0)
+        let clearedRev = try await f.repo.loadWorkspaceRevision(userId: f.uid)
+        XCTAssertEqual(clearedRev, 0)
+
+        XCTAssertFalse(errorMessage(RequestError(code: "workspaceConflict")).contains("Unable to complete"))
+        XCTAssertFalse(errorMessage(RequestError(code: "workspaceAccountMismatch")).contains("Unable to complete"))
+        XCTAssertFalse(errorMessage(RequestError(code: "identityMismatch")).contains("Unable to complete"))
     }
 }

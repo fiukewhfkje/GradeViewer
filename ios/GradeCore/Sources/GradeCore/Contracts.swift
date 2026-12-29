@@ -453,6 +453,7 @@ public struct HostedStatus: Codable, Hashable, Sendable {
     public var schoologyVisibility: SchoologyVisibility?
     public var portals: PortalsStatusMap?
     public var resetId: String?
+    public var workspaceRevision: Int?
 
     public init(
         authenticated: Bool,
@@ -468,7 +469,8 @@ public struct HostedStatus: Codable, Hashable, Sendable {
         refreshAvailableAt: Double? = nil,
         schoologyVisibility: SchoologyVisibility? = nil,
         portals: PortalsStatusMap? = nil,
-        resetId: String? = nil
+        resetId: String? = nil,
+        workspaceRevision: Int? = nil
     ) {
         self.authenticated = authenticated
         self.connected = connected
@@ -484,6 +486,7 @@ public struct HostedStatus: Codable, Hashable, Sendable {
         self.schoologyVisibility = schoologyVisibility
         self.portals = portals
         self.resetId = resetId
+        self.workspaceRevision = workspaceRevision
     }
 }
 
@@ -704,4 +707,78 @@ public struct ClearDataResponse: Codable, Hashable, Sendable {
 public struct OkResponse: Codable, Hashable, Sendable {
     public var ok: Bool
     public init(ok: Bool = true) { self.ok = ok }
+}
+
+public struct SyncedAppearance: Codable, Hashable, Sendable {
+    public var theme: String?
+    public var gradeOrder: String?
+    public var courseDensity: String?
+
+    public init(
+        theme: String? = nil,
+        gradeOrder: String? = nil,
+        courseDensity: String? = nil
+    ) {
+        self.theme = theme
+        self.gradeOrder = gradeOrder
+        self.courseDensity = courseDensity
+    }
+
+    public init(settings: UserAppearanceSettings) {
+        self.init(
+            theme: settings.theme.rawValue,
+            gradeOrder: settings.gradeOrder.rawValue,
+            courseDensity: settings.courseDensity.rawValue
+        )
+    }
+}
+
+public struct SyncedWorkspaceResponse: Codable, Hashable, Sendable {
+    public var revision: Int
+    public var updatedAt: Double?
+    public var saved: SavedState?
+    public var appearance: SyncedAppearance?
+    public var status: HostedStatus?
+
+    public init(
+        revision: Int,
+        updatedAt: Double? = nil,
+        saved: SavedState? = nil,
+        appearance: SyncedAppearance? = nil,
+        status: HostedStatus? = nil
+    ) {
+        self.revision = revision
+        self.updatedAt = updatedAt
+        self.saved = saved
+        self.appearance = appearance
+        self.status = status
+    }
+}
+
+public struct SaveWorkspaceRequest: Codable, Hashable, Sendable {
+    public var baseRevision: Int?
+    public var saved: SavedState
+    public var appearance: SyncedAppearance?
+
+    public init(
+        baseRevision: Int? = nil,
+        saved: SavedState,
+        appearance: SyncedAppearance? = nil
+    ) {
+        self.baseRevision = baseRevision
+        self.saved = stripForSync(saved)
+        self.appearance = appearance
+    }
+}
+
+public struct SaveWorkspaceResponse: Codable, Hashable, Sendable {
+    public var ok: Bool
+    public var revision: Int
+    public var updatedAt: Double
+
+    public init(ok: Bool = true, revision: Int, updatedAt: Double) {
+        self.ok = ok
+        self.revision = revision
+        self.updatedAt = updatedAt
+    }
 }

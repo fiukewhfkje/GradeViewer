@@ -5,14 +5,16 @@ public struct RequestError: Error, Equatable, Sendable {
     public let retryAfter: Double?
     public let status: Int?
     public let provider: String?
+    public let revision: Int?
 
     var sessionRejected: Bool { code == "signInRequired" || status == 401 }
 
-    public init(code: String, retryAfter: Double? = nil, status: Int? = nil, provider: String? = nil) {
+    public init(code: String, retryAfter: Double? = nil, status: Int? = nil, provider: String? = nil, revision: Int? = nil) {
         self.code = code
         self.retryAfter = retryAfter
         self.status = status
         self.provider = provider
+        self.revision = revision
     }
 }
 
@@ -110,6 +112,9 @@ private let messages = [
     "malformed": "Schoology returned an unsupported response. Your saved data is retained.",
     "storageFailed": "Couldn’t save grades on this iPhone. Free some storage and try again.",
     "incompleteSnapshot": "The snapshot was incomplete. Your saved data is retained.",
+    "workspaceConflict": "Your workspace was updated on another device. Syncing the latest changes now.",
+    "workspaceAccountMismatch": "This synced workspace belongs to a different account. Your local data was not replaced.",
+    "identityMismatch": "Your session changed. Sign in again to sync your workspace.",
 ]
 
 public func errorMessage(_ error: Error) -> String {
@@ -255,7 +260,11 @@ public actor HostedAPIClient {
         }
     }
 
-    private func request<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
+    private func request<T: Decodable>(
+        _ path: String,
+        body: Data? = nil,
+        headers: [String: String] = [:]
+    ) async throws -> T {
         try Task.checkCancellation()
         guard let server = Self.originURL(baseURL) else { throw RequestError(code: "originRejected") }
         let generation = originGeneration
@@ -267,6 +276,9 @@ public actor HostedAPIClient {
         request.httpShouldHandleCookies = false
         if let token = tokenStore.loadToken(for: origin) {
             request.setValue(name + "=" + token, forHTTPHeaderField: "Cookie")
+        }
+        for (field, value) in headers {
+            request.setValue(value, forHTTPHeaderField: field)
         }
         if let body {
             request.httpMethod = "POST"
@@ -291,7 +303,8 @@ public actor HostedAPIClient {
             guard let value = try? decoder.decode(JSONValue.self, from: data) else { throw invalid }
             throw RequestError(code: value.objectValue?["error"]?.stringValue ?? "requestFailed",
                                retryAfter: value.objectValue?["retryAfter"]?.doubleValue, status: status,
-                               provider: path.hasPrefix("carmen/") ? "carmen" : nil)
+                               provider: path.hasPrefix("carmen/") ? "carmen" : nil,
+                               revision: value.objectValue?["revision"]?.doubleValue.map(Int.init))
         }
         let value: T
         do { value = try decoder.decode(T.self, from: data) }
@@ -445,6 +458,21 @@ public actor HostedAPIClient {
 
     public func importBackup(_ credentials: MigrationCredentialsBackup) async throws -> ImportBackupResponse {
         try await request("account/import-backup", body: JSONEncoder().encode(credentials))
+    }
+
+    public func fetchWorkspace(expectedUserId: String? = nil) async throws -> SyncedWorkspaceResponse {
+        let headers = expectedUserId.flatMap { $0.isEmpty ? nil : ["X-Workspace-User": $0] } ?? [:]
+        return try await request("workspace", headers: headers)
+    }
+
+    public func saveWorkspace(_ body: SaveWorkspaceRequest, expectedUserId: String? = nil) async throws -> SaveWorkspaceResponse {
+        let lean = SaveWorkspaceRequest(
+            baseRevision: body.baseRevision,
+            saved: body.saved,
+            appearance: body.appearance
+        )
+        let headers = expectedUserId.flatMap { $0.isEmpty ? nil : ["X-Workspace-User": $0] } ?? [:]
+        return try await request("workspace", body: JSONEncoder().encode(lean), headers: headers)
     }
 
     private struct AdminBody: Encodable {

@@ -51,6 +51,7 @@ public final class GradeViewerStore {
     public private(set) var visibilitySaving = false
     public var visibilityError: String?
     public private(set) var schoologyConnecting = false
+    public private(set) var workspaceRevision = 0
 
     // MARK: - Portals (Infinite Campus / CarmenCanvas)
     public private(set) var campusLogin: PortalLogin?
@@ -77,6 +78,8 @@ public final class GradeViewerStore {
     private var pendingWrite: Task<Void, Never>?
     private var activeRefreshTask: Task<Void, Never>?
     private var scheduledRetryTask: Task<Void, Never>?
+    private var workspacePushVersion = 0
+    private var workspacePushTask: Task<Void, Never>?
 
     public init(
         api: HostedAPIClient = HostedAPIClient(),
@@ -185,6 +188,7 @@ public final class GradeViewerStore {
         let settings = try await repository.loadAppearance(userId: uid)
         let retry = try await repository.loadRefreshRetry(userId: uid)
         let onboarded = try await repository.isOnboardingCompleted(userId: uid)
+        let wsRev = try await repository.loadWorkspaceRevision(userId: uid)
         guard try await repository.generation(userId: uid) == gen, epoch == sessionEpoch else {
             throw RepositoryError.accountChanged
         }
@@ -193,6 +197,7 @@ public final class GradeViewerStore {
         saved = local
         appearance = settings
         refreshRetry = retry
+        workspaceRevision = wsRev
         phase = (hasSavedGrades(saved) || onboarded) ? .ready : .onboarding
         if let retry { scheduleSinglePersistedRetryIfWaiting(userId: uid, retry: retry) }
     }
@@ -421,6 +426,8 @@ public final class GradeViewerStore {
         scheduledRetryTask = nil
         pendingWrite?.cancel()
         pendingWrite = nil
+        workspacePushTask?.cancel()
+        workspacePushTask = nil
     }
 
     private func resetUserState() {
@@ -435,6 +442,8 @@ public final class GradeViewerStore {
         visibilitySaving = false
         visibilityError = nil
         schoologyConnecting = false
+        workspaceRevision = 0
+        workspacePushVersion = 0
         campusLogin = nil
         carmenLogin = nil
         campusCourses = nil
@@ -596,6 +605,11 @@ public final class GradeViewerStore {
             user = active
             status = remote
             if !remote.connected && remote.account == nil && saved.account == nil && hasSavedGrades(saved) {
+                if let remoteRev = remote.workspaceRevision, remoteRev > workspaceRevision {
+                    try await pullWorkspaceIfNewer(userId: id, remoteRevision: remoteRev, active: active, epoch: epoch)
+                } else if remote.workspaceRevision == 0 {
+                    scheduleWorkspacePush()
+                }
                 syncFeedback = nil
                 let onboarded = try await repository.isOnboardingCompleted(userId: id)
                 try await check(epoch)
@@ -619,11 +633,16 @@ public final class GradeViewerStore {
                 try await publishSnapshot(recovered, epoch: epoch)
             }
             try await check(epoch)
+            if let remoteRev = remote.workspaceRevision, remoteRev > workspaceRevision {
+                try await pullWorkspaceIfNewer(userId: id, remoteRevision: remoteRev, active: active, epoch: epoch)
+            }
+            try await check(epoch)
             try await synchronizeVisibility(remote, epoch: epoch)
             let available = max(remote.cooldown ?? 0, remote.refreshAvailableAt ?? 0)
             if available > 0 { cooldownUntil = Date(timeIntervalSince1970: max(available, schoologyDeadline) / 1000) }
+            var didRefreshLive = false
             let shouldClearDisconnectedSchoology =
-                remote.schoologyConnected == false && saved.account != nil && saved.courses.contains(where: isSchoology)
+                remote.connected && remote.schoologyConnected == false && saved.account != nil && saved.courses.contains(where: isSchoology)
             if active.features.schoology, schoology,
                shouldClearDisconnectedSchoology || (!blocked && (available <= Date().timeIntervalSince1970 * 1000 || started.schoology != nil) && remote.schoologyConnected == true) {
                 do {
@@ -641,6 +660,7 @@ public final class GradeViewerStore {
                     cooldownUntil = deadline > 0 ? Date(timeIntervalSince1970: deadline / 1000) : nil
                     syncFeedback = nil
                     lastSyncedAt = Date()
+                    didRefreshLive = true
                 } catch {
                     try await check(epoch)
                     if rejected(error) { throw error }
@@ -661,21 +681,170 @@ public final class GradeViewerStore {
                     try await publishSnapshot(refreshed, epoch: epoch)
                     portalFeedback[provider] = nil
                     lastSyncedAt = Date()
+                    didRefreshLive = true
                 } catch {
                     try await check(epoch)
                     if rejected(error) { throw error }
                     portalFeedback[provider] = requestFeedback(error)
                 }
             }
+            if let remoteRev = remote.workspaceRevision,
+               hasSavedGrades(saved),
+               (remoteRev == 0 || didRefreshLive) {
+                scheduleWorkspacePush()
+            }
             let onboarded = try await repository.isOnboardingCompleted(userId: id)
             try await check(epoch)
-            if onboarded || (switched && remote.connected) { phase = .ready }
+            if onboarded || hasSavedGrades(saved) || (switched && remote.connected) { phase = .ready }
         } catch {
             guard await current(epoch) else { return }
             if rejected(error) { await transitionToSignedOut(lockReceipt: true); return }
             do { try await recordFailure(error, claimed: claimed, epoch: epoch) }
             catch { if await current(epoch) { syncFeedback = requestFeedback(error) } }
             if epoch == sessionEpoch && user == nil { phase = .signedOut }
+        }
+    }
+
+    // MARK: - Encrypted Cross-Device Workspace Sync
+
+    private func pullWorkspaceIfNewer(
+        userId: String,
+        remoteRevision: Int,
+        active: HostedUser,
+        epoch: Int
+    ) async throws {
+        let localRev = try await repository.loadWorkspaceRevision(userId: userId)
+        try await check(epoch)
+        guard remoteRevision > localRev else {
+            workspaceRevision = localRev
+            return
+        }
+        let response: SyncedWorkspaceResponse
+        do {
+            response = try await api.fetchWorkspace(expectedUserId: userId)
+        } catch {
+            try await check(epoch)
+            if rejected(error) { throw error }
+            return
+        }
+        try await check(epoch)
+        guard user?.id == userId else { throw RepositoryError.accountChanged }
+        if let remoteStatus = response.status, remoteStatus.user?.id == userId {
+            status = remoteStatus
+        }
+        if let remoteSaved = response.saved {
+            await pendingWrite?.value
+            try await check(epoch)
+            let localState = try await repository.loadActive(userId: userId)
+            try await check(epoch)
+            if let localAccount = localState.account,
+               let remoteAccount = remoteSaved.account,
+               localAccount != remoteAccount {
+                return
+            }
+            let verifiedAccount = localState.account ?? status?.account
+            let sanitized = sanitizeSavedState(remoteSaved, features: active.features, verifiedAccount: verifiedAccount)
+            let merged = mergeSyncedState(local: localState, remote: sanitized, preferRemoteEdits: true)
+            let stored = try await repository.save(merged, userId: userId, expectedGeneration: generation)
+            try await check(epoch)
+            try await publishSnapshot(stored, epoch: epoch)
+        }
+        if let remoteAppearance = response.appearance {
+            let updated = appearance.applying(remoteAppearance)
+            if updated != appearance {
+                try await repository.saveAppearance(updated, userId: userId, expectedGeneration: generation)
+                try await check(epoch)
+                appearance = updated
+            }
+        }
+        let nextRev = max(localRev, response.revision)
+        try await repository.saveWorkspaceRevision(nextRev, userId: userId, expectedGeneration: generation)
+        try await check(epoch)
+        workspaceRevision = nextRev
+    }
+
+    private func scheduleWorkspacePush() {
+        guard status?.workspaceRevision != nil, !transitioning, user != nil else { return }
+        let epoch = sessionEpoch
+        workspacePushVersion += 1
+        let version = workspacePushVersion
+        let prior = workspacePushTask
+        workspacePushTask = Task { [weak self] in
+            await prior?.value
+            guard let self, await self.current(epoch), version == self.workspacePushVersion else { return }
+            await self.pushWorkspace(epoch: epoch)
+        }
+    }
+
+    private func pushWorkspace(epoch: Int) async {
+        let write = pendingWrite
+        await write?.value
+        guard await current(epoch), !transitioning,
+              let activeUser = user,
+              status?.workspaceRevision != nil else { return }
+        do {
+            let localState = try await repository.loadActive(userId: activeUser.id)
+            guard await current(epoch), user?.id == activeUser.id else { return }
+            guard hasSavedGrades(localState) || localState.gpa != nil || localState.carmenGpa != nil || !localState.scenarios.isEmpty else {
+                return
+            }
+            let baseRev = try await repository.loadWorkspaceRevision(userId: activeUser.id)
+            guard await current(epoch), user?.id == activeUser.id else { return }
+            let request = SaveWorkspaceRequest(
+                baseRevision: baseRev,
+                saved: localState,
+                appearance: SyncedAppearance(settings: appearance)
+            )
+            do {
+                let res = try await api.saveWorkspace(request, expectedUserId: activeUser.id)
+                guard await current(epoch), user?.id == activeUser.id else { return }
+                try await repository.saveWorkspaceRevision(res.revision, userId: activeUser.id, expectedGeneration: generation)
+                workspaceRevision = res.revision
+                status?.workspaceRevision = res.revision
+            } catch let error as RequestError where error.code == "workspaceConflict" {
+                guard await current(epoch), user?.id == activeUser.id else { return }
+                let remote = try await api.fetchWorkspace(expectedUserId: activeUser.id)
+                guard await current(epoch), user?.id == activeUser.id else { return }
+                if let remoteStatus = remote.status, remoteStatus.user?.id == activeUser.id {
+                    status = remoteStatus
+                }
+                var toPush = localState
+                if let remoteSaved = remote.saved {
+                    await pendingWrite?.value
+                    guard await current(epoch), user?.id == activeUser.id else { return }
+                    let latestLocal = try await repository.loadActive(userId: activeUser.id)
+                    guard await current(epoch), user?.id == activeUser.id else { return }
+                    if let localAccount = latestLocal.account,
+                       let remoteAccount = remoteSaved.account,
+                       localAccount != remoteAccount {
+                        return
+                    }
+                    let verifiedAccount = latestLocal.account ?? status?.account
+                    let sanitized = sanitizeSavedState(remoteSaved, features: activeUser.features, verifiedAccount: verifiedAccount)
+                    let merged = mergeSyncedState(local: latestLocal, remote: sanitized, preferRemoteEdits: false)
+                    let stored = try await repository.save(merged, userId: activeUser.id, expectedGeneration: generation)
+                    guard await current(epoch), user?.id == activeUser.id else { return }
+                    try await publishSnapshot(stored, epoch: epoch)
+                    toPush = stored
+                }
+                let retryRequest = SaveWorkspaceRequest(
+                    baseRevision: remote.revision,
+                    saved: toPush,
+                    appearance: SyncedAppearance(settings: appearance)
+                )
+                let retryRes = try await api.saveWorkspace(retryRequest, expectedUserId: activeUser.id)
+                guard await current(epoch), user?.id == activeUser.id else { return }
+                try await repository.saveWorkspaceRevision(retryRes.revision, userId: activeUser.id, expectedGeneration: generation)
+                workspaceRevision = retryRes.revision
+                status?.workspaceRevision = retryRes.revision
+            } catch let error as RequestError where error.code == "workspaceAccountMismatch" {
+                return
+            }
+        } catch {
+            guard await current(epoch) else { return }
+            if rejected(error) {
+                await transitionToSignedOut(lockReceipt: true)
+            }
         }
     }
 
@@ -981,6 +1150,7 @@ public final class GradeViewerStore {
         enqueueWrite { repo, uid, gen in
             try await repo.update(userId: uid, account: account, expectedGeneration: gen, mutate: apply)
         }
+        scheduleWorkspacePush()
     }
 
     // MARK: - GPA Settings
@@ -1073,6 +1243,7 @@ public final class GradeViewerStore {
                 }
             }
         }
+        scheduleWorkspacePush()
     }
 
     // MARK: - .gvpack Backup Import & Clear Data
@@ -1081,7 +1252,11 @@ public final class GradeViewerStore {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
         guard !transitioning else { throw RepositoryError.accountChanged }
         transitioning = true
-        defer { transitioning = false }
+        var shouldPushWorkspace = false
+        defer {
+            transitioning = false
+            if shouldPushWorkspace { scheduleWorkspacePush() }
+        }
         let payload = try decryptMigrationBackup(rawText, passphrase: passphrase)
         let currentConnectedAccount = status?.connected == true ? status?.account : nil
         let backupAccount = payload.credentials?.schoology?.account ?? payload.local?.saved?.account
@@ -1212,6 +1387,9 @@ public final class GradeViewerStore {
         if connectedProvider && payload.local?.saved == nil {
             await refresh(manual: true)
         }
+        if payload.local?.saved != nil || payload.local?.appearance != nil {
+            shouldPushWorkspace = true
+        }
         return rows
     }
 
@@ -1259,6 +1437,9 @@ public final class GradeViewerStore {
         let settings = appearance
         enqueueWrite { repo, uid, gen in
             try await repo.mergeAppearance(from: prior, to: settings, userId: uid, generation: gen)
+        }
+        if SyncedAppearance(settings: prior) != SyncedAppearance(settings: settings) {
+            scheduleWorkspacePush()
         }
     }
 
