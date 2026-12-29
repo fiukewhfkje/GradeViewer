@@ -130,7 +130,12 @@ import type { VerifyCodeResponse } from "./api";
 import { GradeGraph } from "./GradeGraph";
 
 import { synchronizeVisibility } from "./course-visibility";
-import { PullRefresh } from "./PullRefresh";
+import {
+  applyPendingAppUpdate,
+  checkForAppUpdate,
+  setAppUpdateBusyCheck,
+  startAppUpdates,
+} from "./app-updates";
 import {
   Grade,
   Menu,
@@ -220,21 +225,7 @@ async function signedIn(response: VerifyCodeResponse) {
 
 type AppProps = { initial?: repository.WorkspaceData; initialStatus?: Status };
 export default function App({ initial, initialStatus }: AppProps) {
-  useEffect(() => {
-    const build = document.querySelector<HTMLMetaElement>(
-      'meta[name="gradeviewer-build"]',
-    )?.content;
-    if (!build || !("serviceWorker" in navigator)) return;
-    const workers = navigator.serviceWorker;
-    const cleanup = () =>
-      workers.controller?.postMessage({ type: "CLEANUP_CACHES", build });
-    workers.addEventListener("controllerchange", cleanup);
-    void workers
-      .register("/sw.js", { updateViaCache: "none" })
-      .then(cleanup)
-      .catch(() => {});
-    return () => workers.removeEventListener("controllerchange", cleanup);
-  }, []);
+  useEffect(() => startAppUpdates(), []);
   if (!initial?.userId)
     return <AuthScreen auth={initialStatus?.auth} onSignedIn={signedIn} />;
   return <Workspace initial={initial} initialStatus={initialStatus} />;
@@ -341,7 +332,6 @@ function Workspace({
     cacheGeneration = useRef(0),
     navBar = useRef<HTMLDivElement>(null),
     app = useRef<HTMLDivElement>(null),
-    refreshContent = useRef<HTMLDivElement>(null),
     content = useRef<HTMLElement>(null),
     quarterBody = useRef<HTMLDivElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
@@ -488,6 +478,7 @@ function Workspace({
   }
   const syncTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const syncQueue = useRef(Promise.resolve());
+  const syncInFlight = useRef(false);
   const syncController = useRef(new AbortController());
   function cancelSync() {
     clearTimeout(syncTimer.current);
@@ -505,37 +496,43 @@ function Workspace({
       syncQueue.current = syncQueue.current
         .then(async () => {
           if (signal.aborted || sessionEnded.current) return;
-          const data = await repository.refreshContext(userId);
-          if (
-            signal.aborted ||
-            data.receipt?.locked ||
-            (data.receipt?.account && data.receipt.account !== data.saved.account) ||
-            data.generation !== generation ||
-            !hasSavedGrades(data.saved)
-          )
-            return;
-          const result = await pushWorkspace(
-            userId,
-            data.saved,
-            data.workspaceRevision,
-            { ...readLocalAppearance(userId), ...imported },
-            generation,
-            signal,
-          );
-          if (
-            result?.conflict &&
-            !signal.aborted &&
-            !flight.current &&
-            stateRef.current.account === result.merged.account
-          ) {
-            const current = await repository.workspace(userId);
+          syncInFlight.current = true;
+          try {
+            const data = await repository.refreshContext(userId);
             if (
-              !signal.aborted &&
-              current.generation === generation &&
-              !current.receipt?.locked &&
-              current.saved.account === stateRef.current.account
+              signal.aborted ||
+              data.receipt?.locked ||
+              (data.receipt?.account && data.receipt.account !== data.saved.account) ||
+              data.generation !== generation ||
+              !hasSavedGrades(data.saved)
             )
-              apply(current.saved);
+              return;
+            const result = await pushWorkspace(
+              userId,
+              data.saved,
+              data.workspaceRevision,
+              { ...readLocalAppearance(userId), ...imported },
+              generation,
+              signal,
+            );
+            if (
+              result?.conflict &&
+              !signal.aborted &&
+              !flight.current &&
+              stateRef.current.account === result.merged.account
+            ) {
+              const current = await repository.workspace(userId);
+              if (
+                !signal.aborted &&
+                current.generation === generation &&
+                !current.receipt?.locked &&
+                current.saved.account === stateRef.current.account
+              )
+                apply(current.saved);
+            }
+          } finally {
+            syncInFlight.current = false;
+            applyPendingAppUpdate();
           }
         })
         .catch(() => {});
@@ -696,12 +693,25 @@ function Workspace({
     if (eligible())
       setRefreshRetry(next?.account === account ? next : undefined);
   }
+  useEffect(
+    () =>
+      setAppUpdateBusyCheck(
+        () =>
+          Boolean(flight.current) ||
+          syncInFlight.current ||
+          importBusy ||
+          visibilitySaving ||
+          switchingLms,
+      ),
+    [importBusy, visibilitySaving, switchingLms],
+  );
   async function refresh(
     credentials?: { key: string; secret: string },
     manual = false,
     scope: RefreshScope = "active",
     automaticRetry = false,
   ) {
+    if (manual) checkForAppUpdate(true);
     if (flight.current) return flight.current;
     if (sessionEnded.current) return;
     const queuedAt = Date.now();
@@ -1304,6 +1314,7 @@ function Workspace({
         if (flight.current !== task) return;
         setBusy(false);
         flight.current = undefined;
+        applyPendingAppUpdate();
       });
     flight.current = task;
     return task;
@@ -3049,21 +3060,7 @@ function Workspace({
             }
           >
             {compact && navigationBar}
-            <PullRefresh
-              container={app}
-              content={refreshContent}
-              active={tab === "grades" && gradesReady}
-              enabled={
-                canRefresh &&
-                tab === "grades" &&
-                gradesReady &&
-                !modal &&
-                !finalOpen &&
-                !install
-              }
-              refresh={() => refresh(undefined, true)}
-            />
-            <div className="refresh-content" ref={refreshContent}>
+            <div className="refresh-content">
               <main ref={content}>
                 <header
                   className={

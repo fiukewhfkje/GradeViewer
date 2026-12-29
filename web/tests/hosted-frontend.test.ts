@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from "vitest";
 import * as repo from "../src/repository";
 import { emptyState, type SavedState } from "../src/core/model";
 import { beginRefresh, readSnapshot } from "../src/refresh";
+import { createAppUpdater } from "../src/app-updates";
 import { syntheticPayload } from "./schoology-fixture";
 import {
   mergeSyncedState,
@@ -638,4 +639,121 @@ describe("optional Schoology title lookups", () => {
       }
     },
   );
+
+  it("auto-checks SW updates on resume/refresh and reloads safely once new SW controls an existing tab", async () => {
+    const swListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const winListeners = new Map<string, Set<() => void>>();
+    const postMessage = vi.fn();
+    const update = vi.fn(async () => {});
+    const reload = vi.fn();
+    let clock = 100_000;
+    let busy = false;
+    let openDialog = false;
+    let activeTag = "BODY";
+    const visibility: DocumentVisibilityState = "visible";
+    const storageMap = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+    } as unknown as Storage;
+    const makeEmitter = (map: Map<string, Set<() => void>>) => ({
+      addEventListener: (type: string, fn: () => void) => {
+        let set = map.get(type);
+        if (!set) map.set(type, (set = new Set()));
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        map.get(type)?.delete(fn);
+      },
+    });
+    const emit = (map: Map<string, Set<() => void>>, type: string) => {
+      for (const fn of map.get(type) ?? []) fn();
+    };
+
+    const firstSw = {
+      ...makeEmitter(swListeners),
+      controller: null as { postMessage: typeof postMessage } | null,
+      register: vi.fn(async () => ({ update }) as unknown as ServiceWorkerRegistration),
+    } as unknown as ServiceWorkerContainer;
+    const doc = {
+      ...makeEmitter(docListeners),
+      get visibilityState() {
+        return visibility;
+      },
+      querySelector: () => (openDialog ? ({} as Element) : null),
+      get activeElement() {
+        return { tagName: activeTag } as unknown as Element;
+      },
+    } as unknown as Document;
+    const win = makeEmitter(winListeners) as unknown as Window;
+
+    const first = createAppUpdater(
+      {
+        build: "build-1",
+        serviceWorker: firstSw,
+        document: doc,
+        window: win,
+        sessionStorage: fakeStorage,
+        reload,
+        now: () => clock,
+      },
+      () => busy,
+    );
+    await Promise.resolve();
+    (firstSw as unknown as { controller: unknown }).controller = { postMessage };
+    emit(swListeners, "controllerchange");
+    expect(reload).not.toHaveBeenCalled();
+    expect(first.isUpdateReady()).toBe(false);
+    first.dispose();
+
+    const secondSw = {
+      ...makeEmitter(swListeners),
+      controller: { postMessage },
+      register: vi.fn(async () => ({ update }) as unknown as ServiceWorkerRegistration),
+    } as unknown as ServiceWorkerContainer;
+    const updater = createAppUpdater(
+      {
+        build: "build-1",
+        serviceWorker: secondSw,
+        document: doc,
+        window: win,
+        sessionStorage: fakeStorage,
+        reload,
+        now: () => clock,
+      },
+      () => busy,
+    );
+    await Promise.resolve();
+    clock += 10_000;
+    emit(docListeners, "visibilitychange");
+    expect(update).toHaveBeenCalledTimes(0);
+    updater.check(true);
+    expect(update).toHaveBeenCalledTimes(1);
+    clock += 31_000;
+    emit(docListeners, "visibilitychange");
+    expect(update).toHaveBeenCalledTimes(2);
+
+    busy = true;
+    emit(swListeners, "controllerchange");
+    expect(updater.isUpdateReady()).toBe(true);
+    expect(reload).not.toHaveBeenCalled();
+
+    busy = false;
+    openDialog = true;
+    expect(updater.applyPending()).toBe(false);
+    openDialog = false;
+    activeTag = "INPUT";
+    expect(updater.applyPending()).toBe(false);
+
+    activeTag = "BODY";
+    expect(updater.applyPending()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    emit(swListeners, "controllerchange");
+    expect(reload).toHaveBeenCalledTimes(1);
+    updater.dispose();
+  });
 });
