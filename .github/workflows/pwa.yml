@@ -1,14 +1,14 @@
-name: Hosted GradeViewer CI
+name: GradeViewer CI
 on:
   pull_request:
-    branches: [hosted]
+    branches: [main]
     paths: ["web/**", ".github/workflows/**"]
   push:
-    branches: [hosted]
+    branches: [main]
     paths: ["web/**", ".github/workflows/**"]
   workflow_dispatch:
 concurrency:
-  group: hosted-${{ github.ref }}
+  group: gradeviewer-ci-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
