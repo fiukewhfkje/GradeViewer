@@ -1,5 +1,8 @@
 import "fake-indexeddb/auto";
-import { describe, it, expect } from "vitest";
+import { restoreBackup } from "../src/MigrationImport";
+import { clearInviteHash, extractInviteHash } from "../src/AuthScreen";
+import { MEMBER_DEFAULT_FEATURES } from "../shared/contracts";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import * as repo from "../src/repository";
 import { emptyState, type SavedState } from "../src/core/model";
 import { errorMessage, RequestError } from "../src/api";
@@ -185,3 +188,104 @@ it.each([
 ])("explains %s", (code, message) =>
   expect(errorMessage(new RequestError(code))).toBe(message),
 );
+
+describe("hosted invite and local migration", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("reads an invite repeatedly before the signed-in effect strips it once", () => {
+    const token = "a".repeat(32);
+    const url = new URL("https://fixture.test/grades?x=1#invite=" + token);
+    const replaceState = vi.fn(() => {
+      url.hash = "";
+    });
+    vi.stubGlobal("location", url);
+    vi.stubGlobal("history", { replaceState, state: {} });
+    expect(extractInviteHash()).toBe(token);
+    expect(extractInviteHash()).toBe(token);
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(clearInviteHash()).toBe(true);
+    expect(clearInviteHash()).toBeFalsy();
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith({}, "", "/grades?x=1");
+  });
+
+  function fixture(user: string) {
+    const saved = sample("new");
+    saved.gpa = {
+      weighting: "equal",
+      courses: { new: {}, "campus:x": {}, "carmen:x": {} },
+    };
+    const payload = {
+      schema: 1 as const,
+      exportedAt: 1,
+      local: { saved, appearance: { theme: "dark" } },
+      credentials: { schoology: { key: "alpha", secret: "test" } },
+    };
+    const options: Parameters<typeof restoreBackup>[1] = {
+      features: { ...MEMBER_DEFAULT_FEATURES, campus: false },
+      appearance: {
+        theme: "system",
+        dark: false,
+        setTheme: vi.fn(),
+        motion: "system",
+        setMotion: vi.fn(),
+        reducedMotion: false,
+        gradeOrder: "percent",
+        setGradeOrder: vi.fn(),
+        courseDensity: "comfortable",
+        setCourseDensity: vi.fn(),
+        courseLayout: "grid",
+        setCourseLayout: vi.fn(),
+      },
+      onImported: vi.fn(async (next?: SavedState) => {
+        if (next) await repo.save(next, undefined, user);
+      }),
+    };
+    return { options, payload };
+  }
+
+  it.each([409, 200])(
+    "blocks local writes and appearance on Schoology conflict (%i)",
+    async (status) => {
+      const user = "conflict-" + status;
+      await seed(user);
+      const before = await repo.load(user);
+      const { options, payload } = fixture(user);
+      const error = "disconnectBeforeSwitchingAccounts";
+      vi.stubGlobal("fetch", async () =>
+        Response.json(
+          status === 409
+            ? { error }
+            : { schoology: { status: "failed", error } },
+          { status },
+        ),
+      );
+      await expect(restoreBackup(payload, options)).rejects.toThrow(error);
+      expect(options.onImported).not.toHaveBeenCalled();
+      expect(options.appearance.setTheme).not.toHaveBeenCalled();
+      expect(await repo.load(user)).toEqual(before);
+    },
+  );
+
+  it.each([413, 503, 0])(
+    "restores local grades, history, scenarios and appearance despite upload failure (%i)",
+    async (status) => {
+      const user = "offline-import-" + status;
+      await seed(user);
+      const { options, payload } = fixture(user);
+      vi.stubGlobal("fetch", async () => {
+        if (!status) throw new Error("offline");
+        return Response.json({ error: "requestFailed" }, { status });
+      });
+      const rows = await restoreBackup(payload, options);
+      expect(rows).toContainEqual({
+        tone: "warn",
+        text: expect.stringMatching(/Reconnect.*manually/),
+      });
+      expect(options.appearance.setTheme).toHaveBeenCalledWith("dark");
+      const restored = await repo.load(user);
+      expect(restored.courses).toEqual(payload.local.saved.courses);
+      expect(restored.scenarios).toEqual(payload.local.saved.scenarios);
+      expect(restored.account).toBeUndefined();
+      expect(restored.gpa?.courses).toEqual({ new: {} });
+    },
+  );
+});

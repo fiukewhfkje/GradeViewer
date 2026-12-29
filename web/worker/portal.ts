@@ -146,13 +146,39 @@ function districtCookie(domain: string, hostname: string) {
   domain = domain.replace(/^\./, "");
   return hostname === domain || hostname.endsWith("." + domain);
 }
+const maxCookies = 400;
+const maxCookieSize = 10000;
+
+function importedJar(input: unknown, origin: URL) {
+  const cookies = (input as { cookies?: unknown })?.cookies;
+  if (!Array.isArray(cookies) || cookies.length > maxCookies)
+    throw new ApiError(400, "invalidBackupFile");
+  const jar = new CookieJar();
+  for (const raw of cookies) {
+    if (
+      typeof raw?.key !== "string" ||
+      typeof raw.value !== "string" ||
+      raw.key.length + raw.value.length > maxCookieSize ||
+      typeof raw.domain !== "string"
+    )
+      throw new ApiError(400, "invalidBackupFile");
+    if (!districtCookie(raw.domain, origin.hostname)) continue;
+    const cookie = Cookie.fromJSON(raw);
+    if (!cookie || !cookie.validate())
+      throw new ApiError(400, "invalidBackupFile");
+    if ((cookie.expiryTime() ?? Infinity) <= Date.now()) continue;
+    jar.setCookieSync(cookie, origin.origin + (cookie.path ?? "/"));
+  }
+  return jar;
+}
+
 export function browserJar(state: BrowserState, origin: string) {
-  if (state.cookies.length > 400) throw new ApiError(502, "malformedCampus");
+  if (state.cookies.length > maxCookies) throw new ApiError(502, "malformedCampus");
   const jar = new CookieJar(),
     hostname = new URL(origin).hostname;
   for (const c of state.cookies) {
     if (c.expires >= 0 && c.expires <= Date.now() / 1000) continue;
-    if (c.name.length + c.value.length > 10000)
+    if (c.name.length + c.value.length > maxCookieSize)
       throw new ApiError(502, "malformedCampus");
     const domain = c.domain.replace(/^\./, "");
 
@@ -1441,8 +1467,10 @@ export class PortalService {
     c: PortalConnection,
     jar: CookieJar,
     observe = true,
-    profileAccount?: string,
+    profile?: { captured: string } | { imported: string },
   ) {
+    const profileAccount =
+      profile && "captured" in profile ? profile.captured : undefined;
     if (this.compatibility) this.compatibility.phase = "profile";
     if (observe) {
       this.diagnostics(c).profileChecks++;
@@ -1467,6 +1495,12 @@ export class PortalService {
     let subject: string;
     if (this.kind === "campus") {
       const number = campusRosterNumber(roster);
+      if (profile && "imported" in profile) {
+        if (!number) throw new ApiError(409, "campusIdentityUnsupported");
+        await this.matchCampusProfile(c, number, profile.imported);
+        c.profileAccount = profile.imported;
+        return profile.imported;
+      }
       if (profileAccount && number)
         await this.matchCampusProfile(c, number, profileAccount);
       try {
@@ -1928,7 +1962,12 @@ export class PortalService {
             account = c.account!;
           } else {
             try {
-              account = await this.verify(candidate, jar, true, profileAccount);
+              account = await this.verify(
+                candidate,
+                jar,
+                true,
+                profileAccount ? { captured: profileAccount } : undefined,
+              );
             } catch (error) {
               const noRosterIdentity =
                 error instanceof Error &&
@@ -2241,56 +2280,55 @@ export class PortalService {
     const retainedState = rawState
       ? this.retainState(rawState, portal)
       : undefined;
-    let jar: CookieJar | undefined;
-    if (raw.jar && typeof raw.jar === "object") {
-      try {
-        jar = CookieJar.deserializeSync(
-          raw.jar as ReturnType<CookieJar["serializeSync"]>,
-        );
-      } catch {}
-    }
+    let jar = raw.jar == null ? undefined : importedJar(raw.jar, portalUrl);
     if (!jar && retainedState) {
       try {
         jar = browserJar(retainedState, portalUrl.origin);
       } catch {}
     }
     const s = await this.load();
-    const c: PortalConnection = {
+    const fallback = {
       portal,
       selected,
       ...(entry ? { entry } : {}),
-      ...(typeof raw.account === "string" && raw.account.length <= 128
-        ? { account: raw.account }
-        : {}),
-      ...(typeof raw.subject === "string" && raw.subject.length <= 128
-        ? { subject: raw.subject }
-        : {}),
-      ...(retainedState ? { state: retainedState } : {}),
       needsReconnect: true,
     };
-    let status: "connected" | "needsReconnect" = "needsReconnect";
+    const profile = this.kind === "campus" &&
+      typeof raw.profileAccount === "string" && raw.profileAccount.length <= 128
+      ? raw.profileAccount : undefined;
     if (jar) {
+      const candidate: PortalConnection = { ...fallback, state: retainedState };
       this.requests = 0;
       this.bytes = 0;
       this.trigger = "foreground";
       this.context = { stage: "profile" };
       try {
-        const verifiedAccount = await this.verify(c, jar, false);
-        c.account = verifiedAccount;
-        c.needsReconnect = false;
-        c.lastVerified = Date.now();
-        this.retainJar(c, jar);
-        this.startMaintenance(c);
-        status = "connected";
+        const account = await this.verify(
+          candidate,
+          jar,
+          false,
+          profile ? { imported: profile } : undefined,
+        );
+        if (raw.account && account !== raw.account)
+          throw new ApiError(409, "portalAccountChanged");
+        candidate.account = account;
+        candidate.needsReconnect = false;
+        candidate.lastVerified = Date.now();
+        this.retainJar(candidate, jar);
+        this.startMaintenance(candidate);
       } catch {
-        c.needsReconnect = true;
-        delete c.jar;
-        delete c.state;
-        delete c.nextMaintenance;
+        candidate.needsReconnect = true;
+      }
+      if (!candidate.needsReconnect) {
+        s.connection = candidate;
+        await this.save(s);
+        return { status: "connected", selectedCount: selected.length };
       }
     }
-    s.connection = c;
-    await this.save(s);
-    return { status, selectedCount: selected.length };
+    if (!s.connection?.account || s.connection.needsReconnect) {
+      s.connection = fallback;
+      await this.save(s);
+    }
+    return { status: "needsReconnect", selectedCount: s.connection.selected.length };
   }
 }

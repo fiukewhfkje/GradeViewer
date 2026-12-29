@@ -233,6 +233,10 @@ async function main() {
     await page.getByText("friend@example.test", { exact: true }).waitFor();
     await shot(page, "05-owner-admin-invited-desktop.png");
 
+    await page.goto(friendInviteUrl);
+    await page.getByText("Sign out first to open an invite or reset link.").waitFor({ timeout: 5000 });
+    assert.equal(new URL(page.url()).hash, "");
+
     // Verify mobile viewport rendering of Host Admin
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => document.querySelector(".app-scroll")?.scrollTo(0, 0));

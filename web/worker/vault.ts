@@ -37,6 +37,7 @@ import {
 import { pooledFetcher } from "./request-pool";
 import type { SchoologyVisibility } from "../src/core/model";
 type Identity = { userId: string; vaultSalt: string; features: UserFeatures };
+const visibilityLimit = 512;
 interface VisibilityStore {
   account: string;
   revision: number;
@@ -995,7 +996,7 @@ export class UserVault {
       for (const section of b.import as string[])
         if (!choices.has(section)) choices.set(section, true);
     } else choices.set(b.section as string, b.hidden as boolean);
-    ensure(choices.size <= 512);
+    ensure(choices.size <= visibilityLimit);
     const next = Object.fromEntries(choices);
     if (JSON.stringify(next) !== JSON.stringify(saved.choices)) {
       vault.visibility = await seal(
@@ -1184,6 +1185,13 @@ export class UserVault {
         out.schoology = { status: "failed", error: "invalidBackupFile" };
       } else {
         const s = rawSchoology as Record<string, unknown>;
+        if (
+          vault.account &&
+          typeof s.account === "string" &&
+          s.account &&
+          s.account !== vault.account
+        )
+          throw new ApiError(409, "disconnectBeforeSwitchingAccounts");
         const key = typeof s.key === "string" ? s.key.trim() : "";
         const secret = typeof s.secret === "string" ? s.secret.trim() : "";
         if (!key || !secret || key.length >= 1000 || secret.length >= 1000) {
@@ -1226,6 +1234,7 @@ export class UserVault {
               error instanceof ApiError
                 ? error
                 : new ApiError(502, "providerUnavailable");
+            if (e.code === "disconnectBeforeSwitchingAccounts") throw e;
             out.schoology = { status: "failed", error: e.code };
           }
         }
@@ -1245,7 +1254,7 @@ export class UserVault {
       const hidden = Array.isArray(v.hidden)
         ? [...new Set(v.hidden.filter((id): id is string => validID(id)))].slice(
             0,
-            64,
+            visibilityLimit,
           )
         : [];
       if (
@@ -1255,7 +1264,7 @@ export class UserVault {
         const saved = await this.visibilityStore(vault);
         const choices = new Map(Object.entries(saved.choices));
         for (const section of hidden) choices.set(section, true);
-        if (choices.size <= 512) {
+        if (choices.size <= visibilityLimit) {
           vault.visibility = await seal(
             {
               account: vault.account,
@@ -1296,7 +1305,7 @@ export class UserVault {
       } else {
         try {
           const imported = await this.portals("carmen").importBackup(b.carmen);
-          if (!vault.workspace)
+          if (imported.status === "connected" && !vault.workspace)
             vault.workspace = vault.account ?? "workspace:" + random();
           out.carmen = { status: imported.status };
         } catch (error) {
@@ -1309,7 +1318,13 @@ export class UserVault {
       }
     }
 
-    out.account = vault.workspace ?? vault.account;
+    if (
+      out.schoology.status === "connected" ||
+      out.campus.status === "connected" ||
+      out.carmen.status === "connected" ||
+      out.visibility.status === "imported"
+    )
+      out.account = vault.workspace ?? vault.account;
     out.revision = vault.revision;
     return out;
   }
@@ -1351,7 +1366,7 @@ export class UserVault {
         features,
       };
       const maxBody =
-        url.pathname === "/api/account/import-backup" ? 256 * 1024 : 8192;
+        url.pathname === "/api/account/import-backup" ? 3 * 1024 * 1024 : 8192;
       const b = post && request.body ? await readBody(request, maxBody) : {};
       return await this.enqueue(async () => {
         const saved = await this.ctx.storage.get<Identity>("identity");

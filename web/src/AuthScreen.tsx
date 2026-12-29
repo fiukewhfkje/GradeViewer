@@ -9,13 +9,16 @@ import {
   type VerifyCodeResponse,
 } from "./api";
 
-function extractInviteHash(): string | undefined {
-  const match = location.hash.match(/^#invite=([A-Za-z0-9_-]{20,128})$/);
-  if (!match) return undefined;
+export function extractInviteHash(): string | undefined {
+  return location.hash.match(/^#invite=([A-Za-z0-9_-]{20,128})$/)?.[1];
+}
+
+export function clearInviteHash() {
+  if (!location.hash.startsWith("#invite=")) return;
   try {
-    history.replaceState(null, "", location.pathname + location.search);
+    history.replaceState(history.state, "", location.pathname + location.search);
   } catch {}
-  return match[1];
+  return true;
 }
 
 export function AuthScreen({
@@ -28,6 +31,9 @@ export function AuthScreen({
   const [inviteToken, setInviteToken] = useState<string | undefined>(() =>
     extractInviteHash(),
   );
+  useEffect(() => {
+    clearInviteHash();
+  }, []);
   const [inviteInfo, setInviteInfo] = useState<InviteInspectResponse>();
   const [inviteChecking, setInviteChecking] = useState(() => Boolean(inviteToken));
   const [inviteError, setInviteError] = useState("");

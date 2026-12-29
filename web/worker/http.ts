@@ -72,11 +72,10 @@ export async function readBody(
   request: Request,
   maxBytes = 8192,
 ): Promise<Record<string, unknown>> {
-  if (
-    !request.headers.get("Content-Type")?.startsWith("application/json") ||
-    Number(request.headers.get("Content-Length")) > maxBytes
-  )
+  if (!request.headers.get("Content-Type")?.startsWith("application/json"))
     throw new ApiError(400, "invalidRequest");
+  if (Number(request.headers.get("Content-Length")) > maxBytes)
+    throw new ApiError(413, "requestTooLarge");
   const reader = request.body?.getReader();
   if (!reader) throw new ApiError(400, "invalidRequest");
   let timer: ReturnType<typeof setTimeout> | undefined;

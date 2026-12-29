@@ -160,24 +160,26 @@ it("enforces owner-only administration, approval limits and immediate revocation
 it("serializes global leases, counts each release once and rolls over UTC months", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.parse("2026-11-30T23:59:00Z"));
-  const { login, call, env } = harness({ MONTHLY_BROWSER_LIMIT_MINUTES: "1" });
-  const owner = await login();
-  const acquire = () =>
+  const { pair, call, env } = harness({ MONTHLY_BROWSER_LIMIT_MINUTES: "18" });
+  const { owner, member } = await pair();
+  const acquire = (userId = owner.user.id) =>
     internal<{ leaseId: string }>(env, "browser/acquire", {
-      userId: owner.user.id,
+      userId,
       kind: "interactive",
     });
   const release = (leaseId: string, durationMs: number) =>
     internal(env, "browser/release", { leaseId, durationMs, kind: "recovery" });
-  const [a, b] = await Promise.all([acquire(), acquire(), acquire()]);
+  const [a, b] = await Promise.all([acquire(), acquire()]);
+  await expect(acquire()).rejects.toMatchObject({ code: "portalBrowserBusy" });
+  const other = await acquire(member.user.id);
   await expect(acquire()).rejects.toMatchObject({
     status: 503,
     code: "portalBrowserBusy",
   });
   await release(a.leaseId, 1000);
   await release(a.leaseId, 1000);
-  await acquire();
   await release(b.leaseId, 59000);
+  await acquire();
   await expect(acquire()).rejects.toMatchObject({
     status: 429,
     code: "portalBrowserMonthlyLimit",
@@ -195,6 +197,16 @@ it("serializes global leases, counts each release once and rolls over UTC months
     month: "2026-12",
     usedMs: 0,
   });
+  await release(other.leaseId, 30000);
+  vi.setSystemTime(Date.now() + 360000);
+  expect((await overview()).browser).toMatchObject({
+    activeSessions: 0,
+    usedMs: 0,
+    interactiveLogins: 0,
+  });
+  await acquire();
+  vi.setSystemTime(Date.now() + 360001);
+  expect((await overview()).browser.usedMs).toBe(360000);
   expect(
     (
       await directory(env).fetch(
@@ -581,4 +593,92 @@ it("supports OWNER_PASSWORD bootstrap, single-use invite links bound to email, p
   expect(
     (await h.call("auth/invite/inspect", { token: anotherLink.data.inviteToken })).status,
   ).toBe(404);
+});
+
+it("reserves the full runtime of concurrent leases and reconciles elapsed time", async () => {
+  const { env, login } = harness({ MONTHLY_BROWSER_LIMIT_MINUTES: "7" });
+  const { user } = await login();
+  const acquire = () =>
+    internal<{ leaseId: string }>(env, "browser/acquire", {
+      userId: user.id,
+      kind: "recovery",
+    });
+  const [first, second] = await Promise.allSettled([acquire(), acquire()]);
+  expect(second).toMatchObject({
+    status: "rejected",
+    reason: { code: "portalBrowserMonthlyLimit" },
+  });
+  if (first.status !== "fulfilled") throw first.reason;
+  await internal(env, "browser/release", {
+    leaseId: first.value.leaseId,
+    durationMs: 60000,
+  });
+  await expect(acquire()).resolves.toHaveProperty("leaseId");
+});
+
+it("consumes each owner reset once, even after a subsequent password change", async () => {
+  const { call, env } = harness({ OWNER_PASSWORD: "initial-password-1234" });
+  const login = (password: string) =>
+    call("auth/login", { email: ownerEmail, password });
+  const active = async (cookie: string) =>
+    (await call("status", undefined, cookie)).data.authenticated;
+  const original = await login(env.OWNER_PASSWORD!);
+  const reset = (env.OWNER_PASSWORD_RESET = "first-reset-password-1234");
+  const first = await login(reset);
+  expect(await active(original.cookie)).toBe(false);
+  expect((await login(reset)).status).toBe(200);
+  expect(await active(first.cookie)).toBe(true);
+  expect(
+    (
+      await call(
+        "auth/password",
+        {
+          currentPassword: reset,
+          newPassword: "changed-password-1234",
+        },
+        first.cookie,
+      )
+    ).status,
+  ).toBe(200);
+  expect((await login(reset)).status).toBe(401);
+  expect(await active(first.cookie)).toBe(true);
+  env.OWNER_PASSWORD_RESET = "second-reset-password-1234";
+  expect((await login(env.OWNER_PASSWORD_RESET)).status).toBe(200);
+  expect(await active(first.cookie)).toBe(false);
+});
+
+it("isolates invite throttling by trusted client address and expires failures", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { call, login } = harness();
+  const { cookie } = await login();
+  const { data } = await call(
+    "admin/users/invite",
+    { email: memberEmail },
+    cookie,
+  );
+  const inspect = (ip: string, token = "invalid") =>
+    call("auth/invite/inspect", { token }, "", {
+      "CF-Connecting-IP": ip,
+      "X-GV-Client-IP": crypto.randomUUID(),
+    });
+  for (let i = 0; i < 30; i++)
+    expect((await inspect("2001:DB8::1")).status).toBe(404);
+  expect((await inspect("2001:db8::1", data.inviteToken)).status).toBe(429);
+  expect((await inspect("2001:db8::2", data.inviteToken)).status).toBe(200);
+  vi.setSystemTime(Date.now() + 900001);
+  expect((await inspect("2001:db8::1", data.inviteToken)).status).toBe(200);
+});
+
+it("evicts the oldest client when the invite failure map is full", async () => {
+  const { call } = harness();
+  const fail = (client: number) =>
+    call("auth/invite/inspect", { token: "invalid" }, "", {
+      "CF-Connecting-IP": "192.0.2." + client,
+    });
+  for (let i = 0; i < 30; i++) await fail(1);
+  expect((await fail(1)).status).toBe(429);
+  for (let i = 2; i <= 128; i++) await fail(i);
+  expect((await fail(1)).status).toBe(429);
+  await fail(129);
+  expect((await fail(1)).status).toBe(404);
 });
