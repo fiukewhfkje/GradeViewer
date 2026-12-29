@@ -38,3 +38,5 @@ schemes:
     build:
       targets:
         GradeViewer: all
+    archive:
+      config: Release

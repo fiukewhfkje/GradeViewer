@@ -15,6 +15,7 @@
 		75FA7D860292498662C78952 /* PortalSignInSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7840A0315E39C80D56D151D9 /* PortalSignInSheet.swift */; };
 		7726EF6BD9B6E258FE1B9580 /* BiometricLockManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9361839988EFD24E3D2A00D /* BiometricLockManager.swift */; };
 		88E11E4276B9C4D90C703E0C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 28899438404B74189F510FBD /* Assets.xcassets */; };
+		8A8E354ED88E0A6BC6D02AF0 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B8915988E5787630FD6677E3 /* PrivacyInfo.xcprivacy */; };
 		9FC6C30E3F0C6B1124E0631C /* CourseDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 080FB31D5EDC019CD663CD85 /* CourseDetailView.swift */; };
 		B0F86ECA710DDF0E2BFB8F2E /* GradeViewerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F5D06051415E9F8A5F6AA2 /* GradeViewerApp.swift */; };
 		C68669A4F084D278A169164D /* GradeCore in Frameworks */ = {isa = PBXBuildFile; productRef = F6A5E512673BC136D8EA1A22 /* GradeCore */; };
@@ -36,6 +37,7 @@
 		86ADDF6EBB4821F86D88B54D /* AuthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthView.swift; sourceTree = "<group>"; };
 		A2F5D06051415E9F8A5F6AA2 /* GradeViewerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GradeViewerApp.swift; sourceTree = "<group>"; };
 		A543FC385B6FD3E954F5CF42 /* GpaOverviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GpaOverviewSheet.swift; sourceTree = "<group>"; };
+		B8915988E5787630FD6677E3 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B8AB020D47C9E22E3D2A8DBF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		BB3B9A142E4D075CC1B9F101 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		E14579149E21567393FA6824 /* GradeViewer.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = GradeViewer.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -79,6 +81,7 @@
 				28899438404B74189F510FBD /* Assets.xcassets */,
 				A2F5D06051415E9F8A5F6AA2 /* GradeViewerApp.swift */,
 				B8AB020D47C9E22E3D2A8DBF /* Info.plist */,
+				B8915988E5787630FD6677E3 /* PrivacyInfo.xcprivacy */,
 				962AA17B06DF6285C2653E9A /* Services */,
 				DDB7A1E7BAF8AD1AB6DFD05B /* Theme */,
 				E81F6383456B29D8019A3BEA /* Views */,
@@ -200,6 +203,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				88E11E4276B9C4D90C703E0C /* Assets.xcassets in Resources */,
+				8A8E354ED88E0A6BC6D02AF0 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
