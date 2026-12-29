@@ -1,5 +1,5 @@
 import { ApiError } from "./provider";
-import type { RequestCodeResponse } from "../shared/contracts";
+import type { AdminOverview, RequestCodeResponse } from "../shared/contracts";
 export interface EmailEnv {
   RESEND_API_KEY?: string;
   AUTH_FROM_EMAIL?: string;
@@ -7,12 +7,16 @@ export interface EmailEnv {
   AUTH_EMAIL_WEBHOOK_SECRET?: string;
   DEV_AUTH_MODE?: string;
 }
+export function emailDeliveryMode(
+  env: EmailEnv,
+): AdminOverview["deployment"]["emailDelivery"] {
+  if (env.RESEND_API_KEY && env.AUTH_FROM_EMAIL) return "resend";
+  if (env.AUTH_EMAIL_WEBHOOK_URL) return "webhook";
+  if (env.DEV_AUTH_MODE === "1") return "dev";
+  return "unconfigured";
+}
 export function emailCodeEnabled(env: EmailEnv): boolean {
-  return Boolean(
-    (env.RESEND_API_KEY && env.AUTH_FROM_EMAIL) ||
-      env.AUTH_EMAIL_WEBHOOK_URL ||
-      env.DEV_AUTH_MODE === "1",
-  );
+  return emailDeliveryMode(env) !== "unconfigured";
 }
 export async function sendLoginCode(
   env: EmailEnv,

@@ -82,6 +82,8 @@ export interface MigrationArchive {
 
 export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
 const DEFAULT_ITERATIONS = 310_000;
+const MIN_ITERATIONS = 100_000;
+const MAX_ITERATIONS = 1_000_000;
 const AAD = "gradeviewer-backup-v1";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -153,6 +155,12 @@ export async function encryptMigrationBackup(
     passphrase.length > 256
   )
     throw new MigrationError("invalidBackupPassword");
+  if (
+    !Number.isSafeInteger(iterations) ||
+    iterations < MIN_ITERATIONS ||
+    iterations > MAX_ITERATIONS
+  )
+    throw new MigrationError("invalidBackupFile");
   if (!payload || payload.schema !== 1)
     throw new MigrationError("invalidBackupFile");
   const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -184,7 +192,10 @@ export async function encryptMigrationBackup(
       data: toBase64(ciphertext),
     },
   };
-  return JSON.stringify(archive);
+  const serialized = JSON.stringify(archive);
+  if (encoder.encode(serialized).byteLength > MAX_BACKUP_BYTES)
+    throw new MigrationError("backupTooLarge");
+  return serialized;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -392,8 +403,8 @@ export async function decryptMigrationBackup(
     parsed.kdf.name !== "PBKDF2-SHA256" ||
     typeof parsed.kdf.iterations !== "number" ||
     !Number.isSafeInteger(parsed.kdf.iterations) ||
-    parsed.kdf.iterations < 100_000 ||
-    parsed.kdf.iterations > 1_000_000 ||
+    parsed.kdf.iterations < MIN_ITERATIONS ||
+    parsed.kdf.iterations > MAX_ITERATIONS ||
     typeof parsed.kdf.salt !== "string" ||
     !isObject(parsed.cipher) ||
     parsed.cipher.name !== "AES-256-GCM" ||

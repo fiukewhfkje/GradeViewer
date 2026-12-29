@@ -142,6 +142,18 @@ const messages: Record<string, string> = {
   browserUnavailable:
     "GradeViewer couldn’t prepare the sign-in browser. Please try again.",
   portalPasswordChanged: "Your session changed. Reconnect Infinite Campus.",
+  portalMultipleStudents:
+    "Multiple students were found in Infinite Campus. Single-student accounts are supported right now.",
+  portalSignInInProgress:
+    "Finish or cancel your active sign-in before importing a backup.",
+  purgePending: "That account is currently being removed. Try again in a moment.",
+  purgeFailed:
+    "Couldn’t finish deleting that account’s vault because a sign-in browser is still closing. Try again in a moment.",
+  requestTooLarge:
+    "That request is too large. Try importing a smaller backup file.",
+  userNotFound: "That account was not found.",
+  visibilityAccountChanged:
+    "Your Schoology account changed. Refresh before hiding or restoring classes.",
   networkUnavailable: offlineMessage,
   signInRequired: "Sign in with your email to continue.",
   inviteRequired:
@@ -186,7 +198,7 @@ const messages: Record<string, string> = {
   schoologyAccessDenied:
     "Schoology denied API access. Check that your school allows personal API keys.",
   disconnectBeforeSwitchingAccounts:
-    "Disconnect before connecting a different Schoology account.",
+    "Disconnect your existing provider connection before switching to a different account.",
   reenterSchoologyKeys:
     "GradeViewer couldn’t read the saved Schoology keys. Enter your key and secret again to reconnect.",
   rateLimited: "Schoology is limiting requests. Your saved data is retained.",

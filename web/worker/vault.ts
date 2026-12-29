@@ -121,10 +121,12 @@ function reusableMetadata(
   );
 }
 function reuseMetadata(scan: Scan, vault: Vault, section: string) {
-  for (const resource of ["section", "items", "categories", "periods"])
-    scan.done.push(resource + ":" + section + ":");
+  for (const resource of ["section", "items", "categories", "periods"]) {
+    const marker = resource + ":" + section + ":";
+    if (!scan.done.includes(marker)) scan.done.push(marker);
+  }
   scan.owners[section] = vault.metadata[section].owner;
-  scan.reused.push(section);
+  if (!scan.reused.includes(section)) scan.reused.push(section);
 }
 function snapshotReady(scan: Scan) {
   const doneSet = new Set(scan.done);
@@ -1146,13 +1148,19 @@ export class UserVault {
     } catch {}
   }
   private async purge(keepBudget = false) {
-    this.generation++;
+    if (this.portalAcquisitions.size > 0) throw new ApiError(409, "resetBusy");
     const identity = await this.ctx.storage.get<Identity>("identity");
     if (identity) {
       await this.initialize(identity);
-      for (const kind of ["campus", "carmen"] as const)
-        await this.portals(kind).revokeSignIn();
+      let pendingCleanup = false;
+      for (const kind of ["campus", "carmen"] as const) {
+        const result = await this.portals(kind).revokeSignIn();
+        if (result.pendingCleanup) pendingCleanup = true;
+      }
+      if (pendingCleanup || this.portalAcquisitions.size > 0)
+        throw new ApiError(409, "resetBusy");
     }
+    this.generation++;
     const budget = keepBudget
       ? await this.ctx.storage.get("portal-browser-budget")
       : undefined;
@@ -1253,8 +1261,8 @@ export class UserVault {
                 this.identity.userId,
               );
               vault.account = account;
+              vault.scans = {};
               if (!sameExistingAccount) {
-                vault.scans = {};
                 vault.metadata = {};
                 vault.gradeLinks = {};
               }
@@ -1362,7 +1370,12 @@ export class UserVault {
       }
     };
 
-    await Promise.all([importCampus(), importCarmen()]);
+    const portalResults = await Promise.allSettled([
+      importCampus(),
+      importCarmen(),
+    ]);
+    for (const settled of portalResults)
+      if (settled.status === "rejected") throw settled.reason;
 
     if (
       out.schoology.status === "connected" ||
@@ -1415,6 +1428,8 @@ export class UserVault {
         url.pathname === "/api/account/import-backup" ? 3 * 1024 * 1024 : 8192;
       const b = post && request.body ? await readBody(request, maxBody) : {};
       return await this.enqueue(async () => {
+        if (!(sessionExpires > Date.now()))
+          throw new ApiError(401, "signInRequired");
         const saved = await this.ctx.storage.get<Identity>("identity");
         if (saved && (saved.userId !== id || saved.vaultSalt !== vaultSalt))
           throw new ApiError(403, "identityMismatch");

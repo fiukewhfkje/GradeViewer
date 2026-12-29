@@ -5,7 +5,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { ChevronRight, ExternalLink, WifiOff } from "lucide-react";
+import { ChevronRight, ExternalLink, Eye, EyeOff, WifiOff } from "lucide-react";
 import {
   api,
   type HostedUser,
@@ -39,6 +39,9 @@ export function HostedAccountCard({
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [pwBusy, setPwBusy] = useState(false);
   const [pwError, setPwError] = useState<RequestFeedback>();
   const [pwSaved, setPwSaved] = useState(false);
@@ -78,6 +81,9 @@ export function HostedAccountCard({
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+      setShowCurrentPassword(false);
+      setShowNewPassword(false);
+      setShowConfirmPassword(false);
       setPwOpen(false);
       setPwSaved(true);
     } catch (err) {
@@ -146,42 +152,106 @@ export function HostedAccountCard({
             </p>
             <label>
               Current password
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                disabled={pwBusy}
-                placeholder="Leave blank if signed in with a code…"
-              />
+              <span className="password-field">
+                <input
+                  name="currentPassword"
+                  type={showCurrentPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  spellCheck={false}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  disabled={pwBusy}
+                  placeholder="Leave blank if signed in with a code…"
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-label={
+                    showCurrentPassword
+                      ? "Hide current password"
+                      : "Show current password"
+                  }
+                  aria-pressed={showCurrentPassword}
+                  disabled={pwBusy}
+                  onClick={() => setShowCurrentPassword((v) => !v)}
+                >
+                  {showCurrentPassword ? (
+                    <EyeOff size={18} aria-hidden="true" />
+                  ) : (
+                    <Eye size={18} aria-hidden="true" />
+                  )}
+                </button>
+              </span>
             </label>
             <label>
               New password
-              <input
-                type="password"
-                autoComplete="new-password"
-                minLength={12}
-                maxLength={256}
-                placeholder="At least 12 characters…"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                disabled={pwBusy}
-                required
-              />
+              <span className="password-field">
+                <input
+                  name="newPassword"
+                  type={showNewPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  minLength={12}
+                  maxLength={256}
+                  placeholder="At least 12 characters…"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  disabled={pwBusy}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-label={
+                    showNewPassword ? "Hide new password" : "Show new password"
+                  }
+                  aria-pressed={showNewPassword}
+                  disabled={pwBusy}
+                  onClick={() => setShowNewPassword((v) => !v)}
+                >
+                  {showNewPassword ? (
+                    <EyeOff size={18} aria-hidden="true" />
+                  ) : (
+                    <Eye size={18} aria-hidden="true" />
+                  )}
+                </button>
+              </span>
             </label>
             <label>
               Confirm new password
-              <input
-                type="password"
-                autoComplete="new-password"
-                minLength={12}
-                maxLength={256}
-                placeholder="Re-enter password…"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                disabled={pwBusy}
-                required
-              />
+              <span className="password-field">
+                <input
+                  name="confirmPassword"
+                  type={showConfirmPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  minLength={12}
+                  maxLength={256}
+                  placeholder="Re-enter password…"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  disabled={pwBusy}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-label={
+                    showConfirmPassword
+                      ? "Hide confirmation password"
+                      : "Show confirmation password"
+                  }
+                  aria-pressed={showConfirmPassword}
+                  disabled={pwBusy}
+                  onClick={() => setShowConfirmPassword((v) => !v)}
+                >
+                  {showConfirmPassword ? (
+                    <EyeOff size={18} aria-hidden="true" />
+                  ) : (
+                    <Eye size={18} aria-hidden="true" />
+                  )}
+                </button>
+              </span>
             </label>
             {pwError && <AuthNotice feedback={pwError} />}
             <button
@@ -291,8 +361,7 @@ export function Connection({
               setSecret("");
               setEditing(false);
             } catch (e) {
-              const feedback = requestFeedback(e);
-              if (feedback.tone !== "cooldown") setError(feedback);
+              setError(requestFeedback(e));
             }
           }}
         >

@@ -6,7 +6,7 @@ export function utf8ByteLength(s: string) {
     if (s.charCodeAt(i) > 0x7f) return encoder.encode(s).byteLength;
   return s.length;
 }
-export function base64(b: ArrayBuffer | Uint8Array) {
+function base64(b: ArrayBuffer | Uint8Array) {
   const source = b instanceof Uint8Array ? b : new Uint8Array(b);
   let binary = "";
   for (let offset = 0; offset < source.length; offset += 32768)

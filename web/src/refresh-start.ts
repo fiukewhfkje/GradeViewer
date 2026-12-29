@@ -22,7 +22,7 @@ export interface SnapshotStart {
   };
 }
 export type RefreshScope =
-  "active" | "all" | "campus" | "carmen" | "schoology-only";
+  "active" | "campus" | "carmen" | "schoology-only";
 export interface RefreshStart {
   status: Status;
   schoology?: ApiResult<SnapshotStart>;

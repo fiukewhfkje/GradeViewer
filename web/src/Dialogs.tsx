@@ -135,22 +135,24 @@ export function Dialog({
         ? document.activeElement
         : null;
     dialog.showModal();
+  }, []);
+  useEffect(() => {
+    const dialog = ref.current;
     const input = initialInput?.current;
-    if (input) {
-      const focusInput = () => {
-        if (!dialog.open || !input.isConnected) return;
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
-      };
-      if (
-        matchMedia(sheetQuery).matches &&
-        document.documentElement.dataset.motion !== "reduce"
-      ) {
-        const timer = setTimeout(focusInput, 270);
-        return () => clearTimeout(timer);
-      }
-      focusInput();
+    if (!dialog?.open || !input) return;
+    const focusInput = () => {
+      if (!dialog.open || !input.isConnected) return;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
+    if (
+      matchMedia(sheetQuery).matches &&
+      document.documentElement.dataset.motion !== "reduce"
+    ) {
+      const timer = setTimeout(focusInput, 270);
+      return () => clearTimeout(timer);
     }
+    focusInput();
   }, [initialInput]);
   return (
     <dialog
@@ -369,6 +371,7 @@ export function ScoreDialog({
             <input
               ref={scoreField}
               inputMode="decimal"
+              autoComplete="off"
               value={earned}
               aria-labelledby={scoreId}
               aria-invalid={!!scoreError || undefined}
@@ -389,6 +392,7 @@ export function ScoreDialog({
             <span id={totalId}>Total points</span>
             <input
               inputMode="decimal"
+              autoComplete="off"
               value={possible}
               aria-labelledby={totalId}
               aria-invalid={!!totalError || undefined}

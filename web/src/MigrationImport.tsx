@@ -132,10 +132,13 @@ interface RestoreOptions {
   features: UserFeatures;
   appearance: ReturnType<typeof useAppearance>;
   currentAccount?: string;
+  captureGeneration?: () => Promise<number>;
+  expectedGeneration?: number;
   onImported: (
     saved: SavedState | undefined,
     response: ImportBackupResponse | undefined,
     importedAccount?: string,
+    expectedGeneration?: number,
   ) => Promise<void>;
 }
 
@@ -150,7 +153,14 @@ export function checkImportAccount(response?: ImportBackupResponse) {
 
 export async function restoreBackup(
   payload: MigrationPayload,
-  { features, appearance, currentAccount, onImported }: RestoreOptions,
+  {
+    features,
+    appearance,
+    currentAccount,
+    captureGeneration,
+    expectedGeneration,
+    onImported,
+  }: RestoreOptions,
 ) {
   const rows: SummaryRow[] = [];
   const backupAccount =
@@ -163,6 +173,12 @@ export async function restoreBackup(
         409,
       );
   }
+  if (
+    expectedGeneration !== undefined &&
+    captureGeneration &&
+    (await captureGeneration()) !== expectedGeneration
+  )
+    throw new Error("accountChanged");
 
   let response: ImportBackupResponse | undefined;
   const creds = payload.credentials;
@@ -201,10 +217,17 @@ export async function restoreBackup(
     if (response) {
       checkImportAccount(response);
       if (response.schoology.keptExisting) {
-        rows.push({
-          tone: "ok",
-          text: "Kept your existing active Schoology connection.",
-        });
+        rows.push(
+          response.schoology.status === "failed"
+            ? {
+                tone: "warn",
+                text: "Backup Schoology keys weren’t accepted, so your existing active Schoology connection was kept.",
+              }
+            : {
+                tone: "ok",
+                text: "Kept your existing active Schoology connection.",
+              },
+        );
       } else if (response.schoology.status === "connected") {
         rows.push({
           tone: "ok",
@@ -295,6 +318,7 @@ export async function restoreBackup(
     sanitized,
     response,
     resolvedAccount ? undefined : backupAccount,
+    expectedGeneration,
   );
 
   const appearanceRestored = applyAppearance(
@@ -322,11 +346,14 @@ export function MigrationImport({
   features,
   appearance,
   currentAccount,
+  captureGeneration,
   onImported,
+  onBusyChange,
   onDone,
   onBack,
   backLabel = "Back to setup",
 }: RestoreOptions & {
+  onBusyChange?: (busy: boolean) => void;
   onDone: () => void;
   onBack?: () => void;
   backLabel?: string;
@@ -359,14 +386,20 @@ export function MigrationImport({
     event.preventDefault();
     if (!file || !password.trim() || busy) return;
     setBusy(true);
+    onBusyChange?.(true);
     setError("");
     try {
+      const expectedGeneration = captureGeneration
+        ? await captureGeneration()
+        : undefined;
       const rawText = await file.text();
       const payload = await decryptMigrationBackup(rawText, password);
       const rows = await restoreBackup(payload, {
         features,
         appearance,
         currentAccount,
+        captureGeneration,
+        expectedGeneration,
         onImported,
       });
       setPassword("");
@@ -376,6 +409,7 @@ export function MigrationImport({
       setError(errorMessage(failure));
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 
@@ -461,6 +495,7 @@ export function MigrationImport({
             name="backupPassword"
             type={showPassword ? "text" : "password"}
             autoComplete="off"
+            spellCheck={false}
             placeholder="Your old GradeViewer password…"
             value={password}
             onChange={(e) => setPassword(e.target.value)}

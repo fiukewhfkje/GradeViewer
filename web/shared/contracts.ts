@@ -99,11 +99,7 @@ export interface AdminOverview {
   deployment: DeploymentOverview;
   maxUsers: number;
   approvedCount: number;
-  activeConnections: {
-    schoology: number;
-    campus: number;
-    carmen: number;
-  };
+  activeConnections: Record<keyof ProviderFlags, number>;
   browser: BrowserUsageOverview;
   users: AdminUserSummary[];
 }

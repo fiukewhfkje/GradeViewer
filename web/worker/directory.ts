@@ -18,7 +18,7 @@ import {
   validPassword,
   type PasswordHash,
 } from "./crypto";
-import { emailCodeEnabled, sendLoginCode } from "./email";
+import { emailCodeEnabled, emailDeliveryMode, sendLoginCode } from "./email";
 import {
   cookieName,
   ensure,
@@ -104,14 +104,6 @@ function hosted(
       admin: role === "owner" && adminEnabled,
     },
   };
-}
-function emailDeliveryMode(
-  env: Env,
-): AdminOverview["deployment"]["emailDelivery"] {
-  if (env.RESEND_API_KEY && env.AUTH_FROM_EMAIL) return "resend";
-  if (env.AUTH_EMAIL_WEBHOOK_URL) return "webhook";
-  if (env.DEV_AUTH_MODE === "1") return "dev";
-  return "unconfigured";
 }
 function edit(current: UserFeatures, patch: unknown) {
   if (patch === undefined) return current;
@@ -478,7 +470,7 @@ export class Directory {
     if (path === "/api/auth/password") {
       if (!current) throw new ApiError(401, "signInRequired");
       if (!validPassword(b.newPassword))
-        throw new ApiError(400, "passwordTooShort");
+        throw new ApiError(400, "invalidPasswordFormat");
       if (
         current.loginFailures?.lockedUntil &&
         current.loginFailures.lockedUntil > now

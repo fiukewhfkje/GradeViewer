@@ -2,7 +2,7 @@
   "id": "/",
   "name": "GradeViewer",
   "short_name": "GradeViewer",
-  "description": "GradeViewer for invited students",
+  "description": "View your grades and explore what-if scores.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

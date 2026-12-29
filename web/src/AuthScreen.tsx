@@ -13,11 +13,15 @@ import {
 
 export function AuthScreen({
   auth: initialAuth,
+  notice,
   onSignedIn,
 }: {
   auth?: AuthCapabilities;
+  notice?: string;
   onSignedIn: (response: VerifyCodeResponse) => Promise<void> | void;
 }) {
+  const finePointer =
+    typeof matchMedia !== "function" || matchMedia("(pointer: fine)").matches;
   const [auth, setAuth] = useState<AuthCapabilities | undefined>(initialAuth);
   const [checked, setChecked] = useState<CheckEmailResponse>();
   const [useCode, setUseCode] = useState(false);
@@ -33,7 +37,7 @@ export function AuthScreen({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [info, setInfo] = useState(notice ?? "");
   const [until, setUntil] = useState(0);
   const [seconds, setSeconds] = useState(0);
 
@@ -246,9 +250,10 @@ export function AuthScreen({
                       name="code"
                       readOnly={busy}
                       className="hosted-code"
-                      autoFocus
+                      autoFocus={finePointer}
                       inputMode="numeric"
                       autoComplete="one-time-code"
+                      spellCheck={false}
                       pattern="[0-9]{6}"
                       value={code}
                       onChange={(e) =>
@@ -284,12 +289,13 @@ export function AuthScreen({
                   {creating ? "New password" : "Password"}
                   <span className="password-field">
                     <input
-                      autoFocus
+                      autoFocus={finePointer}
                       name="password"
                       type={showPassword ? "text" : "password"}
                       autoComplete={
                         creating ? "new-password" : "current-password"
                       }
+                      spellCheck={false}
                       minLength={creating ? 12 : undefined}
                       maxLength={256}
                       required
@@ -323,6 +329,7 @@ export function AuthScreen({
                         name="confirmPassword"
                         type={showConfirmPassword ? "text" : "password"}
                         autoComplete="new-password"
+                        spellCheck={false}
                         minLength={12}
                         maxLength={256}
                         required

@@ -117,6 +117,7 @@ export function PortalConnection({
   status,
   disabled,
   refresh,
+  onConnected,
   provider = "campus",
   refreshStatus = refresh,
   saveSelection,
@@ -133,6 +134,7 @@ export function PortalConnection({
   status?: PortalStatus;
   disabled: boolean;
   refresh: () => Promise<void>;
+  onConnected?: () => Promise<void>;
   refreshStatus?: () => Promise<void>;
   saveSelection?: (selected: string[]) => Promise<void>;
   open: boolean;
@@ -240,6 +242,7 @@ export function PortalConnection({
     } finally {
       await refresh();
     }
+    await onConnected?.();
   }
   const finishAutomatically = useEffectEvent((firstConnection: boolean) =>
     run(() => completeConnection(firstConnection)),
@@ -301,7 +304,7 @@ export function PortalConnection({
       label={
         login
           ? signInOpened
-            ? "Signing in"
+            ? "Signing in…"
             : "Ready to sign in"
           : disabled && disabledLabel && !status?.connected
             ? disabledLabel
@@ -354,6 +357,12 @@ export function PortalConnection({
                     event.altKey
                   )
                     return;
+                  const existing = signInWindow.current;
+                  if (existing && !existing.closed) {
+                    event.preventDefault();
+                    existing.focus();
+                    return;
+                  }
                   const popup = window.open("about:blank", "_blank");
                   if (!popup) return;
                   event.preventDefault();

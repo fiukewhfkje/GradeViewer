@@ -83,10 +83,10 @@ export function useAppearance(userId: string) {
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.motion = reducedMotion ? "reduce" : "full";
-    const themeColor = document.querySelector<HTMLMetaElement>(
+    for (const themeColor of document.querySelectorAll<HTMLMetaElement>(
       'meta[name="theme-color"]',
-    );
-    if (themeColor) themeColor.content = dark ? "#121211" : "#f6f4ef";
+    ))
+      themeColor.content = dark ? "#121211" : "#f6f4ef";
     if (reducedMotion) {
       for (const animation of document.getAnimations()) animation.cancel();
     }

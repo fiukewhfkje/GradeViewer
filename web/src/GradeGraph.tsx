@@ -335,6 +335,7 @@ export const GradeGraph = memo(function GradeGraph({
                   }}
                 >
                   <svg
+                    aria-hidden="true"
                     viewBox="0 0 1000 154"
                     preserveAspectRatio="none"
                     style={{
