@@ -140,20 +140,34 @@ public func planRefreshRetry(
 public actor LocalRepository {
     private let root: URL
     private let files = FileManager.default
+    private var activeOrigin: String = HostedAPIClient.originURL(defaultServerURL)?.absoluteString ?? defaultServerURL.absoluteString
 
     public init(rootDirectory: URL = URL.applicationSupportDirectory.appending(path: "gradeviewer-hosted")) {
         root = rootDirectory
     }
 
-    private func directory(_ userId: String) throws -> URL {
-        guard !userId.isEmpty, userId.utf8.count <= 85 else { throw RepositoryError.signInRequired }
-        let component = userId.utf8.map { byte in
+    public func setActiveOrigin(_ url: URL) {
+        activeOrigin = HostedAPIClient.originURL(url)?.absoluteString ?? url.absoluteString
+    }
+
+    private func encodeComponent(_ value: String) -> String {
+        value.utf8.map { byte in
             switch byte {
             case 97...122, 48...57, 45, 95: String(UnicodeScalar(byte))
             default: String(format: "~%02x", byte)
             }
         }.joined()
-        return root.appending(path: "users").appending(path: component, directoryHint: .isDirectory)
+    }
+
+    private func scopeRoot() -> URL {
+        let defaultOrigin = HostedAPIClient.originURL(defaultServerURL)?.absoluteString ?? defaultServerURL.absoluteString
+        if activeOrigin == defaultOrigin { return root }
+        return root.appending(path: "origins").appending(path: encodeComponent(activeOrigin), directoryHint: .isDirectory)
+    }
+
+    private func directory(_ userId: String) throws -> URL {
+        guard !userId.isEmpty, userId.utf8.count <= 85 else { throw RepositoryError.signInRequired }
+        return scopeRoot().appending(path: "users").appending(path: encodeComponent(userId), directoryHint: .isDirectory)
     }
 
     private func read<T: Decodable>(_ key: String, in folder: URL) throws -> T? {
@@ -199,11 +213,11 @@ public actor LocalRepository {
 
     public func serverURLOverride() throws -> URL? { try read("server", in: root) }
     public func setServerURLOverride(_ url: URL?) throws { try write(url, "server", in: root) }
-    public func lastUserId() throws -> String? { try read("last-user", in: root) }
+    public func lastUserId() throws -> String? { try read("last-user", in: scopeRoot()) }
 
     public func setLastUserId(_ userId: String?) throws {
         if let userId { _ = try directory(userId) }
-        try write(userId, "last-user", in: root)
+        try write(userId, "last-user", in: scopeRoot())
     }
 
     public func generation(userId: String) throws -> Int {
@@ -249,9 +263,19 @@ public actor LocalRepository {
         try read("metadata-index", in: directory(userId)) ?? summary(loadActive(userId: userId).metadata)
     }
 
+    public func loadImportedAccount(userId: String) throws -> String? {
+        try read("imported-account", in: directory(userId))
+    }
+
     @discardableResult
     public func save(
-        _ state: SavedState, userId: String, expectedGeneration: Int? = nil, clearVisibility: Bool = false
+        _ state: SavedState,
+        userId: String,
+        expectedGeneration: Int? = nil,
+        clearVisibility: Bool = false,
+        importedAccount: String? = nil,
+        updateImportedAccount: Bool = false,
+        clearPending: Bool = false
     ) throws -> SavedState {
         guard try writable(userId, expectedGeneration) else { throw RepositoryError.accountChanged }
         var next = try restored(state)
@@ -272,6 +296,16 @@ public actor LocalRepository {
             try write(lean, "active", in: folder)
             try write(next.metadata, "metadata", in: folder)
             try write(summary(next.metadata), "metadata-index", in: folder)
+            if next.account != nil {
+                try write(nil as String?, "imported-account", in: folder)
+            } else if updateImportedAccount {
+                try write(importedAccount, "imported-account", in: folder)
+            }
+            if clearPending {
+                try write(nil as String?, "pending", in: folder)
+                try write(nil as String?, "pending-metadata", in: folder)
+                try write(nil as RefreshRetry?, "refresh-retry", in: folder)
+            }
         }
         return next
     }
@@ -318,8 +352,8 @@ public actor LocalRepository {
         return next
     }
 
-    func cleanupPending() throws -> Bool { try read("cleanup", in: root) ?? false }
-    func setCleanupPending(_ pending: Bool) throws { try write(pending ? true : nil, "cleanup", in: root) }
+    func cleanupPending() throws -> Bool { try read("cleanup", in: scopeRoot()) ?? false }
+    func setCleanupPending(_ pending: Bool) throws { try write(pending ? true : nil, "cleanup", in: scopeRoot()) }
 
     func authorize(_ receipt: UserAccessReceipt, generation: Int) throws {
         guard try self.generation(userId: receipt.userId) == generation, try !cleanupPending() else {
@@ -483,7 +517,7 @@ public actor LocalRepository {
         if try lastUserId() == userId { try setLastUserId(nil) }
         try transaction(in: folder) { stage in
             for key in ["active", "metadata", "metadata-index", "pending", "pending-metadata",
-                        "refresh-retry", "access", "locked", "appearance", "onboarding"] {
+                        "refresh-retry", "access", "locked", "appearance", "onboarding", "imported-account"] {
                 try write(nil as String?, key, in: stage)
             }
             try write(next, "generation", in: stage)

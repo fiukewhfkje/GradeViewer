@@ -258,39 +258,25 @@ struct GradeProgressionChart: View {
                 Rectangle()
                     .fill(.clear)
                     .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        if selectedPointID != nil {
+                            clearSelection()
+                            return
+                        }
+                        selectDatePoint(at: location.x, proxy: proxy, geo: geo)
+                    }
                     .gesture(
-                        DragGesture(minimumDistance: 0)
+                        DragGesture(minimumDistance: 12)
                             .onChanged { value in
-                                guard let plotFrame = proxy.plotFrame else { return }
-                                let frame = geo[plotFrame]
-                                let xPos = value.location.x - frame.origin.x
-                                let fraction = max(0, min(1, xPos / max(1, frame.width)))
-                                let nextPoint: GraphPoint?
-                                if let scrubDate = proxy.value(atX: xPos, as: Date.self) {
-                                    nextPoint = curvePoints.min {
-                                        abs(pointDate($0).timeIntervalSince(scrubDate)) <
-                                            abs(pointDate($1).timeIntervalSince(scrubDate))
-                                    }
-                                } else {
-                                    let idx = Int((fraction * Double(max(0, curvePoints.count - 1))).rounded())
-                                    nextPoint = curvePoints[idx]
-                                }
-                                if let nextPoint {
-                                    selectedFraction = fraction
-                                    if nextPoint.id != selectedPointID {
-                                        selectedPointID = nextPoint.id
-                                        hapticCounter += 1
-                                    }
-                                }
-                            }
-                            .onEnded { _ in
-                                clearSelection()
+                                guard abs(value.translation.width) >= abs(value.translation.height) else { return }
+                                selectDatePoint(at: value.location.x, proxy: proxy, geo: geo)
                             }
                     )
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Grade progression chart")
+        .accessibilityHint("Swipe up or down to inspect grades over time")
         .accessibilityValue(accessibilitySummary)
         .accessibilityAdjustableAction(adjustSelection)
     }
@@ -409,31 +395,65 @@ struct GradeProgressionChart: View {
                 Rectangle()
                     .fill(.clear)
                     .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        if selectedPointID != nil {
+                            clearSelection()
+                            return
+                        }
+                        selectIndexPoint(at: location.x, proxy: proxy, geo: geo)
+                    }
                     .gesture(
-                        DragGesture(minimumDistance: 0)
+                        DragGesture(minimumDistance: 12)
                             .onChanged { value in
-                                guard let plotFrame = proxy.plotFrame else { return }
-                                let frame = geo[plotFrame]
-                                let xPos = value.location.x - frame.origin.x
-                                let fraction = max(0, min(1, xPos / max(1, frame.width)))
-                                let nextIndex = Int((fraction * Double(max(0, curvePoints.count - 1))).rounded())
-                                let nextPoint = curvePoints[nextIndex]
-                                selectedFraction = fraction
-                                if nextPoint.id != selectedPointID {
-                                    selectedPointID = nextPoint.id
-                                    hapticCounter += 1
-                                }
-                            }
-                            .onEnded { _ in
-                                clearSelection()
+                                guard abs(value.translation.width) >= abs(value.translation.height) else { return }
+                                selectIndexPoint(at: value.location.x, proxy: proxy, geo: geo)
                             }
                     )
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Grade progression chart")
+        .accessibilityHint("Swipe up or down to inspect grades over time")
         .accessibilityValue(accessibilitySummary)
         .accessibilityAdjustableAction(adjustSelection)
+    }
+
+    private func selectDatePoint(at x: CGFloat, proxy: ChartProxy, geo: GeometryProxy) {
+        guard let plotFrame = proxy.plotFrame else { return }
+        let frame = geo[plotFrame]
+        let xPos = x - frame.origin.x
+        let fraction = max(0, min(1, xPos / max(1, frame.width)))
+        let nextPoint: GraphPoint?
+        if let scrubDate = proxy.value(atX: xPos, as: Date.self) {
+            nextPoint = curvePoints.min {
+                abs(pointDate($0).timeIntervalSince(scrubDate)) <
+                    abs(pointDate($1).timeIntervalSince(scrubDate))
+            }
+        } else {
+            let idx = Int((fraction * Double(max(0, curvePoints.count - 1))).rounded())
+            nextPoint = curvePoints[idx]
+        }
+        if let nextPoint {
+            selectedFraction = fraction
+            if nextPoint.id != selectedPointID {
+                selectedPointID = nextPoint.id
+                hapticCounter += 1
+            }
+        }
+    }
+
+    private func selectIndexPoint(at x: CGFloat, proxy: ChartProxy, geo: GeometryProxy) {
+        guard let plotFrame = proxy.plotFrame else { return }
+        let frame = geo[plotFrame]
+        let xPos = x - frame.origin.x
+        let fraction = max(0, min(1, xPos / max(1, frame.width)))
+        let nextIndex = Int((fraction * Double(max(0, curvePoints.count - 1))).rounded())
+        let nextPoint = curvePoints[nextIndex]
+        selectedFraction = fraction
+        if nextPoint.id != selectedPointID {
+            selectedPointID = nextPoint.id
+            hapticCounter += 1
+        }
     }
 
     private func clearSelection() {
@@ -466,15 +486,22 @@ struct GradeProgressionChart: View {
         Date(timeIntervalSince1970: point.date / 1000.0)
     }
 
+    private func formattedPointDate(_ point: GraphPoint) -> String? {
+        guard point.date.isFinite && point.date > 0 else { return nil }
+        return pointDate(point).formatted(date: .abbreviated, time: .omitted)
+    }
+
     // Strictly shows grade + date ONLY per GradeViewer invariant.
     private func tooltipCallout(for point: GraphPoint) -> some View {
         HStack(spacing: 8) {
             Text(String(format: "%.2f%%", point.percent))
                 .font(.subheadline.weight(.bold).monospacedDigit())
                 .foregroundStyle(GVColors.ink)
-            Text(pointDate(point).formatted(date: .abbreviated, time: .omitted))
-                .font(.caption)
-                .foregroundStyle(GVColors.muted)
+            if let dateStr = formattedPointDate(point) {
+                Text(dateStr)
+                    .font(.caption)
+                    .foregroundStyle(GVColors.muted)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -488,16 +515,19 @@ struct GradeProgressionChart: View {
 
     private var accessibilitySummary: String {
         if let point = selectedPoint {
-            let dateStr = pointDate(point).formatted(date: .abbreviated, time: .omitted)
-            return "\(String(format: "%.2f%%", point.percent)) on \(dateStr)"
+            let kind = point.calculated ? "Calculated" : "Recorded"
+            if let dateStr = formattedPointDate(point) {
+                return "\(kind) \(String(format: "%.2f%%", point.percent)) on \(dateStr)"
+            }
+            return "\(kind) \(String(format: "%.2f%%", point.percent))"
         }
         guard let first = curvePoints.first, let last = curvePoints.last else {
             return "No recent history"
         }
-        let latestDate = pointDate(last).formatted(date: .abbreviated, time: .omitted)
+        let latestDate = formattedPointDate(last).map { " on \($0)" } ?? ""
         if curvePoints.count == 1 {
-            return "\(String(format: "%.2f%%", last.percent)) on \(latestDate)"
+            return "\(String(format: "%.2f%%", last.percent))\(latestDate)"
         }
-        return "\(curvePoints.count) points, from \(String(format: "%.2f%%", first.percent)) to \(String(format: "%.2f%%", last.percent)) on \(latestDate)"
+        return "\(curvePoints.count) points, from \(String(format: "%.2f%%", first.percent)) to \(String(format: "%.2f%%", last.percent))\(latestDate)"
     }
 }

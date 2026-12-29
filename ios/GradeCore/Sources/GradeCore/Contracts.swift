@@ -114,6 +114,7 @@ public struct AdminUserSummary: Codable, Hashable, Sendable, Identifiable {
     public var lastSeenAt: Double?
     public var hasPassword: Bool?
     public var passwordResetAllowed: Bool?
+    public var passwordResetExpiresAt: Double?
     public var providers: ProviderFlags
 
     public init(
@@ -126,6 +127,7 @@ public struct AdminUserSummary: Codable, Hashable, Sendable, Identifiable {
         lastSeenAt: Double? = nil,
         hasPassword: Bool? = nil,
         passwordResetAllowed: Bool? = nil,
+        passwordResetExpiresAt: Double? = nil,
         providers: ProviderFlags = ProviderFlags()
     ) {
         self.id = id
@@ -137,6 +139,7 @@ public struct AdminUserSummary: Codable, Hashable, Sendable, Identifiable {
         self.lastSeenAt = lastSeenAt
         self.hasPassword = hasPassword
         self.passwordResetAllowed = passwordResetAllowed
+        self.passwordResetExpiresAt = passwordResetExpiresAt
         self.providers = providers
     }
 }
@@ -317,11 +320,13 @@ public struct ImportBackupResponse: Codable, Hashable, Sendable {
     public struct SchoologyResult: Codable, Hashable, Sendable {
         public var status: String
         public var account: String?
+        public var keptExisting: Bool?
         public var error: String?
 
-        public init(status: String, account: String? = nil, error: String? = nil) {
+        public init(status: String, account: String? = nil, keptExisting: Bool? = nil, error: String? = nil) {
             self.status = status
             self.account = account
+            self.keptExisting = keptExisting
             self.error = error
         }
     }
@@ -339,11 +344,13 @@ public struct ImportBackupResponse: Codable, Hashable, Sendable {
     public struct PortalResult: Codable, Hashable, Sendable {
         public var status: String
         public var selectedCount: Int?
+        public var keptExisting: Bool?
         public var error: String?
 
-        public init(status: String, selectedCount: Int? = nil, error: String? = nil) {
+        public init(status: String, selectedCount: Int? = nil, keptExisting: Bool? = nil, error: String? = nil) {
             self.status = status
             self.selectedCount = selectedCount
+            self.keptExisting = keptExisting
             self.error = error
         }
     }

@@ -18,8 +18,11 @@ struct AdminView: View {
     @State private var copiedAppLink = false
     @State private var copyTrigger = 0
     @State private var pendingRemoval: AdminUserSummary?
+    @State private var pendingReset: AdminUserSummary?
+    @State private var pendingRevoke: AdminUserSummary?
 
     private var overview: AdminOverview? { store.adminOverview }
+    private var revokedCount: Int { overview?.users.filter { !$0.approved }.count ?? 0 }
 
     private var filteredUsers: [AdminUserSummary] {
         guard let users = overview?.users else { return [] }
@@ -35,11 +38,15 @@ struct AdminView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let error = store.adminError {
-                        GVNoticeBanner(tone: .error, message: error)
+                        GVNoticeBanner(tone: .error, message: error, actionTitle: "Dismiss") {
+                            store.adminError = nil
+                        }
                     }
 
                     if let notice = store.adminNotice {
-                        GVNoticeBanner(tone: .success, message: notice)
+                        GVNoticeBanner(tone: .success, message: notice, actionTitle: "Dismiss") {
+                            store.adminNotice = nil
+                        }
                     }
 
                     if let overview {
@@ -97,7 +104,52 @@ struct AdminView: View {
                     .accessibilityLabel("Refresh host overview")
                 }
             }
+            .onChange(of: revokedCount) { _, count in
+                if count == 0 && filter == .revoked {
+                    filter = .all
+                }
+            }
             .sensoryFeedback(.success, trigger: copyTrigger)
+            .confirmationDialog(
+                "Allow password reset?",
+                isPresented: Binding(
+                    get: { pendingReset != nil },
+                    set: { if !$0 { pendingReset = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let target = pendingReset {
+                    Button("Allow 24-hour reset for \(target.email)", role: .destructive) {
+                        pendingReset = nil
+                        Task { try? await store.allowPasswordReset(userId: target.id) }
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingReset = nil }
+            } message: {
+                if let target = pendingReset {
+                    Text("This immediately signs out all active sessions for \(target.email) and lets them pick a new password at sign-in for 24 hours.")
+                }
+            }
+            .confirmationDialog(
+                "Revoke access?",
+                isPresented: Binding(
+                    get: { pendingRevoke != nil },
+                    set: { if !$0 { pendingRevoke = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let target = pendingRevoke {
+                    Button("Revoke access for \(target.email)", role: .destructive) {
+                        pendingRevoke = nil
+                        Task { await store.updateUser(target, approved: false) }
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingRevoke = nil }
+            } message: {
+                if let target = pendingRevoke {
+                    Text("This signs out all devices for \(target.email) immediately and cancels any pending password reset. Their vault stays intact if you restore access later.")
+                }
+            }
             .confirmationDialog(
                 "Remove user permanently?",
                 isPresented: Binding(
@@ -129,6 +181,7 @@ struct AdminView: View {
         UIPasteboard.general.string = store.serverURL.absoluteString
         copiedAppLink = true
         copyTrigger += 1
+        UIAccessibility.post(notification: .announcement, argument: "Copied GradeViewer app link")
         Task {
             try? await Task.sleep(for: .seconds(2))
             copiedAppLink = false
@@ -138,9 +191,10 @@ struct AdminView: View {
     // MARK: - Deployment Strip
 
     private func deploymentStrip(_ deployment: DeploymentOverview) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let hostText = store.serverURL.host ?? deployment.host
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                chip(icon: "globe", text: deployment.host, highlight: false)
+                chip(icon: "globe", text: hostText, highlight: false)
                 chip(icon: "envelope.badge", text: deliveryLabel(deployment.emailDelivery), highlight: deployment.emailDelivery != .dev)
                 if deployment.originLocked {
                     chip(icon: "checkmark.shield", text: "Host locked", highlight: true)
@@ -174,40 +228,49 @@ struct AdminView: View {
         let conn = overview.activeConnections
         let browser = overview.browser
         let ratio = min(1.0, max(0.0, browser.usedMs / max(1.0, browser.limitMs)))
-        let meterColor: Color = ratio >= 0.95 ? GVColors.danger : (ratio >= 0.75 ? GVColors.warning : GVColors.grade)
+        let meterColor: Color = ratio >= 0.95 ? GVColors.danger : (ratio >= 0.75 ? GVColors.warning : GVColors.gradeText)
+
+        let seatsMetric = VStack(alignment: .leading, spacing: 4) {
+            Text("Invited seats")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(GVColors.muted)
+            Text("\(overview.approvedCount) / \(overview.maxUsers)")
+                .font(.title2.weight(.bold).monospacedDigit())
+                .foregroundStyle(GVColors.ink)
+            Text(
+                (seatsLeft > 0 ? "\(seatsLeft) \(seatsLeft == 1 ? "spot" : "spots") open" : "Limit reached") +
+                (revokedCount > 0 ? " · \(revokedCount) revoked" : "")
+            )
+            .font(.caption)
+            .foregroundStyle(GVColors.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        let connectionsMetric = VStack(alignment: .leading, spacing: 4) {
+            Text("Active connections")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(GVColors.muted)
+            Text("\(conn.schoology + conn.campus + conn.carmen)")
+                .font(.title2.weight(.bold).monospacedDigit())
+                .foregroundStyle(GVColors.ink)
+            Text("Sch \(conn.schoology) · IC \(conn.campus) · Car \(conn.carmen)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(GVColors.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
 
         return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Invited seats")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(GVColors.muted)
-                    Text("\(overview.approvedCount) / \(overview.maxUsers)")
-                        .font(.title2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(GVColors.ink)
-                    Text(
-                        (seatsLeft > 0 ? "\(seatsLeft) \(seatsLeft == 1 ? "spot" : "spots") open" : "Limit reached") +
-                        (revokedCount > 0 ? " · \(revokedCount) revoked" : "")
-                    )
-                    .font(.caption)
-                    .foregroundStyle(GVColors.muted)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    seatsMetric
+                    Divider()
+                    connectionsMetric
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Divider()
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Active connections")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(GVColors.muted)
-                    Text("\(conn.schoology + conn.campus + conn.carmen)")
-                        .font(.title2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(GVColors.ink)
-                    Text("Sch \(conn.schoology) · IC \(conn.campus) · Car \(conn.carmen)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(GVColors.muted)
+                VStack(alignment: .leading, spacing: 12) {
+                    seatsMetric
+                    Divider()
+                    connectionsMetric
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Divider()
@@ -255,8 +318,10 @@ struct AdminView: View {
 
             TextField("friend@gmail.com", text: $inviteEmail)
                 .keyboardType(.emailAddress)
+                .textContentType(.emailAddress)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .submitLabel(.done)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .background(GVColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -332,6 +397,12 @@ struct AdminView: View {
                 overview.approvedCount >= overview.maxUsers
             )
 
+            if overview.approvedCount >= overview.maxUsers {
+                Text("Seat limit reached (\(overview.maxUsers) of \(overview.maxUsers)). Revoke or remove a member to approve someone new.")
+                    .font(.caption)
+                    .foregroundStyle(GVColors.warning)
+            }
+
             Button {
                 copyAppLink()
             } label: {
@@ -382,10 +453,17 @@ struct AdminView: View {
                                 Task { await store.updateUser(member, features: patch) }
                             },
                             onAllowPasswordReset: {
-                                Task { try? await store.allowPasswordReset(userId: member.id) }
+                                pendingReset = member
+                            },
+                            onCancelPasswordReset: {
+                                Task { try? await store.cancelPasswordReset(userId: member.id) }
                             },
                             onToggleApproved: {
-                                Task { await store.updateUser(member, approved: !member.approved) }
+                                if member.approved {
+                                    pendingRevoke = member
+                                } else {
+                                    Task { await store.updateUser(member, approved: true) }
+                                }
                             },
                             onRequestDelete: {
                                 pendingRemoval = member
@@ -435,6 +513,7 @@ private struct AdminMemberCard: View {
     let isSavingThisMember: Bool
     let onUpdateFeatures: (EditableUserFeatures) -> Void
     let onAllowPasswordReset: () -> Void
+    let onCancelPasswordReset: () -> Void
     let onToggleApproved: () -> Void
     let onRequestDelete: () -> Void
 
@@ -502,17 +581,28 @@ private struct AdminMemberCard: View {
 
                         if member.approved {
                             if member.passwordResetAllowed == true {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "key.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(GVColors.warning)
-                                    Text("Password reset is enabled. They’ll choose a new password when they sign in.")
-                                        .font(.caption)
-                                        .foregroundStyle(GVColors.muted)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "key.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(GVColors.warning)
+                                            .accessibilityHidden(true)
+                                        Text(resetActiveCopy)
+                                            .font(.caption)
+                                            .foregroundStyle(GVColors.muted)
+                                    }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(GVColors.warningBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                                    Button(action: onCancelPasswordReset) {
+                                        Label("Cancel reset", systemImage: "xmark")
+                                            .font(.subheadline.weight(.medium))
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .disabled(busy)
                                 }
-                                .padding(10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(GVColors.warningBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             } else if member.hasPassword == true {
                                 Button(action: onAllowPasswordReset) {
                                     Label("Allow password reset", systemImage: "key")
@@ -548,16 +638,16 @@ private struct AdminMemberCard: View {
                 }
             }
             .font(.subheadline)
+            .tint(GVColors.accentBlue)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
+                Text(member.email)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(GVColors.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
                 HStack(spacing: 6) {
-                    Text(member.email)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(GVColors.ink)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 4)
-
                     if member.role == .owner {
                         badge("Owner", foreground: GVColors.accentBlue, background: GVColors.accentBlueBackground)
                     }
@@ -572,6 +662,7 @@ private struct AdminMemberCard: View {
                     } else {
                         badge("Revoked", foreground: GVColors.danger, background: GVColors.dangerBackground)
                     }
+                    Spacer(minLength: 0)
                 }
 
                 HStack {
@@ -586,8 +677,15 @@ private struct AdminMemberCard: View {
             }
             .padding(.vertical, 2)
         }
-        .tint(GVColors.muted)
         .gvCard(padding: 14)
+    }
+
+    private var resetActiveCopy: String {
+        if let expiresAt = member.passwordResetExpiresAt {
+            let date = Date(timeIntervalSince1970: expiresAt / 1000.0)
+            return "Password reset enabled until \(date.formatted(date: .abbreviated, time: .shortened))."
+        }
+        return "Password reset is enabled. They’ll choose a new password when they sign in."
     }
 
     private func badge(_ text: String, foreground: Color, background: Color) -> some View {
@@ -597,5 +695,6 @@ private struct AdminMemberCard: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(background, in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
     }
 }

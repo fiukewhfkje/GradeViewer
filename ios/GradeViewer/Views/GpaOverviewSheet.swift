@@ -288,6 +288,8 @@ struct GpaOverviewSheet: View {
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                     )
                 }
+                .accessibilityLabel("\(row.title), grade \(currentProjection ?? row.grade ?? "none")")
+                .accessibilityHint("Choose a projected What-If letter grade")
             } else {
                 Text(row.grade ?? "—")
                     .font(.subheadline.weight(.semibold))
@@ -350,6 +352,18 @@ private struct GpaEditCoursesView: View {
         _creditDrafts = State(initialValue: drafts)
     }
 
+    private var hasInvalidCreditDraft: Bool {
+        guard weighting == .credits else { return false }
+        for row in rows {
+            if overrides[row.key]?.excluded == true { continue }
+            let trimmed = (creditDrafts[row.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !validSemesterCredits(scoreInput(trimmed)) {
+                return true
+            }
+        }
+        return false
+    }
+
     var body: some View {
         Form {
             Section {
@@ -405,8 +419,6 @@ private struct GpaEditCoursesView: View {
                                     let parsed = scoreInput(trimmed)
                                     if validSemesterCredits(parsed) {
                                         updateCourse(row.key) { $0.credits = parsed }
-                                    } else {
-                                        updateCourse(row.key) { $0.credits = nil }
                                     }
                                 }
                             }
@@ -421,8 +433,8 @@ private struct GpaEditCoursesView: View {
                                     .monospacedDigit()
                             }
                             let trimmed = (creditDrafts[row.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty, trimmed != "0", !trimmed.hasSuffix("."), !validSemesterCredits(scoreInput(trimmed)) {
-                                Text("Enter a valid credit value greater than 0.")
+                            if !trimmed.isEmpty, !trimmed.hasSuffix("."), !validSemesterCredits(scoreInput(trimmed)) {
+                                Text("Enter a valid credit value between 0.01 and 100.")
                                     .font(.caption)
                                     .foregroundStyle(GVColors.warning)
                             }
@@ -430,13 +442,27 @@ private struct GpaEditCoursesView: View {
                     }
                 }
             }
+
+            Section {
+                Button(role: .destructive) {
+                    store.disableGpa(policy: policy)
+                    onDone()
+                } label: {
+                    Label(
+                        isOsu ? "Turn off Ohio State GPA estimate" : "Turn off Dublin GPA estimate",
+                        systemImage: "xmark.circle"
+                    )
+                }
+            }
         }
+        .scrollDismissesKeyboard(.interactively)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel", action: onDone)
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
+                    guard !hasInvalidCreditDraft else { return }
                     store.updateGpaSettings(policy: policy) { settings in
                         settings.weighting = weighting
                         settings.courses = overrides
@@ -444,6 +470,7 @@ private struct GpaEditCoursesView: View {
                     onDone()
                 }
                 .fontWeight(.semibold)
+                .disabled(hasInvalidCreditDraft)
             }
         }
     }

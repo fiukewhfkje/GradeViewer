@@ -464,7 +464,7 @@ final class StoreAndSyncTests: XCTestCase {
         XCTAssertEqual(f.store.adminOverview?.users.first?.passwordResetAllowed, true)
         XCTAssertEqual(
             f.store.adminNotice,
-            "Password reset enabled for \(resetMember.email). Their old sessions were signed out — they’ll choose a new password when they sign in."
+            "Password reset enabled for \(resetMember.email) for 24 hours. Their old sessions were signed out — they’ll choose a new password when they sign in."
         )
         XCTAssertEqual(
             f.paths,
@@ -915,5 +915,132 @@ final class StoreAndSyncTests: XCTestCase {
         XCTAssertNil(last)
         XCTAssertFalse(f.store.isSyncing)
         XCTAssertNil(f.store.lastSyncedAt)
+    }
+
+    func testLocalOnlyImportSurvivesRelaunchAndDisconnectedBootstrap() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        var disconnected = f.status
+        disconnected.connected = false
+        disconnected.schoologyConnected = false
+        disconnected.account = nil
+        try f.reply("auth/login", VerifyCodeResponse(user: f.user, sessionExpires: 4e12))
+        try f.reply("refresh/start", RefreshStart(status: disconnected))
+        await f.store.login(email: f.user.email, password: "fixture")
+
+        let g = try Golden.load()
+        let course = try XCTUnwrap(g.payload.local?.saved?.courses.first)
+        let saved = SavedState(
+            schema: 1,
+            account: "old-student",
+            courses: [course],
+            scenarios: [course.id: Scenario(scores: ["a-1": 99], ignored: [], added: [])],
+            gpa: GpaSettings(weighting: .equal, courses: ["campus:drop": .init(excluded: true), course.id: .init(level: .advanced)])
+        )
+        let payload = MigrationPayload(
+            exportedAt: 1_700_000_000_000,
+            local: .init(saved: saved, appearance: .init(theme: "dark", gradeOrder: "letter")),
+            credentials: .init(campus: .init(portal: "https://campus.test", account: "c-1", profileAccount: "prof-1", selected: ["s1"]))
+        )
+        let archive = try encryptMigrationBackup(payload, passphrase: "backup-password-123", iterations: 100_000)
+        try f.reply("account/import-backup", ImportBackupResponse(
+            revision: "rev-1",
+            schoology: .init(status: "skipped"),
+            visibility: .init(status: "skipped", count: 0),
+            campus: .init(status: "needsReconnect", selectedCount: 1, keptExisting: true),
+            carmen: .init(status: "skipped")
+        ))
+        try f.reply("status", disconnected)
+        let rows = try await f.store.importGvpack(rawText: archive, passphrase: "backup-password-123")
+        XCTAssertTrue(rows.contains { $0.text.contains("Kept your existing active Infinite Campus connection") })
+        XCTAssertEqual(f.store.saved.courses.count, 1)
+        XCTAssertNil(f.store.saved.account)
+
+        // Relaunch with a fresh store instance and run full bootstrap against disconnected status
+        try f.reply("refresh/start", RefreshStart(status: disconnected))
+        let relaunched = GradeViewerStore(api: f.store.api, repository: f.repo)
+        await relaunched.bootstrap()
+        XCTAssertEqual(relaunched.phase, .ready)
+        XCTAssertTrue(relaunched.isShowingImportedGrades)
+        XCTAssertEqual(relaunched.saved.courses.count, 1)
+        XCTAssertEqual(relaunched.saved.scenarios[course.id]?.scores["a-1"], 99)
+        let persisted = try await f.repo.loadActive(userId: f.uid)
+        XCTAssertEqual(persisted.courses.count, 1)
+    }
+
+    func testAdminDowngradePreservesBiometricLockPreference() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        var admin = f.user
+        admin.features.admin = true
+        var remote = f.status
+        remote.user = admin
+        remote.schoologyConnected = false
+        try f.reply("auth/login", VerifyCodeResponse(user: admin, sessionExpires: 4e12))
+        try f.reply("refresh/start", RefreshStart(status: remote))
+        await f.store.login(email: admin.email, password: "fixture")
+        f.store.updateAppearance { $0.biometricLockEnabled = true }
+        try await f.waitForPersistence()
+
+        remote.user = f.user
+        try f.reply("refresh/start", RefreshStart(status: remote))
+        await f.store.refresh(manual: false)
+        XCTAssertFalse(f.store.features.admin)
+        XCTAssertTrue(f.store.appearance.biometricLockEnabled)
+    }
+
+    func testBackupRejectsDuplicateAssignmentIDsAnd401StopsImport() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try await f.login()
+        let g = try Golden.load()
+        var course = try XCTUnwrap(g.payload.local?.saved?.courses.first)
+        if let first = course.assignments.first {
+            course.assignments.append(first)
+        }
+        let dupPayload = MigrationPayload(
+            exportedAt: 1_700_000_000_000,
+            local: .init(saved: SavedState(schema: 1, courses: [course], scenarios: [:]))
+        )
+        let dupArchive = try encryptMigrationBackup(dupPayload, passphrase: "backup-password-123", iterations: 100_000)
+        XCTAssertThrowsError(try decryptMigrationBackup(dupArchive, passphrase: "backup-password-123")) { error in
+            XCTAssertEqual(error as? MigrationError, .invalidBackupFile)
+        }
+
+        let validCourse = try XCTUnwrap(g.payload.local?.saved?.courses.first)
+        let validPayload = MigrationPayload(
+            exportedAt: 1_700_000_000_000,
+            local: .init(saved: SavedState(schema: 1, account: "acc", courses: [validCourse], scenarios: [:])),
+            credentials: .init(schoology: .init(key: "k", secret: "s", account: "acc"))
+        )
+        let validArchive = try encryptMigrationBackup(validPayload, passphrase: "backup-password-123", iterations: 100_000)
+        try f.reply("account/import-backup", ["error": "signInRequired"], status: 401)
+        do {
+            _ = try await f.store.importGvpack(rawText: validArchive, passphrase: "backup-password-123")
+            XCTFail("Expected 401 to abort import")
+        } catch let error as RequestError {
+            XCTAssertEqual(error.code, "signInRequired")
+        }
+        XCTAssertEqual(f.store.phase, .signedOut)
+        let persisted = try await f.repo.loadActive(userId: f.uid)
+        XCTAssertTrue(persisted.courses.isEmpty)
+    }
+
+    func testSanitizeSavedStateFiltersDisabledProviderGpaAndMetadata() async throws {
+        var features = UserFeatures.memberDefault
+        features.campus = false
+        let saved = SavedState(
+            schema: 1,
+            account: "unverified",
+            courses: [],
+            scenarios: [:],
+            gpa: GpaSettings(weighting: .equal, courses: [
+                "[\"s1\",\"campus:123\"]": .init(excluded: true),
+                "[\"s1\",\"1001\"]": .init(level: .honors),
+            ])
+        )
+        let cleaned = sanitizeSavedState(saved, features: features, verifiedAccount: nil)
+        XCTAssertNil(cleaned.account)
+        XCTAssertEqual(Array(cleaned.gpa?.courses.keys ?? [:].keys), ["[\"s1\",\"1001\"]"])
     }
 }

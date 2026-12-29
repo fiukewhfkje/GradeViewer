@@ -157,6 +157,13 @@ public func resultValue<T: Codable & Sendable>(_ result: ApiResult<T>, provider:
 
 public let defaultServerURL = URL(string: "https://gradeviewer.fiukewhfkje.workers.dev")!
 
+public func validWorkerPassword(_ password: String) -> Bool {
+    let units = password.utf16.count
+    return units >= 12
+        && units <= 256
+        && !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
 private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -340,6 +347,10 @@ public actor HostedAPIClient {
 
     public func allowPasswordReset(userId: String) async throws -> AdminUserResponse {
         try await post("admin/users/allow-reset", ["userId": .string(userId)])
+    }
+
+    public func cancelPasswordReset(userId: String) async throws -> AdminUserResponse {
+        try await post("admin/users/cancel-reset", ["userId": .string(userId)])
     }
 
     @discardableResult

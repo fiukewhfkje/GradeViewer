@@ -288,6 +288,9 @@ public struct SyncCoordinator: Sendable {
 
         if status.schoologyConnected == false && credentials == nil {
             let latest = try await repository.loadActive(userId: userId)
+            if status.account == nil && latest.account == nil && hasSavedGrades(latest) {
+                return SnapshotSyncResult(state: latest)
+            }
             let base: SavedState
             if latest.account == status.account {
                 base = latest
@@ -343,7 +346,7 @@ public struct SyncCoordinator: Sendable {
             previousCourses[course.id] = (
                 course: course,
                 removed: Set(course.removed),
-                assignments: Dictionary(uniqueKeysWithValues: course.assignments.map { ($0.id, $0) })
+                assignments: Dictionary(course.assignments.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             )
         }
 
@@ -1017,8 +1020,10 @@ public struct SyncCoordinator: Sendable {
         expectedGeneration: Int? = nil
     ) async throws -> SavedState {
         guard let status, status.selected.allSatisfy({ !$0.isEmpty }) else { return previous }
-        if !status.connected && status.needsReconnect {
-            return previous
+        if !status.connected {
+            if status.needsReconnect || previous.account == nil {
+                return previous
+            }
         }
         let gen: Int
         if case .ok(_, let g?) = prefetched {

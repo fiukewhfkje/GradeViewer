@@ -48,6 +48,9 @@ struct GradeViewerApp: App {
                         lockManager.markUnlockedForCurrentSession()
                     } else if store.appearance.biometricLockEnabled {
                         lockManager.lockIfEnabled(true)
+                        if scenePhase == .active && !lockManager.isAuthenticating {
+                            Task { await lockManager.unlock() }
+                        }
                     } else {
                         lockManager.lockIfEnabled(false)
                     }
@@ -163,46 +166,50 @@ private struct BiometricLockOverlay: View {
     var body: some View {
         ZStack {
             GVColors.background.ignoresSafeArea()
-            VStack(spacing: 20) {
-                Image(systemName: lockManager.biometryIconName)
-                    .font(.system(size: 44, weight: .medium))
-                    .foregroundStyle(GVColors.accentBlue)
-                    .frame(width: 80, height: 80)
-                    .background(GVColors.accentBlueBackground, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .accessibilityHidden(true)
+            ScrollView {
+                VStack(spacing: 20) {
+                    Image(systemName: lockManager.biometryIconName)
+                        .font(.system(size: 44, weight: .medium))
+                        .foregroundStyle(GVColors.accentBlue)
+                        .frame(width: 80, height: 80)
+                        .background(GVColors.accentBlueBackground, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .accessibilityHidden(true)
 
-                VStack(spacing: 6) {
-                    Text("GradeViewer is locked")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(GVColors.ink)
-                    Text("Unlock with \(lockManager.biometryDisplayName) to view your grades.")
-                        .font(.subheadline)
-                        .foregroundStyle(GVColors.muted)
-                        .multilineTextAlignment(.center)
-                }
+                    VStack(spacing: 6) {
+                        Text("GradeViewer is locked")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(GVColors.ink)
+                        Text("Unlock with \(lockManager.biometryDisplayName) to view your grades.")
+                            .font(.subheadline)
+                            .foregroundStyle(GVColors.muted)
+                            .multilineTextAlignment(.center)
+                    }
 
-                if let error = lockManager.lastError {
-                    GVNoticeBanner(tone: .error, message: error)
-                        .padding(.horizontal, 24)
-                }
+                    if let error = lockManager.lastError {
+                        GVNoticeBanner(tone: .error, message: error)
+                    }
 
-                Button {
-                    Task { await lockManager.unlock() }
-                } label: {
-                    Label(
-                        lockManager.isAuthenticating ? "Unlocking…" : "Unlock with \(lockManager.biometryDisplayName)",
-                        systemImage: lockManager.biometryIconName
-                    )
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: 280)
-                    .padding(.vertical, 12)
+                    Button {
+                        Task { await lockManager.unlock() }
+                    } label: {
+                        Label(
+                            lockManager.isAuthenticating ? "Unlocking…" : "Unlock with \(lockManager.biometryDisplayName)",
+                            systemImage: lockManager.biometryIconName
+                        )
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: 280)
+                        .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(GVColors.accentBlueFill)
+                    .disabled(lockManager.isAuthenticating)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlueFill)
-                .disabled(lockManager.isAuthenticating)
+                .padding(24)
+                .frame(maxWidth: 420)
+                .frame(maxWidth: .infinity, minHeight: 360)
             }
-            .padding(24)
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 }
@@ -220,7 +227,7 @@ private struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            GradesListView(store: store)
+            GradesListView(store: store, onOpenSettings: { selectedTab = .settings })
                 .tabItem {
                     Label("Grades", systemImage: "chart.line.uptrend.xyaxis")
                 }

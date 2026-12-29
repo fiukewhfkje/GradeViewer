@@ -35,7 +35,7 @@ public enum GVColors {
     public static let warning = dynamic(light: 0x8A4B00, dark: 0xF2B84B)
     public static let warningBackground = warning.opacity(0.14)
 
-    public static let danger = dynamic(light: 0xBD342B, dark: 0xF58A80)
+    public static let danger = dynamic(light: 0xAD2921, dark: 0xF58A80)
     public static let dangerBackground = danger.opacity(0.13)
 
     public static let line = dynamic(light: 0xE4E0D7, dark: 0x2E2E2A)
@@ -156,7 +156,7 @@ public struct GVNoticeBanner: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(tone.foreground.opacity(0.2), lineWidth: 1)
         )
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: action == nil ? .combine : .contain)
     }
 }
 
@@ -235,7 +235,7 @@ public struct GVGradePill: View {
                 Text(secondary)
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(tintText.opacity(0.85))
+                    .foregroundStyle(tintText)
             }
         }
         .padding(.horizontal, compact ? 9 : 11)
@@ -294,7 +294,7 @@ public extension CourseDensity {
 public extension ConnectionTone {
     var color: Color {
         switch self {
-        case .connected: return GVColors.grade
+        case .connected: return GVColors.gradeText
         case .error: return GVColors.danger
         case .neutral: return GVColors.muted
         }

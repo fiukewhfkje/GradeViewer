@@ -68,6 +68,7 @@ public final class GradeViewerStore {
     public var adminNotice: String?
 
     private var sessionEpoch = 0
+    private var adminEpoch = 0
     private var generation = 0
     private var transitioning = false
     private var activeRefreshID: UUID?
@@ -157,6 +158,10 @@ public final class GradeViewerStore {
         status?.schoologyConnected ?? (status?.connected == true && saved.courses.contains(where: isSchoology))
     }
 
+    public var isShowingImportedGrades: Bool {
+        status?.authenticated == true && status?.connected != true && hasSavedGrades(saved)
+    }
+
     public var hasAnyWhatIfChanges: Bool {
         saved.scenarios.values.contains { !$0.isEmpty }
     }
@@ -198,7 +203,12 @@ public final class GradeViewerStore {
         do {
             let override = try await repository.serverURLOverride()
             try await check(epoch)
-            if let override { try await api.setBaseURL(override) }
+            if let override {
+                try await api.setBaseURL(override)
+                await repository.setActiveOrigin(override)
+            } else {
+                await repository.setActiveOrigin(defaultServerURL)
+            }
             let origin = await api.currentBaseURL()
             try await check(epoch)
             serverURL = origin
@@ -259,20 +269,23 @@ public final class GradeViewerStore {
         }
     }
 
-    public func login(email: String, password: String) async {
-        guard !transitioning else { return }
+    @discardableResult
+    public func login(email: String, password: String) async -> String? {
+        guard !transitioning else { return nil }
         let epoch = sessionEpoch
-        guard !authBusy else { return }
+        guard !authBusy else { return nil }
         authBusy = true
         authError = nil
         defer { if epoch == sessionEpoch { authBusy = false } }
         do {
             let response = try await api.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
-            guard await current(epoch) else { return }
+            guard await current(epoch) else { return nil }
             await completeSignIn(response)
+            return nil
         } catch {
-            guard await current(epoch) else { return }
+            guard await current(epoch) else { return nil }
             authError = errorMessage(error)
+            return (error as? RequestError)?.code
         }
     }
 
@@ -281,7 +294,7 @@ public final class GradeViewerStore {
         guard !authBusy else { throw RepositoryError.accountChanged }
         let epoch = sessionEpoch
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard password.count >= 12, password.count <= 256 else {
+        guard validWorkerPassword(password) else {
             let err = RequestError(code: "invalidPasswordFormat")
             authError = errorMessage(err)
             throw err
@@ -345,8 +358,8 @@ public final class GradeViewerStore {
     public func changePassword(currentPassword: String?, newPassword: String) async throws {
         guard !transitioning else { throw RepositoryError.accountChanged }
         let epoch = sessionEpoch
-        guard newPassword.count >= 12 else {
-            throw RequestError(code: "passwordTooShort")
+        guard validWorkerPassword(newPassword) else {
+            throw RequestError(code: "invalidPasswordFormat")
         }
         _ = try await api.changePassword(currentPassword: currentPassword, newPassword: newPassword)
         try await check(epoch)
@@ -385,6 +398,9 @@ public final class GradeViewerStore {
             try await repository.authorize(receipt, generation: gen)
             try await restore(receipt, epoch: epoch, generation: gen)
             await refresh(manual: false)
+            if await current(epoch), status?.connected == true || hasSavedGrades(saved) {
+                completeOnboarding()
+            }
         } catch {
             if sessionEpoch == epoch { authError = errorMessage(error); phase = .signedOut }
         }
@@ -430,6 +446,7 @@ public final class GradeViewerStore {
         adminLoading = false
         adminInviting = false
         adminMutatingUserId = nil
+        adminEpoch += 1
         authBusy = false
         cancelCodeLogin()
     }
@@ -532,15 +549,23 @@ public final class GradeViewerStore {
             let id = active.id
             let switched = uid != id
             let lostAdmin = user?.features.admin == true && !active.features.admin
-            if switched || lostAdmin {
-                if switched { claimed = nil }
+            if switched {
+                claimed = nil
                 invalidate(keepRefresh: true)
                 epoch = sessionEpoch
                 resetUserState()
-                if switched, let uid { try await repository.lockAccess(userId: uid) }
+                if let uid { try await repository.lockAccess(userId: uid) }
                 let gen = try await repository.generation(userId: id)
                 try await check(epoch)
                 generation = gen
+            } else if lostAdmin {
+                adminEpoch += 1
+                adminOverview = nil
+                adminError = nil
+                adminNotice = nil
+                adminLoading = false
+                adminInviting = false
+                adminMutatingUserId = nil
             }
             var reset = false
             if let resetID = remote.resetId, !resetID.isEmpty {
@@ -563,16 +588,22 @@ public final class GradeViewerStore {
             }
             if switched || reset {
                 try await restore(receipt, epoch: epoch, generation: generation)
-            } else if lostAdmin {
-                let local = try await repository.loadActive(userId: id)
-                guard try await repository.generation(userId: id) == generation, epoch == sessionEpoch else { return }
-                saved = local
             }
             user = active
             status = remote
+            if !remote.connected && remote.account == nil && saved.account == nil && hasSavedGrades(saved) {
+                syncFeedback = nil
+                let onboarded = try await repository.isOnboardingCompleted(userId: id)
+                try await check(epoch)
+                if onboarded || hasSavedGrades(saved) { phase = .ready }
+                return
+            }
             if saved.account == nil, let account = remote.account {
+                let imported = try await repository.loadImportedAccount(userId: id)
+                try await check(epoch)
+                let adoptImported = hasSavedGrades(saved) && (imported == nil || imported == account)
                 let seeded = try await repository.mutateSnapshot(userId: id, generation: generation) { current in
-                    var next = current
+                    var next = adoptImported ? current : .empty()
                     if next.account == nil { next.account = account }
                     return next
                 }
@@ -587,9 +618,11 @@ public final class GradeViewerStore {
             try await synchronizeVisibility(remote, epoch: epoch)
             let available = max(remote.cooldown ?? 0, remote.refreshAvailableAt ?? 0)
             if available > 0 { cooldownUntil = Date(timeIntervalSince1970: max(available, schoologyDeadline) / 1000) }
+            let shouldClearDisconnectedSchoology =
+                remote.schoologyConnected == false && saved.account != nil && saved.courses.contains(where: isSchoology)
             if active.features.schoology, schoology, !blocked,
                available <= Date().timeIntervalSince1970 * 1000 || started.schoology != nil,
-               remote.schoologyConnected == true || (remote.schoologyConnected == false && saved.courses.contains(where: isSchoology)) {
+               remote.schoologyConnected == true || shouldClearDisconnectedSchoology {
                 do {
                     let result = try await sync.readSnapshotWithCooldown(userId: id, previous: saved, status: remote,
                         refreshMetadata: manual, initial: started.schoology, expectedGeneration: generation)
@@ -1017,8 +1050,21 @@ public final class GradeViewerStore {
 
     public func importGvpack(rawText: String, passphrase: String) async throws -> [ImportSummaryRow] {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
-        let epoch = sessionEpoch
         let payload = try decryptMigrationBackup(rawText, passphrase: passphrase)
+        let currentConnectedAccount = status?.connected == true ? status?.account : nil
+        let backupAccount = payload.credentials?.schoology?.account ?? payload.local?.saved?.account
+        if let currentConnectedAccount, payload.local?.saved != nil {
+            guard let backupAccount, backupAccount == currentConnectedAccount else {
+                throw RequestError(code: "disconnectBeforeSwitchingAccounts", status: 409)
+            }
+        }
+
+        cancelRefresh()
+        scheduledRetryTask?.cancel()
+        scheduledRetryTask = nil
+        await pendingWrite?.value
+        let epoch = sessionEpoch
+        let expectedGeneration = generation
         var rows: [ImportSummaryRow] = []
 
         var response: ImportBackupResponse?
@@ -1032,10 +1078,15 @@ public final class GradeViewerStore {
             if filtered.schoology != nil || filtered.visibility != nil || filtered.campus != nil || filtered.carmen != nil {
                 do {
                     let res = try await api.importBackup(filtered)
-                    if res.schoology.error == "disconnectBeforeSwitchingAccounts" {
+                    if res.schoology.error == "disconnectBeforeSwitchingAccounts"
+                        || res.campus.error == "disconnectBeforeSwitchingAccounts"
+                        || res.carmen.error == "disconnectBeforeSwitchingAccounts" {
                         throw RequestError(code: "disconnectBeforeSwitchingAccounts", status: 409)
                     }
                     response = res
+                } catch let error as RequestError where error.sessionRejected {
+                    await transitionToSignedOut(lockReceipt: true)
+                    throw error
                 } catch let error as RequestError where error.status == 409 || error.code == "disconnectBeforeSwitchingAccounts" {
                     throw RequestError(code: "disconnectBeforeSwitchingAccounts", status: 409)
                 } catch {
@@ -1044,7 +1095,9 @@ public final class GradeViewerStore {
                 try await check(epoch)
             }
             if let res = response {
-                if res.schoology.status == "connected" {
+                if res.schoology.keptExisting == true {
+                    rows.append(.init(tone: .ok, text: "Kept your existing active Schoology connection."))
+                } else if res.schoology.status == "connected" {
                     rows.append(.init(tone: .ok, text: "Schoology API keys verified and saved to your private vault."))
                 } else if res.schoology.status == "failed" {
                     let detail = res.schoology.error.map { errorMessage(RequestError(code: $0)) } ?? "Verification failed."
@@ -1054,36 +1107,39 @@ public final class GradeViewerStore {
                     let noun = res.visibility.count == 1 ? "class" : "classes"
                     rows.append(.init(tone: .ok, text: "Restored \(res.visibility.count) hidden \(noun)."))
                 }
-                if res.campus.status == "connected" {
+                if res.campus.keptExisting == true {
+                    rows.append(.init(tone: .ok, text: "Kept your existing active Infinite Campus connection."))
+                } else if res.campus.status == "connected" {
                     rows.append(.init(tone: .ok, text: "Infinite Campus session verified and active."))
                 } else if res.campus.status == "needsReconnect" {
                     rows.append(.init(tone: .warn, text: "Infinite Campus session expired — your district and selected classes were kept. Reconnect in Settings."))
                 } else if res.campus.status == "failed" {
                     rows.append(.init(tone: .warn, text: "Infinite Campus couldn’t be imported. Reconnect it in Settings."))
                 }
-                if res.carmen.status == "connected" {
+                if res.carmen.keptExisting == true {
+                    rows.append(.init(tone: .ok, text: "Kept your existing active CarmenCanvas connection."))
+                } else if res.carmen.status == "connected" {
                     rows.append(.init(tone: .ok, text: "CarmenCanvas session verified and active."))
-                } else if res.carmen.status == "needsReconnect" {
-                    rows.append(.init(tone: .warn, text: "CarmenCanvas session expired. Reconnect it in Settings."))
+                } else if res.carmen.status == "needsReconnect" || res.carmen.status == "failed" {
+                    rows.append(.init(tone: .warn, text: "The backup’s CarmenCanvas session couldn’t be verified. Check your connection in Settings."))
                 }
             }
         }
 
         await pendingWrite?.value
         try await check(epoch)
-        if let importedAppearance = payload.local?.appearance {
-            let updated = appearance.applying(importedAppearance)
-            if updated != appearance {
-                try await repository.saveAppearance(updated, userId: activeUser.id, expectedGeneration: generation)
-                try await check(epoch)
-                appearance = updated
-                rows.append(.init(tone: .ok, text: "Theme, grade order, and density preferences restored."))
-            }
-        }
-
+        let resolvedAccount = response?.account ?? currentConnectedAccount
         if let localSaved = payload.local?.saved {
-            let sanitized = sanitizeSavedState(localSaved, features: activeUser.features, verifiedAccount: response?.account)
-            let restored = try await repository.save(sanitized, userId: activeUser.id, expectedGeneration: generation, clearVisibility: true)
+            let sanitized = sanitizeSavedState(localSaved, features: activeUser.features, verifiedAccount: resolvedAccount)
+            let restored = try await repository.save(
+                sanitized,
+                userId: activeUser.id,
+                expectedGeneration: expectedGeneration,
+                clearVisibility: true,
+                importedAccount: resolvedAccount == nil ? backupAccount : nil,
+                updateImportedAccount: true,
+                clearPending: true
+            )
             try await check(epoch)
             try await publishSnapshot(restored, epoch: epoch)
             let courseCount = sanitized.courses.count
@@ -1097,13 +1153,29 @@ public final class GradeViewerStore {
             rows.insert(.init(tone: .ok, text: summary), at: 0)
         }
 
+        if let importedAppearance = payload.local?.appearance {
+            let updated = appearance.applying(importedAppearance)
+            if updated != appearance {
+                try await repository.saveAppearance(updated, userId: activeUser.id, expectedGeneration: expectedGeneration)
+                try await check(epoch)
+                appearance = updated
+                rows.append(.init(tone: .ok, text: "Theme, grade order, and density preferences restored."))
+            }
+        }
+
         if rows.isEmpty {
             rows.append(.init(tone: .info, text: "Backup verified, with no additional data to import."))
         }
 
-        try await repository.setOnboardingCompleted(true, userId: activeUser.id, expectedGeneration: generation)
+        try await repository.setOnboardingCompleted(true, userId: activeUser.id, expectedGeneration: expectedGeneration)
         try await check(epoch)
         try await reloadStatus(epoch)
+        let connectedProvider = response.map {
+            $0.schoology.status == "connected" || $0.campus.status == "connected" || $0.carmen.status == "connected"
+        } ?? false
+        if connectedProvider && payload.local?.saved == nil {
+            await refresh(manual: true)
+        }
         return rows
     }
 
@@ -1145,12 +1217,17 @@ public final class GradeViewerStore {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = trimmed.isEmpty ? defaultServerURL : URL(string: trimmed),
               let target = HostedAPIClient.originURL(url) else { throw RequestError(code: "originRejected") }
+        if target == serverURL {
+            try await repository.setServerURLOverride(trimmed.isEmpty ? nil : target)
+            return
+        }
         guard !transitioning else { throw RepositoryError.accountChanged }
         transitioning = true
         defer { transitioning = false }
         await transitionToSignedOut(lockReceipt: true)
         guard authError == nil else { throw RepositoryError.storageFailed }
         try await repository.setServerURLOverride(trimmed.isEmpty ? nil : target)
+        await repository.setActiveOrigin(target)
         try await api.setBaseURL(target)
         serverURL = target
         authCapabilities = .init()
@@ -1302,19 +1379,25 @@ public final class GradeViewerStore {
 
     // MARK: - Host Admin (Owner-Only)
 
+    private func currentAdmin(_ epoch: Int, _ admin: Int) async -> Bool {
+        guard admin == adminEpoch else { return false }
+        return await current(epoch)
+    }
+
     public func loadAdminOverview() async {
         guard !transitioning else { return }
         let epoch = sessionEpoch
+        let admin = adminEpoch
         guard features.admin else { return }
         adminLoading = true
         adminError = nil
-        defer { if epoch == sessionEpoch { adminLoading = false } }
+        defer { if epoch == sessionEpoch && admin == adminEpoch { adminLoading = false } }
         do {
             let overview = try await api.adminOverview()
-            guard await current(epoch) else { return }
+            guard await currentAdmin(epoch, admin) else { return }
             adminOverview = overview
         } catch {
-            guard await current(epoch) else { return }
+            guard await currentAdmin(epoch, admin) else { return }
             adminError = "Couldn’t load host admin overview. " + errorMessage(error)
         }
     }
@@ -1323,6 +1406,7 @@ public final class GradeViewerStore {
     public func inviteUser(email: String, features: EditableUserFeatures) async throws -> AdminUserSummary {
         guard !transitioning else { throw RepositoryError.accountChanged }
         let epoch = sessionEpoch
+        let admin = adminEpoch
         guard self.features.admin else { throw RequestError(code: "adminRequired") }
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw RequestError(code: "invalidEmail") }
@@ -1330,16 +1414,16 @@ public final class GradeViewerStore {
         adminInviting = true
         adminError = nil
         adminNotice = nil
-        defer { if epoch == sessionEpoch { adminInviting = false } }
+        defer { if epoch == sessionEpoch && admin == adminEpoch { adminInviting = false } }
         do {
             let res = try await api.adminInviteUser(email: trimmed, features: features)
-            guard await current(epoch) else { throw RepositoryError.accountChanged }
+            guard await currentAdmin(epoch, admin) else { throw RepositoryError.accountChanged }
             adminNotice = "Approved \(res.user.email). Share your GradeViewer link — they’ll pick a password when they sign in."
             await loadAdminOverview()
-            try await check(epoch)
+            guard await currentAdmin(epoch, admin) else { throw RepositoryError.accountChanged }
             return res.user
         } catch {
-            if await current(epoch) { adminError = errorMessage(error) }
+            if await currentAdmin(epoch, admin) { adminError = errorMessage(error) }
             throw error
         }
     }
@@ -1348,21 +1432,46 @@ public final class GradeViewerStore {
     public func allowPasswordReset(userId: String) async throws -> AdminUserSummary {
         guard !transitioning else { throw RepositoryError.accountChanged }
         let epoch = sessionEpoch
+        let admin = adminEpoch
         guard features.admin else { throw RequestError(code: "adminRequired") }
         guard adminMutatingUserId == nil else { throw RepositoryError.accountChanged }
         adminMutatingUserId = userId
         adminError = nil
         adminNotice = nil
-        defer { if epoch == sessionEpoch { adminMutatingUserId = nil } }
+        defer { if epoch == sessionEpoch && admin == adminEpoch { adminMutatingUserId = nil } }
         do {
             let res = try await api.allowPasswordReset(userId: userId)
-            guard await current(epoch) else { throw RepositoryError.accountChanged }
-            adminNotice = "Password reset enabled for \(res.user.email). Their old sessions were signed out — they’ll choose a new password when they sign in."
+            guard await currentAdmin(epoch, admin) else { throw RepositoryError.accountChanged }
+            adminNotice = "Password reset enabled for \(res.user.email) for 24 hours. Their old sessions were signed out — they’ll choose a new password when they sign in."
             await loadAdminOverview()
-            try await check(epoch)
+            guard await currentAdmin(epoch, admin) else { throw RepositoryError.accountChanged }
             return res.user
         } catch {
-            if await current(epoch) { adminError = errorMessage(error) }
+            if await currentAdmin(epoch, admin) { adminError = errorMessage(error) }
+            throw error
+        }
+    }
+
+    @discardableResult
+    public func cancelPasswordReset(userId: String) async throws -> AdminUserSummary {
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        let epoch = sessionEpoch
+        let admin = adminEpoch
+        guard features.admin else { throw RequestError(code: "adminRequired") }
+        guard adminMutatingUserId == nil else { throw RepositoryError.accountChanged }
+        adminMutatingUserId = userId
+        adminError = nil
+        adminNotice = nil
+        defer { if epoch == sessionEpoch && admin == adminEpoch { adminMutatingUserId = nil } }
+        do {
+            let res = try await api.cancelPasswordReset(userId: userId)
+            guard await currentAdmin(epoch, admin) else { throw RepositoryError.accountChanged }
+            adminNotice = "Canceled password reset for \(res.user.email). Their previous password still works."
+            await loadAdminOverview()
+            guard await currentAdmin(epoch, admin) else { throw RepositoryError.accountChanged }
+            return res.user
+        } catch {
+            if await currentAdmin(epoch, admin) { adminError = errorMessage(error) }
             throw error
         }
     }
@@ -1374,14 +1483,15 @@ public final class GradeViewerStore {
     ) async {
         guard !transitioning else { return }
         let epoch = sessionEpoch
+        let admin = adminEpoch
         guard self.features.admin, adminMutatingUserId == nil else { return }
         adminMutatingUserId = target.id
         adminError = nil
         adminNotice = nil
-        defer { if epoch == sessionEpoch { adminMutatingUserId = nil } }
+        defer { if epoch == sessionEpoch && admin == adminEpoch { adminMutatingUserId = nil } }
         do {
             _ = try await api.adminUpdateUser(userId: target.id, approved: approved, features: features)
-            guard await current(epoch) else { return }
+            guard await currentAdmin(epoch, admin) else { return }
             if approved == false {
                 adminNotice = "Revoked access for \(target.email) and signed out their active sessions."
             } else if approved == true {
@@ -1390,12 +1500,12 @@ public final class GradeViewerStore {
                 adminNotice = "Updated permissions for \(target.email)."
             }
             await loadAdminOverview()
-            guard await current(epoch) else { return }
+            guard await currentAdmin(epoch, admin) else { return }
             if target.role == .owner {
                 await refresh(manual: false)
             }
         } catch {
-            guard await current(epoch) else { return }
+            guard await currentAdmin(epoch, admin) else { return }
             adminError = errorMessage(error)
         }
     }
@@ -1403,18 +1513,19 @@ public final class GradeViewerStore {
     public func deleteUser(_ target: AdminUserSummary) async {
         guard !transitioning else { return }
         let epoch = sessionEpoch
+        let admin = adminEpoch
         guard features.admin, adminMutatingUserId == nil else { return }
         adminMutatingUserId = target.id
         adminError = nil
         adminNotice = nil
-        defer { if epoch == sessionEpoch { adminMutatingUserId = nil } }
+        defer { if epoch == sessionEpoch && admin == adminEpoch { adminMutatingUserId = nil } }
         do {
             _ = try await api.adminDeleteUser(userId: target.id)
-            guard await current(epoch) else { return }
+            guard await currentAdmin(epoch, admin) else { return }
             adminNotice = "Removed \(target.email) and permanently purged their encrypted vault."
             await loadAdminOverview()
         } catch {
-            guard await current(epoch) else { return }
+            guard await currentAdmin(epoch, admin) else { return }
             adminError = errorMessage(error)
         }
     }

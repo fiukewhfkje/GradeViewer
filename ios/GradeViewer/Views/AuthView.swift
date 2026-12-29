@@ -11,6 +11,13 @@ struct AuthView: View {
         case emailCode(email: String)
     }
 
+    enum Field: Hashable {
+        case email
+        case password
+        case newPassword
+        case confirmPassword
+    }
+
     @State private var step: Step = .email
     @State private var email = ""
     @State private var password = ""
@@ -18,6 +25,8 @@ struct AuthView: View {
     @State private var verificationCode = ""
     @State private var showServerSheet = false
     @State private var localValidationError: String?
+    @State private var infoBanner: String?
+    @FocusState private var focusedField: Field?
 
     var body: some View {
         NavigationStack {
@@ -49,8 +58,12 @@ struct AuthView: View {
             }
             .sheet(isPresented: $showServerSheet) {
                 ServerConfigSheet(store: store)
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
+            }
+            .onChange(of: store.serverURL) { _, _ in
+                transition(to: .email)
+                infoBanner = nil
             }
             .onChange(of: step) { _, _ in
                 password = ""
@@ -193,6 +206,10 @@ struct AuthView: View {
                 .font(.caption)
                 .foregroundStyle(GVColors.muted)
 
+            if let infoBanner {
+                GVNoticeBanner(tone: .info, message: infoBanner)
+            }
+
             if let error = activeError {
                 GVNoticeBanner(tone: .error, message: error)
             }
@@ -222,15 +239,22 @@ struct AuthView: View {
     }
 
     private func setPasswordStepCard(email approvedEmail: String, mode: PasswordSetupMode) -> some View {
-        let lengthTooShort = !password.isEmpty && password.count < 12
-        let lengthTooLong = password.count > 256
+        let utf16Length = password.utf16.count
+        let lengthTooShort = !password.isEmpty && utf16Length < 12
+        let lengthTooLong = utf16Length > 256
+        let whitespaceOnly = !password.isEmpty && password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let mismatch = !confirmPassword.isEmpty && password != confirmPassword
         let inlineError = activeError
             ?? (lengthTooLong ? "Choose a password between 12 and 256 characters." : nil)
+            ?? (whitespaceOnly ? "Password cannot be only spaces." : nil)
             ?? (mismatch ? "Passwords do not match." : nil)
 
         return VStack(alignment: .leading, spacing: 16) {
             approvedEmailChip(approvedEmail)
+
+            if let infoBanner {
+                GVNoticeBanner(tone: .info, message: infoBanner)
+            }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("New password")
@@ -239,12 +263,15 @@ struct AuthView: View {
 
                 SecureField("At least 12 characters", text: $password)
                     .textContentType(.newPassword)
+                    .focused($focusedField, equals: .newPassword)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .confirmPassword }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .background(GVColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 if lengthTooShort {
-                    Text("Use at least 12 characters (\(password.count)/12).")
+                    Text("Use at least 12 characters (\(utf16Length)/12).")
                         .font(.caption)
                         .foregroundStyle(GVColors.warning)
                 }
@@ -257,6 +284,7 @@ struct AuthView: View {
 
                 SecureField("Re-enter password", text: $confirmPassword)
                     .textContentType(.newPassword)
+                    .focused($focusedField, equals: .confirmPassword)
                     .submitLabel(.go)
                     .onSubmit { submitSetPassword(email: approvedEmail) }
                     .padding(.horizontal, 14)
@@ -281,8 +309,7 @@ struct AuthView: View {
             .tint(GVColors.accentBlueFill)
             .disabled(
                 store.authBusy ||
-                password.count < 12 ||
-                password.count > 256 ||
+                !validWorkerPassword(password) ||
                 confirmPassword.isEmpty ||
                 password != confirmPassword
             )
@@ -410,18 +437,20 @@ struct AuthView: View {
     }
 
     private var footerLinks: some View {
-        Button {
+        let hostLabel = store.serverURL.host ?? store.serverURL.absoluteString
+        return Button {
             showServerSheet = true
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "server.rack")
                     .font(.caption)
-                Text(store.serverURL.host ?? store.serverURL.absoluteString)
+                Text(hostLabel)
                     .font(.caption)
             }
             .foregroundStyle(GVColors.muted)
         }
-        .accessibilityLabel("Configure server address")
+        .accessibilityLabel("Server address \(hostLabel)")
+        .accessibilityHint("Double tap to configure server address")
     }
 
     private var activeError: String? {
@@ -460,33 +489,51 @@ struct AuthView: View {
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !store.authBusy else { return }
         localValidationError = nil
+        infoBanner = nil
         Task {
-            do {
-                let res = try await store.checkEmail(trimmed)
-                email = res.email
-                switch res.step {
-                case .password:
-                    transition(to: .password(email: res.email))
-                case .setPassword:
-                    transition(to: .setPassword(email: res.email, mode: res.mode ?? .setup))
-                case .emailCode:
-                    transition(to: .emailCode(email: res.email))
-                }
-            } catch {
-                // store.authError is already populated by GradeViewerStore.checkEmail
+            await refreshStepForEmail(trimmed, banner: nil)
+        }
+    }
+
+    private func refreshStepForEmail(_ targetEmail: String, banner: String?) async {
+        do {
+            let res = try await store.checkEmail(targetEmail)
+            email = res.email
+            switch res.step {
+            case .password:
+                transition(to: .password(email: res.email))
+                infoBanner = banner
+            case .setPassword:
+                let mode = res.mode ?? .setup
+                transition(to: .setPassword(email: res.email, mode: mode))
+                infoBanner = banner ?? (mode == .reset
+                    ? "Your host allowed a password reset. Choose a new password below."
+                    : nil)
+            case .emailCode:
+                transition(to: .emailCode(email: res.email))
+                infoBanner = banner
             }
+        } catch {
+            // store.authError is already populated by GradeViewerStore.checkEmail
         }
     }
 
     private func submitPassword(email approvedEmail: String) {
         guard !password.isEmpty, !store.authBusy else { return }
         localValidationError = nil
-        Task { await store.login(email: approvedEmail, password: password) }
+        infoBanner = nil
+        Task {
+            let code = await store.login(email: approvedEmail, password: password)
+            if code == "passwordSetupRequired" {
+                await refreshStepForEmail(approvedEmail, banner: "Choose your new password below to continue.")
+            }
+        }
     }
 
     private func submitSetPassword(email approvedEmail: String) {
         localValidationError = nil
-        if password.count < 12 || password.count > 256 {
+        infoBanner = nil
+        if !validWorkerPassword(password) {
             localValidationError = "Choose a password between 12 and 256 characters."
             return
         }
@@ -496,7 +543,13 @@ struct AuthView: View {
         }
         let chosen = password
         Task {
-            try? await store.setPassword(email: approvedEmail, password: chosen)
+            do {
+                try await store.setPassword(email: approvedEmail, password: chosen)
+            } catch let error as RequestError where error.code == "passwordAlreadySet" {
+                await refreshStepForEmail(approvedEmail, banner: "Your password is already set. Enter it below to sign in.")
+            } catch {
+                // store.authError already displays the failure
+            }
         }
     }
 }
@@ -508,6 +561,21 @@ struct ServerConfigSheet: View {
     @State private var urlDraft = ""
     @State private var saving = false
     @State private var error: String?
+    @State private var confirmSignOutChange = false
+
+    private var normalizedDraft: URL? {
+        let trimmed = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = trimmed.isEmpty ? defaultServerURL : URL(string: trimmed) else { return nil }
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil,
+              scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1"].contains(host))
+        else { return nil }
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = host
+        if url.port != (scheme == "https" ? 443 : 80) { comps.port = url.port }
+        return comps.url
+    }
 
     var body: some View {
         NavigationStack {
@@ -517,6 +585,8 @@ struct ServerConfigSheet: View {
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit { handleSaveTapped() }
                 } header: {
                     Text("Hosted Worker URL")
                 } footer: {
@@ -537,6 +607,7 @@ struct ServerConfigSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Server Connection")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
@@ -549,20 +620,53 @@ struct ServerConfigSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(saving ? "Saving…" : "Save") {
-                        saving = true
-                        error = nil
-                        Task {
-                            defer { saving = false }
-                            do {
-                                try await store.updateServerURL(urlDraft)
-                                dismiss()
-                            } catch {
-                                self.error = "Enter a valid HTTPS server URL (or http://localhost / 127.0.0.1)."
-                            }
-                        }
+                        handleSaveTapped()
                     }
                     .disabled(saving)
                 }
+            }
+            .confirmationDialog(
+                "Switch server and sign out?",
+                isPresented: $confirmSignOutChange,
+                titleVisibility: .visible
+            ) {
+                Button("Switch server & sign out", role: .destructive) {
+                    commitSave()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Switching servers immediately ends your current session on this iPhone.")
+            }
+        }
+    }
+
+    private func handleSaveTapped() {
+        error = nil
+        guard let target = normalizedDraft else {
+            error = "Enter a valid HTTPS server URL (or http://localhost / 127.0.0.1)."
+            return
+        }
+        if target == store.serverURL {
+            commitSave()
+            return
+        }
+        if store.phase != .signedOut {
+            confirmSignOutChange = true
+        } else {
+            commitSave()
+        }
+    }
+
+    private func commitSave() {
+        saving = true
+        error = nil
+        Task {
+            defer { saving = false }
+            do {
+                try await store.updateServerURL(urlDraft)
+                dismiss()
+            } catch {
+                self.error = "Enter a valid HTTPS server URL (or http://localhost / 127.0.0.1)."
             }
         }
     }

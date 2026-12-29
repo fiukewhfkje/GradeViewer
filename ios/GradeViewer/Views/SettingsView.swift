@@ -25,6 +25,9 @@ struct SettingsView: View {
             List {
                 accountSection
                 gradeSourcesSection
+                if store.features.dublinGpa || (store.features.carmen && store.features.osuGpa) {
+                    gpaSection
+                }
                 appearanceSection
                 securitySection
                 backupAndDataSection
@@ -56,13 +59,13 @@ struct SettingsView: View {
                 CampusCoursePickerSheet(store: store)
             }
             .sheet(isPresented: $showBackupImport) {
-                BackupImportSheet(store: store) {
+                BackupImportSheet(store: store, doneLabel: "Done") {
                     showBackupImport = false
                 }
             }
             .sheet(isPresented: $showServerConfig) {
                 ServerConfigSheet(store: store)
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
             .sheet(item: $activePortalSheet) { provider in
@@ -328,6 +331,46 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - GPA
+
+    private var gpaSection: some View {
+        Section {
+            if store.features.dublinGpa {
+                Toggle(isOn: Binding(
+                    get: { store.saved.gpa != nil },
+                    set: { enabled in
+                        if enabled {
+                            store.enableGpa(policy: .dublin)
+                        } else {
+                            store.disableGpa(policy: .dublin)
+                        }
+                    }
+                )) {
+                    Label("Dublin GPA estimate", systemImage: "chart.bar.doc.horizontal")
+                }
+            }
+
+            if store.features.carmen && store.features.osuGpa {
+                Toggle(isOn: Binding(
+                    get: { store.saved.carmenGpa != nil },
+                    set: { enabled in
+                        if enabled {
+                            store.enableGpa(policy: .osu)
+                        } else {
+                            store.disableGpa(policy: .osu)
+                        }
+                    }
+                )) {
+                    Label("Ohio State GPA estimate", systemImage: "graduationcap")
+                }
+            }
+        } header: {
+            Text("GPA")
+        } footer: {
+            Text("GPA estimates appear above your class list when eligible semester grades are available. You can customize course levels and credits from the GPA sheet.")
+        }
+    }
+
     // MARK: - Appearance
 
     private var appearanceSection: some View {
@@ -378,28 +421,34 @@ struct SettingsView: View {
 
     private var securitySection: some View {
         Section {
-            Toggle(isOn: Binding(
-                get: { store.appearance.biometricLockEnabled },
-                set: { enabled in
-                    if enabled {
-                        lockManager.markUnlockedForCurrentSession()
-                        store.updateAppearance { $0.biometricLockEnabled = true }
-                        lockManager.setPreferredLockEnabled(true)
-                    } else {
-                        Task {
-                            let confirmed = await lockManager.confirmAuthentication(
-                                reason: "Confirm your identity to disable app lock."
-                            )
-                            guard confirmed else { return }
-                            store.updateAppearance { $0.biometricLockEnabled = false }
-                            lockManager.setPreferredLockEnabled(false)
-                            lockManager.lockIfEnabled(false)
-                        }
+            Button {
+                let enabling = !store.appearance.biometricLockEnabled
+                if enabling {
+                    lockManager.markUnlockedForCurrentSession()
+                    store.updateAppearance { $0.biometricLockEnabled = true }
+                    lockManager.setPreferredLockEnabled(true)
+                } else {
+                    Task {
+                        let confirmed = await lockManager.confirmAuthentication(
+                            reason: "Confirm your identity to disable app lock."
+                        )
+                        guard confirmed else { return }
+                        store.updateAppearance { $0.biometricLockEnabled = false }
+                        lockManager.setPreferredLockEnabled(false)
+                        lockManager.lockIfEnabled(false)
                     }
                 }
-            )) {
-                Label("Require \(lockManager.biometryDisplayName)", systemImage: lockManager.biometryIconName)
+            } label: {
+                HStack {
+                    Label("Require \(lockManager.biometryDisplayName)", systemImage: lockManager.biometryIconName)
+                        .foregroundStyle(GVColors.ink)
+                    Spacer()
+                    Text(store.appearance.biometricLockEnabled ? "On" : "Off")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(store.appearance.biometricLockEnabled ? GVColors.gradeText : GVColors.muted)
+                }
             }
+            .accessibilityValue(store.appearance.biometricLockEnabled ? "On" : "Off")
             .disabled(!lockManager.isDeviceAuthenticationAvailable || lockManager.isAuthenticating)
 
             if let error = lockManager.lastError {
@@ -501,11 +550,18 @@ private struct ChangePasswordSheet: View {
     let onSaved: () -> Void
     @Environment(\.dismiss) private var dismiss
 
+    private enum Field: Hashable { case current, next, confirm }
+
     @State private var currentPassword = ""
     @State private var newPassword = ""
     @State private var confirmPassword = ""
     @State private var saving = false
     @State private var error: String?
+    @FocusState private var focused: Field?
+
+    private var lengthTooShort: Bool { !newPassword.isEmpty && newPassword.utf16.count < 12 }
+    private var lengthTooLong: Bool { newPassword.utf16.count > 256 }
+    private var mismatch: Bool { !confirmPassword.isEmpty && newPassword != confirmPassword }
 
     var body: some View {
         NavigationStack {
@@ -513,12 +569,33 @@ private struct ChangePasswordSheet: View {
                 Section {
                     SecureField("Current password (optional if code sign-in)", text: $currentPassword)
                         .textContentType(.password)
+                        .focused($focused, equals: .current)
+                        .submitLabel(.next)
+                        .onSubmit { focused = .next }
                     SecureField("New password (at least 12 characters)", text: $newPassword)
                         .textContentType(.newPassword)
+                        .focused($focused, equals: .next)
+                        .submitLabel(.next)
+                        .onSubmit { focused = .confirm }
                     SecureField("Confirm new password", text: $confirmPassword)
                         .textContentType(.newPassword)
+                        .focused($focused, equals: .confirm)
+                        .submitLabel(.done)
+                        .onSubmit { submit() }
                 } footer: {
-                    Text("Updating your password signs out your other devices while keeping this iPhone signed in.")
+                    VStack(alignment: .leading, spacing: 4) {
+                        if lengthTooShort {
+                            Text("Use at least 12 characters (\(newPassword.utf16.count)/12).")
+                                .foregroundStyle(GVColors.warning)
+                        } else if lengthTooLong {
+                            Text("Choose a password between 12 and 256 characters.")
+                                .foregroundStyle(GVColors.danger)
+                        } else if mismatch {
+                            Text("Passwords do not match.")
+                                .foregroundStyle(GVColors.danger)
+                        }
+                        Text("Updating your password signs out your other devices while keeping this iPhone signed in.")
+                    }
                 }
 
                 if let error {
@@ -529,6 +606,7 @@ private struct ChangePasswordSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Change Password")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -541,7 +619,12 @@ private struct ChangePasswordSheet: View {
                         submit()
                     }
                     .fontWeight(.semibold)
-                    .disabled(saving || newPassword.count < 12 || confirmPassword.isEmpty)
+                    .disabled(
+                        saving ||
+                        !validWorkerPassword(newPassword) ||
+                        confirmPassword.isEmpty ||
+                        newPassword != confirmPassword
+                    )
                 }
             }
         }
@@ -549,8 +632,8 @@ private struct ChangePasswordSheet: View {
 
     private func submit() {
         error = nil
-        if newPassword.count < 12 {
-            error = "Choose a password with at least 12 characters."
+        if !validWorkerPassword(newPassword) {
+            error = "Choose a password between 12 and 256 characters."
             return
         }
         if newPassword != confirmPassword {
@@ -578,12 +661,15 @@ private struct SchoologyConnectionSheet: View {
     @Bindable var store: GradeViewerStore
     @Environment(\.dismiss) private var dismiss
 
+    private enum Field: Hashable { case key, secret }
+
     @State private var key = ""
     @State private var secret = ""
     @State private var error: String?
     @State private var showSafariKeys = false
     @State private var confirmDisconnect = false
     @State private var disconnecting = false
+    @FocusState private var focused: Field?
 
     var body: some View {
         NavigationStack {
@@ -602,9 +688,15 @@ private struct SchoologyConnectionSheet: View {
                     SecureField("Schoology API key", text: $key)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .focused($focused, equals: .key)
+                        .submitLabel(.next)
+                        .onSubmit { focused = .secret }
                     SecureField("Schoology API secret", text: $secret)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .focused($focused, equals: .secret)
+                        .submitLabel(.go)
+                        .onSubmit { connect() }
 
                     Button {
                         connect()

@@ -21,6 +21,8 @@ struct OnboardingFlowView: View {
         }
     }
 
+    private enum Field: Hashable { case key, secret }
+
     @State private var step: Step = .schoology
     @State private var schoologyKey = ""
     @State private var schoologySecret = ""
@@ -28,6 +30,7 @@ struct OnboardingFlowView: View {
     @State private var showSafariKeys = false
     @State private var showImportSheet = false
     @State private var activePortalSheet: PortalProvider?
+    @FocusState private var focusedField: Field?
 
     private var hasOptionalPortals: Bool {
         store.features.campus || store.features.carmen
@@ -37,8 +40,6 @@ struct OnboardingFlowView: View {
         var steps: [Step] = []
         if store.features.schoology {
             steps.append(.schoology)
-        }
-        if store.features.schoology || store.features.dublinGpa {
             steps.append(.classesAndGpa)
         }
         steps.append(.appearance)
@@ -193,6 +194,9 @@ struct OnboardingFlowView: View {
                         SecureField("Paste API key", text: $schoologyKey)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .focused($focusedField, equals: .key)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .secret }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
                             .background(GVColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -204,6 +208,9 @@ struct OnboardingFlowView: View {
                         SecureField("Paste API secret", text: $schoologySecret)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .focused($focusedField, equals: .secret)
+                            .submitLabel(.go)
+                            .onSubmit { connectSchoology() }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
                             .background(GVColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -576,7 +583,13 @@ struct OnboardingFlowView: View {
                 try await store.connectSchoology(key: schoologyKey, secret: schoologySecret)
                 schoologyKey = ""
                 schoologySecret = ""
-                withAnimation { step = .classesAndGpa }
+                withAnimation {
+                    if let next = nextStep {
+                        step = next
+                    } else {
+                        store.completeOnboarding()
+                    }
+                }
             } catch {
                 schoologyError = errorMessage(error)
             }
@@ -596,6 +609,7 @@ extension CourseLevel {
 
 struct BackupImportSheet: View {
     @Bindable var store: GradeViewerStore
+    var doneLabel: String = "Open My Grades"
     let onDone: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -641,7 +655,7 @@ struct BackupImportSheet: View {
                         Button {
                             onDone()
                         } label: {
-                            Text("Open My Grades")
+                            Text(doneLabel)
                                 .font(.headline)
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
@@ -678,6 +692,8 @@ struct BackupImportSheet: View {
                                 SecureField("Password used when exporting", text: $passphrase)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
+                                    .submitLabel(.go)
+                                    .onSubmit { runImport() }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 10)
                                     .background(GVColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -709,6 +725,8 @@ struct BackupImportSheet: View {
                 }
                 .padding(20)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .interactiveDismissDisabled(summaryRows != nil || importing)
             .background(GVColors.background.ignoresSafeArea())
             .navigationTitle("Import Backup")
             .navigationBarTitleDisplayMode(.inline)

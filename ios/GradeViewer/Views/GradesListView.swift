@@ -3,10 +3,12 @@ import GradeCore
 
 struct GradesListView: View {
     @Bindable var store: GradeViewerStore
+    var onOpenSettings: (() -> Void)? = nil
     @State private var selectedCourse: Course?
     @State private var showGpaSheet = false
     @State private var showManageClasses = false
     @State private var showHiddenSection = false
+    @State private var showBackupImport = false
 
     private var visibleCourses: [Course] {
         store.visible
@@ -19,6 +21,20 @@ struct GradesListView: View {
     var body: some View {
         NavigationStack {
             List {
+                if store.isShowingImportedGrades {
+                    Section {
+                        GVNoticeBanner(
+                            tone: .info,
+                            message: "Showing imported grades. Connect for live updates.",
+                            actionTitle: onOpenSettings != nil ? "Connect grades" : nil,
+                            action: onOpenSettings
+                        )
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
+                }
+
                 if let feedback = store.syncFeedback {
                     Section {
                         if feedback.tone == .cooldown, let until = store.cooldownUntil {
@@ -236,7 +252,29 @@ struct GradesListView: View {
             .sheet(isPresented: $showManageClasses) {
                 ManageClassesSheet(store: store)
             }
+            .sheet(isPresented: $showBackupImport) {
+                BackupImportSheet(store: store, doneLabel: "Open My Grades") {
+                    showBackupImport = false
+                }
+            }
         }
+    }
+
+    private var hasAnyLiveConnection: Bool {
+        store.hasAnySchoologyConnection || store.status?.portals?.carmen?.connected == true
+    }
+
+    private var emptyStateMessage: String {
+        if hasAnyLiveConnection {
+            return "Pull down to refresh, or check Hidden classes and Settings if you hid courses."
+        }
+        if store.features.schoology && store.features.carmen {
+            return "Connect Schoology or CarmenCanvas in Settings, or import a .gvpack backup to see your grades here."
+        }
+        if store.features.carmen && !store.features.schoology {
+            return "Connect CarmenCanvas in Settings or import a .gvpack backup to see your grades here."
+        }
+        return "Connect Schoology in Settings or import a .gvpack backup to see your grades here."
     }
 
     private var emptyStateCard: some View {
@@ -250,21 +288,55 @@ struct GradesListView: View {
                 .font(.headline)
                 .foregroundStyle(GVColors.ink)
 
-            Text(
-                store.hasAnySchoologyConnection || store.canSwitchPrimaryLms
-                    ? "Pull down to refresh, or check Hidden classes and Settings if you hid courses."
-                    : "Connect Schoology or import a .gvpack backup in Settings to see your grades here."
-            )
-            .font(.subheadline)
-            .foregroundStyle(GVColors.muted)
-            .multilineTextAlignment(.center)
+            Text(emptyStateMessage)
+                .font(.subheadline)
+                .foregroundStyle(GVColors.muted)
+                .multilineTextAlignment(.center)
 
             if !store.isSyncing {
-                Button("Refresh now") {
-                    Task { await store.refresh(manual: true) }
+                if !hasAnyLiveConnection {
+                    VStack(spacing: 10) {
+                        if let onOpenSettings {
+                            Button {
+                                onOpenSettings()
+                            } label: {
+                                Label("Connect grades in Settings", systemImage: "link.badge.plus")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(GVColors.accentBlueFill)
+                        }
+
+                        Button {
+                            showBackupImport = true
+                        } label: {
+                            Label("Import .gvpack backup", systemImage: "square.and.arrow.down")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.top, 2)
+                } else if !store.hiddenSchoologyRoster.isEmpty {
+                    Button {
+                        showManageClasses = true
+                    } label: {
+                        Label("Manage visible classes", systemImage: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.top, 2)
+                } else {
+                    Button("Refresh now") {
+                        Task { await store.refresh(manual: true) }
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.top, 2)
                 }
-                .buttonStyle(.bordered)
-                .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity)

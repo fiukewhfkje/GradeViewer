@@ -81,6 +81,10 @@ struct PortalWebView: UIViewRepresentable {
                 decisionHandler(.allow)
             } else {
                 decisionHandler(.cancel)
+                if navigationAction.targetFrame?.isMainFrame != false {
+                    isLoading = false
+                    loadError = "This sign-in step tried to open a non-HTTPS or external app link. Tap the Safari button in the top right to finish sign-in if needed."
+                }
             }
         }
 
@@ -118,7 +122,8 @@ struct PortalWebView: UIViewRepresentable {
 
         private func handleNavigationError(_ error: Error) {
             let nsError = error as NSError
-            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            if (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+                || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
                 return
             }
             isLoading = false
@@ -187,6 +192,7 @@ struct PortalSignInSheet: View {
                         loadError: $loadError,
                         reloadTrigger: reloadTrigger
                     )
+                    .id(url)
                     if isLoading {
                         ProgressView()
                             .progressViewStyle(.linear)

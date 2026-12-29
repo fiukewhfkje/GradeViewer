@@ -84,6 +84,7 @@ public struct MigrationPortalBackup: Codable, Hashable, Sendable {
     public var portal: String
     public var account: String?
     public var subject: String?
+    public var profileAccount: String?
     public var entry: String?
     public var selected: [String]
     public var state: MigrationBrowserState?
@@ -93,6 +94,7 @@ public struct MigrationPortalBackup: Codable, Hashable, Sendable {
         portal: String,
         account: String? = nil,
         subject: String? = nil,
+        profileAccount: String? = nil,
         entry: String? = nil,
         selected: [String] = [],
         state: MigrationBrowserState? = nil,
@@ -101,6 +103,7 @@ public struct MigrationPortalBackup: Codable, Hashable, Sendable {
         self.portal = portal
         self.account = account
         self.subject = subject
+        self.profileAccount = profileAccount
         self.entry = entry
         self.selected = selected
         self.state = state
@@ -343,7 +346,48 @@ public func decryptMigrationBackup(_ rawText: String, passphrase: String) throws
         guard !(local["saved"] is NSNull), !(local["appearance"] is NSNull),
               !(saved?["archivedSchoology"] is NSNull) else { throw MigrationError.invalidBackupFile }
     }
+    if let saved = payload.local?.saved {
+        try validateSavedStateInvariants(saved)
+    }
     return payload
+}
+
+private func uniqueIDs(_ ids: [String]) -> Bool {
+    Set(ids).count == ids.count && ids.allSatisfy { !$0.isEmpty }
+}
+
+private func validateCourseInvariants(_ course: Course) throws {
+    guard !course.id.isEmpty,
+          uniqueIDs(course.categories.map(\.id)),
+          uniqueIDs(course.assignments.map(\.id)),
+          course.catalog.map({ uniqueIDs($0.map(\.id)) }) ?? true
+    else { throw MigrationError.invalidBackupFile }
+}
+
+private func validateSavedStateInvariants(_ saved: SavedState) throws {
+    guard uniqueIDs(saved.courses.map(\.id)),
+          saved.archivedSchoology.map({ uniqueIDs($0.map(\.id)) }) ?? true
+    else { throw MigrationError.invalidBackupFile }
+    for course in saved.courses { try validateCourseInvariants(course) }
+    for course in saved.archivedSchoology ?? [] { try validateCourseInvariants(course) }
+    for scenario in saved.scenarios.values {
+        guard uniqueIDs(scenario.added.map(\.id)) else { throw MigrationError.invalidBackupFile }
+    }
+}
+
+private func isProviderEnabled(courseID: String, features: UserFeatures) -> Bool {
+    if courseID.hasPrefix("carmen:") { return features.carmen }
+    if courseID.hasPrefix("campus:") { return features.campus }
+    return features.schoology
+}
+
+private func isGpaKeyEnabled(_ key: String, features: UserFeatures) -> Bool {
+    if let data = key.data(using: .utf8),
+       let tuple = try? JSONDecoder().decode([String].self, from: data),
+       tuple.count >= 2 {
+        return isProviderEnabled(courseID: tuple[1], features: features)
+    }
+    return isProviderEnabled(courseID: key, features: features)
 }
 
 public func sanitizeSavedState(
@@ -351,7 +395,7 @@ public func sanitizeSavedState(
 ) -> SavedState {
     var state = saved
     state.schema = 1
-    state.account = verifiedAccount ?? saved.account
+    state.account = verifiedAccount
     state.courses = saved.courses.filter {
         switch $0.fields["provider"] {
         case "carmen": features.carmen
@@ -360,13 +404,26 @@ public func sanitizeSavedState(
         }
     }
     state.scenarios = saved.scenarios.filter { id, _ in
-        if id.hasPrefix("carmen:") { return features.carmen }
-        if id.hasPrefix("campus:") { return features.campus }
-        return features.schoology
+        isProviderEnabled(courseID: id, features: features)
     }
     state.archivedSchoology = features.schoology ? saved.archivedSchoology?.filter(isSchoology) : nil
-    if !features.dublinGpa { state.gpa = nil }
-    if !features.carmen || !features.osuGpa { state.carmenGpa = nil }
+    if !features.schoology {
+        state.hiddenSchoology = nil
+        state.schoologyVisibility = nil
+        state.metadata = nil
+    }
+    if features.dublinGpa, var gpa = saved.gpa {
+        gpa.courses = gpa.courses.filter { key, _ in isGpaKeyEnabled(key, features: features) }
+        state.gpa = gpa
+    } else {
+        state.gpa = nil
+    }
+    if features.carmen && features.osuGpa, var carmenGpa = saved.carmenGpa {
+        carmenGpa.courses = carmenGpa.courses.filter { key, _ in isGpaKeyEnabled(key, features: features) }
+        state.carmenGpa = carmenGpa
+    } else {
+        state.carmenGpa = nil
+    }
     if !features.campus { state.campusSelected = nil }
     state.primaryLms = features.carmen && saved.primaryLms == .carmen ? .carmen : .schoology
     return state

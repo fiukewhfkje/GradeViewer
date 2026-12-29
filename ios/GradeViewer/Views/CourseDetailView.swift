@@ -158,7 +158,7 @@ struct CourseDetailView: View {
                             if let pct = period.grade.percent {
                                 Text(percentText(pct, digits: 1))
                                     .font(.caption.monospacedDigit())
-                                    .foregroundStyle(isSelected ? .white.opacity(0.9) : GVColors.muted)
+                                    .foregroundStyle(isSelected ? .white : GVColors.muted)
                             }
                         }
                         .padding(.horizontal, 12)
@@ -497,6 +497,7 @@ struct CourseDetailView: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(GVColors.muted)
                         .frame(width: 20)
+                        .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -540,6 +541,7 @@ struct CourseDetailView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
 
             if !isCollapsed {
                 Divider()
@@ -673,6 +675,8 @@ struct CourseDetailView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canEditWhatIf)
+            .accessibilityLabel(scoreAccessibilityLabel(assignment: assignment, earned: effectiveEarned, possible: effectivePossible, pct: effectivePct))
+            .accessibilityHint(canEditWhatIf ? "Edit What-If score" : "")
 
             if canEditWhatIf {
                 Menu {
@@ -707,7 +711,7 @@ struct CourseDetailView: View {
                     Image(systemName: "ellipsis.circle")
                         .font(.body)
                         .foregroundStyle(GVColors.muted)
-                        .frame(width: 32, height: 44)
+                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Options for \(assignment.title)")
             }
@@ -746,6 +750,30 @@ struct CourseDetailView: View {
                 }
             }
         }
+    }
+
+    private func scoreAccessibilityLabel(
+        assignment: Assignment,
+        earned: Double?,
+        possible: Double?,
+        pct: Double?
+    ) -> String {
+        var parts = [assignment.title]
+        if let e = earned, let p = possible {
+            parts.append("\(pointsText(e)) out of \(pointsText(p)) points")
+        } else if let e = earned {
+            parts.append("\(pointsText(e)) points")
+        } else if let letter = assignment.score.letter, !letter.isEmpty {
+            parts.append(letter)
+        } else if let p = possible {
+            parts.append("ungraded out of \(pointsText(p)) points")
+        } else {
+            parts.append("ungraded")
+        }
+        if let pct {
+            parts.append(percentText(pct, digits: 1))
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func whatIfProblemMessage(_ error: CalculationError) -> String {
@@ -818,6 +846,7 @@ private struct EditAssignmentScoreSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Edit Score")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
@@ -841,7 +870,7 @@ private struct EditAssignmentScoreSheet: View {
                         } else if let value = scoreInput(earnedTrimmed), value.isFinite {
                             parsedEarned = value
                         } else {
-                            validationError = "Enter a valid number for earned points, or leave blank to clear."
+                            validationError = "Enter a valid number for earned points, or leave blank to restore the original score."
                             return
                         }
 
@@ -851,7 +880,7 @@ private struct EditAssignmentScoreSheet: View {
                         } else if let value = scoreInput(possibleTrimmed), value.isFinite, value >= 0 {
                             parsedPossible = value
                         } else {
-                            validationError = "Enter a valid non-negative number for possible points, or leave blank to clear."
+                            validationError = "Enter a valid non-negative number for possible points, or leave blank to restore the original score."
                             return
                         }
 
@@ -899,8 +928,29 @@ private struct AddGradeSheet: View {
         return val
     }
 
+    private var validationHint: String? {
+        let eTrim = earnedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pTrim = possibleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mTrim = multiplierText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !eTrim.isEmpty && parsedEarned == nil {
+            return "Enter a valid number for points earned."
+        }
+        if !pTrim.isEmpty && parsedPossible == nil {
+            return "Enter a non-negative number for points possible."
+        }
+        if let e = parsedEarned, let p = parsedPossible, e == 0 && p == 0 {
+            return "Earned and possible points cannot both be 0."
+        }
+        if !mTrim.isEmpty && (scoreInput(mTrim) ?? 0) <= 0 {
+            return "Multiplier must be greater than 0."
+        }
+        return nil
+    }
+
     private var canSubmit: Bool {
         guard let e = parsedEarned, let p = parsedPossible else { return false }
+        let mTrim = multiplierText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mTrim.isEmpty && (scoreInput(mTrim) ?? 0) <= 0 { return false }
         return e != 0 || p != 0
     }
 
@@ -947,9 +997,16 @@ private struct AddGradeSheet: View {
                 } header: {
                     Text("Score")
                 } footer: {
-                    Text("Hypothetical grades are stored only on this iPhone and never sent to Schoology, Infinite Campus, or Carmen.")
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let validationHint {
+                            Text(validationHint)
+                                .foregroundStyle(GVColors.warning)
+                        }
+                        Text("Hypothetical grades are stored only on this iPhone and never sent to Schoology, Infinite Campus, or Carmen.")
+                    }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Add What-If Grade")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1035,9 +1092,21 @@ struct FinalCalculatorSheet: View {
                     resultCard
 
                     VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 12) {
-                            numericField(title: "Current grade (%)", text: $currentText, placeholder: "92")
-                            numericField(title: "Target grade (%)", text: $targetText, placeholder: "90")
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) {
+                                numericField(title: "Current grade (%)", text: $currentText, placeholder: "92")
+                                numericField(title: "Target grade (%)", text: $targetText, placeholder: "90")
+                            }
+                            VStack(spacing: 12) {
+                                numericField(title: "Current grade (%)", text: $currentText, placeholder: "92")
+                                numericField(title: "Target grade (%)", text: $targetText, placeholder: "90")
+                            }
+                        }
+                        .onChange(of: currentText) { _, newValue in
+                            if usingWhatIf, let whatIfPercent,
+                               newValue != formatDecimal(whatIfPercent, maxFractionDigits: 2) {
+                                usingWhatIf = false
+                            }
                         }
 
                         if let whatIfPercent {
@@ -1064,6 +1133,12 @@ struct FinalCalculatorSheet: View {
                         Divider()
 
                         numericField(title: "Final exam weight (%)", text: $weightText, placeholder: "20")
+
+                        if !weightText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && parsedWeight == nil {
+                            Text("Enter a final exam weight between 0.1% and 100%.")
+                                .font(.caption)
+                                .foregroundStyle(GVColors.warning)
+                        }
 
                         HStack(spacing: 8) {
                             ForEach([10, 15, 20, 25], id: \.self) { preset in
