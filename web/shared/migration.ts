@@ -23,6 +23,7 @@ export interface MigrationPortalBackup {
   portal: string;
   account?: string;
   subject?: string;
+  profileAccount?: string;
   entry?: string;
   selected: string[];
   state?: MigrationBrowserState;
@@ -190,6 +191,34 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
 
+function validGrade(value: unknown) {
+  return (
+    isObject(value) &&
+    (value.percent === undefined || Number.isFinite(value.percent)) &&
+    (value.letter === undefined || typeof value.letter === "string")
+  );
+}
+
+function validAssignment(a: unknown) {
+  return (
+    isObject(a) &&
+    typeof a.id === "string" &&
+    typeof a.title === "string" &&
+    isObject(a.score) &&
+    typeof a.score.excused === "boolean" &&
+    (a.score.earned === undefined || Number.isFinite(a.score.earned)) &&
+    (a.score.possible === undefined || Number.isFinite(a.score.possible)) &&
+    (a.score.letter === undefined || typeof a.score.letter === "string") &&
+    (a.categoryID === undefined || typeof a.categoryID === "string") &&
+    (a.due === undefined || Number.isFinite(a.due)) &&
+    (a.updated === undefined || Number.isFinite(a.updated)) &&
+    Number.isFinite(a.multiplier) &&
+    typeof a.excluded === "boolean" &&
+    isObject(a.fields) &&
+    Object.values(a.fields).every((v) => typeof v === "string")
+  );
+}
+
 function validCourse(c: unknown): boolean {
   return (
     isObject(c) &&
@@ -198,11 +227,33 @@ function validCourse(c: unknown): boolean {
     isObject(c.term) &&
     typeof c.term.id === "string" &&
     typeof c.term.name === "string" &&
-    isObject(c.grade) &&
+    validGrade(c.grade) &&
     Array.isArray(c.categories) &&
+    c.categories.every(
+      (v) =>
+        isObject(v) &&
+        typeof v.id === "string" &&
+        typeof v.name === "string" &&
+        (v.method === "points" || v.method === "percent") &&
+        (v.weight === undefined || Number.isFinite(v.weight)) &&
+        Number.isFinite(v.dropLowest) &&
+        typeof v.excluded === "boolean",
+    ) &&
     Array.isArray(c.assignments) &&
+    c.assignments.every(validAssignment) &&
+    (c.catalog === undefined ||
+      (Array.isArray(c.catalog) && c.catalog.every(validAssignment))) &&
     Array.isArray(c.history) &&
+    c.history.every(
+      (v) =>
+        isObject(v) &&
+        typeof v.id === "string" &&
+        Number.isFinite(v.date) &&
+        validGrade(v.grade) &&
+        typeof v.provider === "string",
+    ) &&
     Array.isArray(c.removed) &&
+    c.removed.every((v) => typeof v === "string") &&
     isObject(c.fields) &&
     typeof c.fetched === "number"
   );
@@ -292,6 +343,7 @@ export async function decryptMigrationBackup(
       if (
         !isObject(saved) ||
         saved.schema !== 1 ||
+        (saved.account !== undefined && typeof saved.account !== "string") ||
         !Array.isArray(saved.courses) ||
         !saved.courses.every(validCourse) ||
         (saved.archivedSchoology !== undefined &&

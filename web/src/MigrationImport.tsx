@@ -10,12 +10,14 @@ import {
   MAX_BACKUP_BYTES,
   MigrationError,
   decryptMigrationBackup,
+  type MigrationPayload,
   type MigrationAppearance,
   type MigrationCredentialsBackup,
 } from "../shared/migration";
 import {
   api,
   errorMessage,
+  RequestError,
   type ImportBackupResponse,
   type UserFeatures,
 } from "./api";
@@ -38,12 +40,13 @@ function sanitizeSavedState(
     if (provider === "campus") return features.campus;
     return features.schoology;
   });
+  const enabled = ([id]: [string, unknown]) => {
+    if (id.startsWith("carmen:")) return features.carmen;
+    if (id.startsWith("campus:")) return features.campus;
+    return features.schoology;
+  };
   const scenarios = Object.fromEntries(
-    Object.entries(saved.scenarios ?? {}).filter(([id]) => {
-      if (id.startsWith("carmen:")) return features.carmen;
-      if (id.startsWith("campus:")) return features.campus;
-      return features.schoology;
-    }),
+    Object.entries(saved.scenarios).filter(enabled),
   );
   const archivedSchoology = features.schoology
     ? saved.archivedSchoology?.filter((c) => isSchoology(c))
@@ -51,13 +54,20 @@ function sanitizeSavedState(
   return {
     ...saved,
     schema: 1,
-    account: verifiedAccount ?? saved.account,
+    account: verifiedAccount,
     courses,
     archivedSchoology,
     scenarios,
-    gpa: features.dublinGpa ? saved.gpa : undefined,
-    carmenGpa:
-      features.carmen && features.osuGpa ? saved.carmenGpa : undefined,
+    gpa:
+      features.dublinGpa && saved.gpa
+        ? {
+            ...saved.gpa,
+            courses: Object.fromEntries(
+              Object.entries(saved.gpa.courses ?? {}).filter(enabled),
+            ),
+          }
+        : undefined,
+    carmenGpa: features.carmen && features.osuGpa ? saved.carmenGpa : undefined,
     campusSelected: features.campus ? saved.campusSelected : undefined,
     primaryLms:
       features.carmen && saved.primaryLms === "carmen" ? "carmen" : "schoology",
@@ -86,10 +96,7 @@ function applyAppearance(
     appearance.setGradeOrder(raw.gradeOrder);
     changed = true;
   }
-  if (
-    raw.courseDensity === "comfortable" ||
-    raw.courseDensity === "compact"
-  ) {
+  if (raw.courseDensity === "comfortable" || raw.courseDensity === "compact") {
     appearance.setCourseDensity(raw.courseDensity);
     changed = true;
   }
@@ -100,19 +107,164 @@ function applyAppearance(
   return changed;
 }
 
-export function MigrationImport({
-  features,
-  appearance,
-  onImported,
-  onDone,
-  onBack,
-}: {
+interface RestoreOptions {
   features: UserFeatures;
   appearance: ReturnType<typeof useAppearance>;
   onImported: (
     saved: SavedState | undefined,
     response: ImportBackupResponse | undefined,
   ) => Promise<void>;
+}
+
+export function checkImportAccount(response?: ImportBackupResponse) {
+  if (response?.schoology.error === "disconnectBeforeSwitchingAccounts")
+    throw new RequestError(response.schoology.error, undefined, 409);
+}
+
+export async function restoreBackup(
+  payload: MigrationPayload,
+  { features, appearance, onImported }: RestoreOptions,
+) {
+  const rows: SummaryRow[] = [];
+
+  let response: ImportBackupResponse | undefined;
+  const creds = payload.credentials;
+  if (creds) {
+    const filtered: MigrationCredentialsBackup = {
+      ...(features.schoology && creds.schoology
+        ? { schoology: creds.schoology }
+        : {}),
+      ...(features.schoology && creds.visibility
+        ? { visibility: creds.visibility }
+        : {}),
+      ...(features.campus && creds.campus ? { campus: creds.campus } : {}),
+      ...(features.carmen && creds.carmen ? { carmen: creds.carmen } : {}),
+    };
+    if (Object.keys(filtered).length > 0) {
+      try {
+        response = await api<ImportBackupResponse>(
+          "account/import-backup",
+          filtered,
+        );
+      } catch (error) {
+        if (
+          error instanceof RequestError &&
+          (error.status === 409 ||
+            error.code === "disconnectBeforeSwitchingAccounts")
+        )
+          throw error;
+        rows.push({
+          tone: "warn",
+          text: "Provider credentials couldn’t be uploaded. Reconnect your providers manually in Settings.",
+        });
+      }
+    }
+    if (response) {
+      checkImportAccount(response);
+      if (response.schoology.status === "connected") {
+        rows.push({
+          tone: "ok",
+          text: "Schoology API keys verified and saved to your private vault.",
+        });
+      } else if (response.schoology.status === "failed") {
+        rows.push({
+          tone: "warn",
+          text:
+            "Schoology keys couldn’t be verified (" +
+            errorMessage(new Error(response.schoology.error ?? "")) +
+            "). Re-enter them in Settings.",
+        });
+      }
+      if (
+        response.visibility.status === "imported" &&
+        response.visibility.count > 0
+      ) {
+        rows.push({
+          tone: "ok",
+          text: `Restored ${response.visibility.count} hidden ${response.visibility.count === 1 ? "class" : "classes"}.`,
+        });
+      }
+      if (response.campus.status === "connected") {
+        rows.push({
+          tone: "ok",
+          text: "Infinite Campus session verified and active.",
+        });
+      } else if (response.campus.status === "needsReconnect") {
+        rows.push({
+          tone: "warn",
+          text: "The backup’s Infinite Campus session couldn’t be verified. Check your connection in Settings.",
+        });
+      } else if (response.campus.status === "failed") {
+        rows.push({
+          tone: "warn",
+          text: "Infinite Campus couldn’t be imported. Reconnect it in Settings.",
+        });
+      }
+      if (response.carmen.status === "connected") {
+        rows.push({
+          tone: "ok",
+          text: "CarmenCanvas session verified and active.",
+        });
+      } else if (
+        response.carmen.status === "needsReconnect" ||
+        response.carmen.status === "failed"
+      ) {
+        rows.push({
+          tone: "warn",
+          text: "The backup’s CarmenCanvas session couldn’t be verified. Check your connection in Settings.",
+        });
+      }
+    }
+  }
+
+  const appearanceRestored = applyAppearance(
+    payload.local?.appearance,
+    appearance,
+  );
+  if (appearanceRestored) {
+    rows.push({
+      tone: "ok",
+      text: "Theme, grade order, and layout preferences restored.",
+    });
+  }
+
+  let sanitized: SavedState | undefined;
+  if (payload.local?.saved) {
+    sanitized = sanitizeSavedState(
+      payload.local.saved,
+      features,
+      response?.account,
+    );
+    const courseCount = sanitized.courses.length;
+    const scenarioCount = Object.keys(sanitized.scenarios).length;
+    const obsCount = sanitized.courses.reduce(
+      (sum, c) => sum + (Array.isArray(c.history) ? c.history.length : 0),
+      0,
+    );
+    rows.unshift({
+      tone: "ok",
+      text: `Restored ${courseCount} ${courseCount === 1 ? "course" : "courses"}, ${obsCount} history ${obsCount === 1 ? "point" : "points"}${scenarioCount > 0 ? `, and ${scenarioCount} What-If ${scenarioCount === 1 ? "scenario" : "scenarios"}` : ""}.`,
+    });
+  }
+
+  if (rows.length === 0) {
+    rows.push({
+      tone: "info",
+      text: "Backup verified, with no additional data to import.",
+    });
+  }
+
+  await onImported(sanitized, response);
+  return rows;
+}
+
+export function MigrationImport({
+  features,
+  appearance,
+  onImported,
+  onDone,
+  onBack,
+}: RestoreOptions & {
   onDone: () => void;
   onBack?: () => void;
 }) {
@@ -146,118 +298,11 @@ export function MigrationImport({
     try {
       const rawText = await file.text();
       const payload = await decryptMigrationBackup(rawText, password);
-      const rows: SummaryRow[] = [];
-
-      let response: ImportBackupResponse | undefined;
-      const creds = payload.credentials;
-      if (creds) {
-        const filtered: MigrationCredentialsBackup = {
-          ...(features.schoology && creds.schoology
-            ? { schoology: creds.schoology }
-            : {}),
-          ...(features.schoology && creds.visibility
-            ? { visibility: creds.visibility }
-            : {}),
-          ...(features.campus && creds.campus ? { campus: creds.campus } : {}),
-          ...(features.carmen && creds.carmen ? { carmen: creds.carmen } : {}),
-        };
-        if (Object.keys(filtered).length > 0) {
-          response = await api<ImportBackupResponse>(
-            "account/import-backup",
-            filtered,
-          );
-          if (response.schoology.status === "connected") {
-            rows.push({
-              tone: "ok",
-              text: "Schoology API keys verified and saved to your private vault.",
-            });
-          } else if (response.schoology.status === "failed") {
-            rows.push({
-              tone: "warn",
-              text:
-                "Schoology keys couldn’t be verified (" +
-                errorMessage(new Error(response.schoology.error ?? "")) +
-                "). Re-enter them in Settings.",
-            });
-          }
-          if (
-            response.visibility.status === "imported" &&
-            response.visibility.count > 0
-          ) {
-            rows.push({
-              tone: "ok",
-              text: `Restored ${response.visibility.count} hidden ${response.visibility.count === 1 ? "class" : "classes"}.`,
-            });
-          }
-          if (response.campus.status === "connected") {
-            rows.push({
-              tone: "ok",
-              text: "Infinite Campus session verified and active.",
-            });
-          } else if (response.campus.status === "needsReconnect") {
-            rows.push({
-              tone: "warn",
-              text:
-                "Infinite Campus session expired — your district and selected classes were kept. Reconnect in Settings.",
-            });
-          } else if (response.campus.status === "failed") {
-            rows.push({
-              tone: "warn",
-              text: "Infinite Campus couldn’t be imported. Reconnect it in Settings.",
-            });
-          }
-          if (response.carmen.status === "connected") {
-            rows.push({
-              tone: "ok",
-              text: "CarmenCanvas session verified and active.",
-            });
-          } else if (response.carmen.status === "needsReconnect") {
-            rows.push({
-              tone: "warn",
-              text: "CarmenCanvas session expired. Reconnect it in Settings.",
-            });
-          }
-        }
-      }
-
-      const appearanceRestored = applyAppearance(
-        payload.local?.appearance,
+      const rows = await restoreBackup(payload, {
+        features,
         appearance,
-      );
-      if (appearanceRestored) {
-        rows.push({
-          tone: "ok",
-          text: "Theme, grade order, and layout preferences restored.",
-        });
-      }
-
-      let sanitized: SavedState | undefined;
-      if (payload.local?.saved) {
-        sanitized = sanitizeSavedState(
-          payload.local.saved,
-          features,
-          response?.account,
-        );
-        const courseCount = sanitized.courses.length;
-        const scenarioCount = Object.keys(sanitized.scenarios).length;
-        const obsCount = sanitized.courses.reduce(
-          (sum, c) => sum + (Array.isArray(c.history) ? c.history.length : 0),
-          0,
-        );
-        rows.unshift({
-          tone: "ok",
-          text: `Restored ${courseCount} ${courseCount === 1 ? "course" : "courses"}, ${obsCount} history ${obsCount === 1 ? "point" : "points"}${scenarioCount > 0 ? `, and ${scenarioCount} What-If ${scenarioCount === 1 ? "scenario" : "scenarios"}` : ""}.`,
-        });
-      }
-
-      if (rows.length === 0) {
-        rows.push({
-          tone: "info",
-          text: "Backup verified, with no additional data to import.",
-        });
-      }
-
-      await onImported(sanitized, response);
+        onImported,
+      });
       setPassword("");
       setSummary(rows);
     } catch (failure) {

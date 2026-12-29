@@ -1,5 +1,13 @@
 # Project status
 
+## Hosted branch security & migration audit hardening · December 29, 2026
+
+Hardened the multi-tenant hosted Worker and web client on branch `hosted` (not merged to `main`; personal `v0.3.6` Worker untouched):
+- **Backup import safety:** Raised `POST /api/account/import-backup` payload limit from 256 KiB to 3 MiB and visibility import cap to 512 sections; rejected Schoology account-switch conflicts with HTTP `409 disconnectBeforeSwitchingAccounts` before mutating Campus/Carmen/visibility or local IndexedDB grades; preserved local grade/history/What-If restoration with a warning on non-conflict upload errors; filtered disabled provider keys from `saved.gpa.courses`; validated nested backup arrays.
+- **Portal import hardening:** `PortalService.importBackup()` stages and verifies imported credentials before replacing an existing healthy connection, validates/filters imported cookie jars (count, size, district domain), and preserves optional `profileAccount`.
+- **Auth & budget hardening:** Persisted single-use `lastPasswordReset` consumption for `OWNER_PASSWORD_RESET`, replaced global unauthenticated invite failure lockout with per-client IP rate limiting, reserved bounded active browser-lease runtime (6 min/lease, max 2 concurrent leases per user within global cap 3) against the monthly budget with start-month rollover attribution, moved `#invite=` hash stripping into `useEffect`, and surfaced a notice when a signed-in user opens an invite link.
+- **Verification:** Strict `tsc --noEmit`, `281/281` Vitest tests across 13 files, production Vite build (`AdminPanel` confirmed excluded from `dist/sw.js`), `wrangler deploy --dry-run`, and Hosted Chromium E2E passed locally. Live district credentials, physical-device UX, and real Cloudflare Browser Run concurrency remain unverified.
+
 ## v0.3.6 release preparation · December 28, 2026
 
 Main passed PWA verification at `493abf2`. The release bumps the package version for the existing personal Worker app. Tag verification, publication and rollout remain unconfirmed at handoff.

@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { PortalService } from "../worker/portal";
+import { hash, unseal, type Envelope } from "../worker/crypto";
+import { CookieJar } from "tough-cookie";
+import { describe, expect, it, vi } from "vitest";
 import {
   encryptMigrationBackup,
   decryptMigrationBackup,
@@ -143,4 +146,189 @@ describe("hosted POST /api/account/import-backup", () => {
     const status = await call("status", undefined, owner.cookie);
     expect(status.data.schoologyConnected).toBe(false);
   });
+});
+
+const campusPortal =
+  "https://ohio.infinitecampus.org/campus/portal/students/dublin.jsp";
+it("accepts a 3 MiB credential body and restores 512 hidden sections", async () => {
+  const { call, login } = harness();
+  const { cookie } = await login();
+  const body = {
+    schoology: { key: "alpha", secret: "secret" },
+    visibility: {
+      account: "student-alpha",
+      hidden: Array.from({ length: 512 }, (_, i) => String(i + 1)),
+    },
+    padding: "",
+  };
+  body.padding = "x".repeat(3 * 1024 * 1024 - JSON.stringify(body).length);
+  const result = await call("account/import-backup", body, cookie);
+  expect(result.status).toBe(200);
+  expect(result.data.visibility.count).toBe(512);
+  expect(
+    (await call("status", undefined, cookie)).data.schoologyVisibility.hidden,
+  ).toHaveLength(512);
+  body.padding += "x";
+  const oversized = await call("account/import-backup", body, cookie, {
+    "Content-Length": String(JSON.stringify(body).length),
+  });
+  expect(oversized.status).toBe(413);
+  expect(oversized.data.error).toBe("requestTooLarge");
+  expect((await call("account/import-backup", body, cookie)).status).toBe(413);
+});
+
+it("blocks declared and verified Schoology switches before importing any provider", async () => {
+  const { call, login } = harness();
+  const { cookie } = await login();
+  const upload = (body: unknown) => call("account/import-backup", body, cookie);
+  await upload({ schoology: { key: "alpha", secret: "secret" } });
+  const before = (await call("status", undefined, cookie)).data;
+  for (const account of [undefined, "student-beta"]) {
+    const result = await upload({
+      schoology: {
+        key: account ? "invalid" : "beta",
+        secret: "secret",
+        account,
+      },
+      visibility: { hidden: ["999"] },
+      campus: { portal: campusPortal, selected: ["test"] },
+      carmen: { portal: "https://osu.instructure.com", selected: ["other"] },
+    });
+    expect(result.status).toBe(409);
+    expect(result.data.error).toBe("disconnectBeforeSwitchingAccounts");
+    expect(result.data.account).toBeUndefined();
+    const after = (await call("status", undefined, cookie)).data;
+    for (const field of [
+      "account",
+      "revision",
+      "portals",
+      "schoologyVisibility",
+    ])
+      expect(after[field]).toEqual(before[field]);
+  }
+  expect(
+    (await upload({ schoology: { key: "invalid", secret: "secret" } })).data
+      .account,
+  ).toBeUndefined();
+});
+
+it.each(["history", "categories", "assignments", "removed", "account"])(
+  "rejects malformed saved %s",
+  async (field) => {
+    const courses = reconcile(syntheticCourses(1), [], 1);
+    const saved = { schema: 1 as const, courses, scenarios: {} };
+    if (field === "account") Object.assign(saved, { account: 7 });
+    else Object.assign(courses[0], { [field]: [{}] });
+    const text = await encryptMigrationBackup(
+      { schema: 1, exportedAt: 1, local: { saved } },
+      "fixture-password",
+      100000,
+    );
+    await expect(
+      decryptMigrationBackup(text, "fixture-password"),
+    ).rejects.toMatchObject({ code: "invalidBackupFile" });
+  },
+);
+
+it("verifies the imported profile, filters jar cookies and preserves a healthy session on failure", async () => {
+  const { stores, login, call } = harness();
+  const { user, cookie } = await login();
+  await call("status", undefined, cookie);
+  const storage = stores.get(
+    "user:" + user.id,
+  )! as unknown as DurableObjectStorage;
+  const upstream = vi.fn(async (_req: Request) =>
+    Response.json([{ studentNumber: "12345" }]),
+  );
+  const service = new PortalService(storage, "synthetic", undefined, upstream);
+  const jar = new CookieJar();
+  jar.setCookieSync("district=yes; Path=/", campusPortal);
+  jar.setCookieSync("foreign=no; Path=/", "https://example.test");
+  const profileAccount = (
+    await hash(new URL(campusPortal).origin + "\0profile\0" + "12345")
+  ).replace(/[^a-zA-Z0-9]/g, "");
+  const backup = {
+    portal: campusPortal,
+    selected: ["course"],
+    jar: jar.serializeSync()!,
+    profileAccount,
+    account: profileAccount,
+    subject: "not-trusted",
+  };
+  const stored = () => storage.get<Envelope>("portal-campus");
+  const read = async () =>
+    unseal<{
+      connection: {
+        account?: string;
+        subject?: string;
+        profileAccount?: string;
+        jar?: { cookies: unknown[] };
+      };
+    }>((await stored())!, "synthetic");
+  expect(
+    (await service.importBackup({ ...backup, profileAccount: "wrong" })).status,
+  ).toBe("needsReconnect");
+  const fallback = (await read()).connection;
+  expect(fallback.account).toBeUndefined();
+  expect(fallback.profileAccount).toBeUndefined();
+  expect(fallback.subject).toBeUndefined();
+  expect((await service.importBackup(backup)).status).toBe("connected");
+  expect(upstream.mock.calls.at(-1)?.[0].headers.get("Cookie")).toBe(
+    "district=yes",
+  );
+  const verified = (await read()).connection;
+  expect(verified.profileAccount).toBe(profileAccount);
+  expect(verified.account).toBe(profileAccount);
+  expect(verified.subject).toBeUndefined();
+  expect(verified.jar?.cookies).toHaveLength(1);
+  const before = await stored();
+  upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  expect((await service.importBackup({ ...backup, selected: [] })).status).toBe(
+    "needsReconnect",
+  );
+  for (const cookies of [
+    Array(401).fill(backup.jar.cookies[0]),
+    [{ ...backup.jar.cookies[0], value: "x".repeat(10001) }],
+  ]) {
+    await expect(
+      service.importBackup({ ...backup, jar: { cookies } }),
+    ).rejects.toMatchObject({ code: "invalidBackupFile" });
+  }
+  expect(await stored()).toEqual(before);
+});
+
+it("binds Carmen identity to the live profile and keeps it through an expired import", async () => {
+  const { stores, login, call } = harness();
+  const { user, cookie } = await login();
+  await call("status", undefined, cookie);
+  const storage = stores.get(
+    "user:" + user.id,
+  )! as unknown as DurableObjectStorage;
+  const upstream = vi.fn(async () => Response.json({ id: 314 }));
+  const service = new PortalService(
+    storage,
+    "synthetic",
+    undefined,
+    upstream,
+    "carmen",
+  );
+  const portal = "https://osu.instructure.com";
+  const jar = new CookieJar();
+  jar.setCookieSync("canvas_session=synthetic; Path=/", portal);
+  const backup = {
+    portal,
+    subject: "untrusted",
+    profileAccount: "untrusted",
+    jar: jar.serializeSync(),
+  };
+  expect((await service.importBackup(backup)).status).toBe("connected");
+  const before = await storage.get<Envelope>("portal-carmen");
+  const verified = await unseal<{
+    connection: { subject: string; profileAccount?: string };
+  }>(before!, "synthetic");
+  expect(verified.connection.subject).toBe("314");
+  expect(verified.connection.profileAccount).toBeUndefined();
+  upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  expect((await service.importBackup(backup)).status).toBe("needsReconnect");
+  expect(await storage.get("portal-carmen")).toEqual(before);
 });

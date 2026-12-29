@@ -43,6 +43,7 @@ type Member = {
   requests: number[];
   otp?: { salt: string; digest: string; expires: number; attempts: number };
   password?: PasswordHash;
+  lastPasswordReset?: string;
   invite?: InviteRecord;
   loginFailures?: { count: number; lockedUntil?: number };
   deleting?: boolean;
@@ -57,8 +58,11 @@ type State = {
   members: Member[];
   leases: Lease[];
   usage: ReturnType<typeof usage>;
-  inviteFailures?: number[];
+  inviteFailures?: Record<string, number[]>;
 };
+function utcMonth(time: number) {
+  return new Date(time).toISOString().slice(0, 7);
+}
 function usage(month: string) {
   return { month, usedMs: 0, recoveries: 0, interactiveLogins: 0 };
 }
@@ -172,21 +176,27 @@ export class Directory {
         throw new ApiError(503, "serverConfigRequired");
       const before = JSON.stringify(saved);
       const now = Date.now(),
-        month = new Date(now).toISOString().slice(0, 7);
-      if (state.usage.month !== month) state.usage = usage(month);
+        month = utcMonth(now);
       state.leases = state.leases.filter((l) => {
         if (l.startedAt + leaseLimit > now) return true;
-        state.usage.usedMs += leaseLimit;
+        if (utcMonth(l.startedAt) === state.usage.month)
+          state.usage.usedMs += leaseLimit;
         return false;
       });
+      if (state.usage.month !== month) state.usage = usage(month);
       for (const m of state.members) {
         m.sessions = m.sessions.filter((s) => s.expires > now);
         if (m.invite && m.invite.expiresAt <= now) delete m.invite;
       }
-      if (state.inviteFailures)
-        state.inviteFailures = state.inviteFailures.filter(
-          (t) => t > now - lockoutMs,
-        );
+      if (Array.isArray(state.inviteFailures)) delete state.inviteFailures;
+      const failures = state.inviteFailures;
+      if (failures) {
+        for (const [key, times] of Object.entries(failures)) {
+          const recent = times.filter((time) => time > now - lockoutMs);
+          if (recent.length) failures[key] = recent;
+          else delete failures[key];
+        }
+      }
       const response = await operation(state);
       if (before !== JSON.stringify(state))
         await this.ctx.storage.put("directory", state);
@@ -281,9 +291,13 @@ export class Directory {
     if (path === "/internal/browser/acquire") {
       if (!target?.summary.approved) throw new ApiError(403, "inviteRequired");
       ensure(b.kind === "interactive" || b.kind === "recovery");
-      if (state.leases.length >= maxConcurrent)
+      if (
+        state.leases.length >= maxConcurrent ||
+        state.leases.filter((l) => l.userId === target.summary.id).length >= 2
+      )
         throw new ApiError(503, "portalBrowserBusy");
-      if (usage.usedMs >= limitMs)
+      const active = state.leases.filter((l) => utcMonth(l.startedAt) === usage.month);
+      if (usage.usedMs + (active.length + 1) * leaseLimit > limitMs)
         throw new ApiError(429, "portalBrowserMonthlyLimit");
       const leaseId = random();
       state.leases.push({
@@ -301,6 +315,7 @@ export class Directory {
           typeof b.durationMs === "number" && Number.isFinite(b.durationMs),
         );
         state.leases = state.leases.filter((l) => l !== lease);
+        if (utcMonth(lease.startedAt) !== usage.month) return json({ ok: true });
         usage.usedMs += Math.min(
           leaseLimit,
           Math.max(1, Math.ceil(b.durationMs)),
@@ -348,9 +363,15 @@ export class Directory {
       return failure(new ApiError(401, "invalidPassword"));
     };
     const findByInviteToken = async (rawToken: unknown) => {
-      const failures = (state.inviteFailures ?? []).filter(
-        (t) => t > now - lockoutMs,
-      );
+      const client = headers.get("X-GV-Client-IP") ?? "local";
+      const byClient = (state.inviteFailures ??= {});
+      const failures = byClient[client] ?? [];
+      const recordFailure = () => {
+        delete byClient[client];
+        const keys = Object.keys(byClient);
+        if (keys.length >= 128) delete byClient[keys[0]];
+        byClient[client] = [...failures, now];
+      };
       if (failures.length >= 30) {
         throw new ApiError(
           429,
@@ -363,7 +384,7 @@ export class Directory {
         rawToken.length < 20 ||
         rawToken.length > 128
       ) {
-        state.inviteFailures = [...failures, now];
+        recordFailure();
         return undefined;
       }
       const digest = await hash(rawToken);
@@ -377,7 +398,7 @@ export class Directory {
         )
           return m;
       }
-      state.inviteFailures = [...failures, now];
+      recordFailure();
       return undefined;
     };
     if (path === "/api/auth/logout" || path === "/api/auth/logout-all") {
@@ -416,12 +437,16 @@ export class Directory {
         }
         throw new ApiError(401, "inviteLinkRequired");
       }
-      if (
+      const reset = this.env.OWNER_PASSWORD_RESET;
+      const resetHash =
         m.summary.role === "owner" &&
-        validPassword(this.env.OWNER_PASSWORD_RESET) &&
-        (await equal(b.password, this.env.OWNER_PASSWORD_RESET))
-      ) {
+        validPassword(reset) &&
+        (await equal(b.password, reset))
+          ? await hash(reset)
+          : undefined;
+      if (resetHash && m.lastPasswordReset !== resetHash) {
         m.password = await hashPassword(b.password);
+        m.lastPasswordReset = resetHash;
         m.sessions = [];
         delete m.loginFailures;
         return await issueSession(m);

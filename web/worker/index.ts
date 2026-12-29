@@ -54,6 +54,8 @@ async function api(request: Request, url: URL, env: Env) {
   headers.delete("Cookie");
   headers.delete("Authorization");
   if (url.pathname.startsWith("/api/auth/")) {
+    const client = headers.get("CF-Connecting-IP")?.trim().toLowerCase() || "local";
+    headers.set("X-GV-Client-IP", await hash(client));
     headers.set("X-GV-Secure", secure ? "1" : "0");
     headers.set("X-GV-Token-Hash", tokenHash);
     return directory(env).fetch(request);
