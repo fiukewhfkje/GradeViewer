@@ -1,5 +1,10 @@
 # Project status
 
+## v0.3.7 sunset rollout & `main` cutover to multi-user hosted app · December 29, 2026
+
+- **Final personal-copy release (`v0.3.7`, tag `c173ac9`):** Passed all 6 GitHub Actions verification jobs (`check`, 3 Chromium shards, 2 WebKit shards), SLSA provenance attestation, and GitHub Release publication as `Latest` (`gradeviewer-source.json`, `manifest.json`, `provenance.json`). `Prepare released GradeViewer updates` (`52620656506`) succeeded and reported `{"version":"v0.3.7","dispatched":3,"skipped":0,"failed":0}`.
+- **`main` & branch cleanup:** Fast-forwarded `main` to the audited multi-user hosted app (`5a0a428`), pointed GitHub Actions CI at `main`, deleted obsolete branches (`hosted`, `v0.3.7-migration`, and stale remote `t3/build-hosted-client-crypto-keychain-and`), and kept the native Swift client + TestFlight staging (`PrivacyInfo.xcprivacy`, `ExportOptions.plist.template`, `ios/Scripts/upload-testflight.sh`, `ios/TESTFLIGHT.md`) isolated on branch `ios`. Tag `v0.3.7` permanently preserves the `primary/` proxy Worker (`CredentialVault` `v1`) serving `https://gradeviewer.fiukewhfkje.workers.dev`.
+
 ## Hosted onboarding and primary address · December 29, 2026
 
 Skip ends in Settings, GPA can be enabled later, and imported courses remain visible after reload for the same authenticated user without a connected provider. Compact transitions are shorter. Local checks passed 287 unit tests, hosted Chromium E2E and 64 synthetic onboarding combinations (run `node tests/onboarding.mjs` from web after building). A disposable alt deployment rehearsed rollback and both personal exit routes. Real district sign-ins, historical data on the owner's device and physical phone performance still need confirmation.
