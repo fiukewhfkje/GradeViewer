@@ -33,9 +33,6 @@ struct GradeViewerApp: App {
                     lockManager.lockIfEnabled(false)
                 }
             }
-            .onOpenURL { url in
-                store.handleIncomingURL(url)
-            }
             .onChange(of: store.appearance.biometricLockEnabled) { _, enabled in
                 lockManager.setPreferredLockEnabled(enabled)
                 if !enabled {

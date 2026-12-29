@@ -70,7 +70,7 @@ private final class TestWorker: URLProtocol, @unchecked Sendable {
         }
         let path = reply.path
         var headers = ["Content-Type": "application/json"]
-        if path == "auth/login" || path == "auth/invite/accept" {
+        if path == "auth/login" || path == "auth/set-password" {
             headers["Set-Cookie"] = "__Host-gradeviewer-hosted=fixture; Path=/; Secure; HttpOnly"
         }
         let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: nil, headerFields: headers)!
@@ -122,8 +122,8 @@ private struct Fixture {
         TestWorker.scripts.withLock { $0[host]!.pending.append(reply) }
     }
 
-    func signIn(invite: Bool = false, connected: Bool = false) throws {
-        try reply(invite ? "auth/invite/accept" : "auth/login", VerifyCodeResponse(user: user, sessionExpires: 4e12))
+    func signIn(setPassword: Bool = false, connected: Bool = false) throws {
+        try reply(setPassword ? "auth/set-password" : "auth/login", VerifyCodeResponse(user: user, sessionExpires: 4e12))
         var current = status
         current.schoologyConnected = connected
         current.connected = connected
@@ -354,22 +354,122 @@ final class StoreAndSyncTests: XCTestCase {
         XCTAssertEqual(f.store.saved, .empty())
     }
 
-    func testFragmentInviteInspectionAndAcceptance() async throws {
+    func testCheckEmailStepsAndInviteRequired() async throws {
         let f = Fixture()
         defer { f.close() }
-        let invite = InviteInspectResponse(email: f.user.email, expiresAt: 4e12, mode: .activate)
-        try f.reply("auth/invite/inspect", invite)
-        f.store.handleIncomingURL(try XCTUnwrap(URL(string: "https://example.invalid/#invite=synthetic-invite-123456789")))
-        for _ in 0..<200 where f.store.inviteInfo == nil && f.store.inviteError == nil {
-            try await Task.sleep(for: .milliseconds(5))
+        let setupReply = CheckEmailResponse(email: f.user.email, step: .setPassword, mode: .setup)
+        let passwordReply = CheckEmailResponse(email: f.user.email, step: .password)
+        let resetReply = CheckEmailResponse(email: f.user.email, step: .setPassword, mode: .reset)
+        try f.reply("auth/check-email", setupReply)
+        try f.reply("auth/check-email", passwordReply)
+        try f.reply("auth/check-email", resetReply)
+        try f.reply("auth/check-email", ["error": "inviteRequired"], status: 403)
+
+        let setup = try await f.store.checkEmail("  \(f.user.email)  ")
+        XCTAssertEqual(setup, setupReply)
+        XCTAssertNil(f.store.authError)
+
+        let password = try await f.store.checkEmail(f.user.email)
+        XCTAssertEqual(password, passwordReply)
+
+        let reset = try await f.store.checkEmail(f.user.email)
+        XCTAssertEqual(reset, resetReply)
+
+        do {
+            _ = try await f.store.checkEmail("stranger@example.invalid")
+            XCTFail("Expected inviteRequired error")
+        } catch let error as RequestError {
+            XCTAssertEqual(error.code, "inviteRequired")
+            XCTAssertEqual(error.status, 403)
         }
-        XCTAssertEqual(f.store.inviteInfo, invite)
-        try f.signIn(invite: true)
-        await f.store.acceptInvite(password: "fixture password")
+        XCTAssertEqual(f.store.authError, errorMessage(RequestError(code: "inviteRequired")))
+        XCTAssertEqual(f.paths, ["auth/check-email", "auth/check-email", "auth/check-email", "auth/check-email"])
+    }
+
+    func testSetPasswordSuccessAndAlreadySet() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        try f.reply("auth/set-password", ["error": "passwordAlreadySet"], status: 409)
+        do {
+            try await f.store.setPassword(email: f.user.email, password: "fixture password")
+            XCTFail("Expected passwordAlreadySet error")
+        } catch let error as RequestError {
+            XCTAssertEqual(error.code, "passwordAlreadySet")
+            XCTAssertEqual(error.status, 409)
+        }
+        let hasTokenBefore = await f.store.api.hasSessionToken()
+        XCTAssertFalse(hasTokenBefore)
+        XCTAssertEqual(f.store.authError, errorMessage(RequestError(code: "passwordAlreadySet")))
+
+        try f.signIn(setPassword: true)
+        try await f.store.setPassword(email: f.user.email, password: "fixture password")
         XCTAssertEqual(f.store.user, f.user)
-        XCTAssertNil(f.store.pendingInviteToken)
-        XCTAssertNil(f.store.inviteInfo)
-        XCTAssertEqual(f.paths, ["auth/invite/inspect", "auth/invite/accept", "refresh/start"])
+        XCTAssertNil(f.store.authError)
+        let hasTokenAfter = await f.store.api.hasSessionToken()
+        XCTAssertTrue(hasTokenAfter)
+        XCTAssertEqual(f.paths, ["auth/set-password", "auth/set-password", "refresh/start"])
+    }
+
+    func testAdminInviteAndAllowPasswordReset() async throws {
+        let f = Fixture()
+        defer { f.close() }
+        var owner = f.user
+        owner.role = .owner
+        owner.features = .ownerDefault
+        var remote = f.status
+        remote.user = owner
+        remote.schoologyConnected = false
+        try f.reply("auth/login", VerifyCodeResponse(user: owner, sessionExpires: 4e12))
+        try f.reply("refresh/start", RefreshStart(status: remote))
+        await f.store.login(email: owner.email, password: "fixture password")
+
+        let pendingMember = AdminUserSummary(
+            id: "u_friend",
+            email: "friend@example.invalid",
+            role: .member,
+            approved: true,
+            features: .memberDefault,
+            createdAt: 1000,
+            hasPassword: false,
+            passwordResetAllowed: false
+        )
+        var resetMember = pendingMember
+        resetMember.hasPassword = true
+        resetMember.passwordResetAllowed = true
+        let overview = AdminOverview(
+            deployment: .init(host: f.host, emailDelivery: .unconfigured, originLocked: true),
+            maxUsers: 20,
+            approvedCount: 2,
+            activeConnections: .init(),
+            browser: .init(month: "2026-12", usedMs: 0, limitMs: 600_000, activeSessions: 0, maxConcurrent: 3, recoveries: 0, interactiveLogins: 0),
+            users: [pendingMember]
+        )
+        var updatedOverview = overview
+        updatedOverview.users = [resetMember]
+
+        try f.reply("admin/users/invite", AdminUserResponse(user: pendingMember))
+        try f.reply("admin/overview", overview)
+        let invited = try await f.store.inviteUser(email: pendingMember.email, features: .memberDefault)
+        XCTAssertEqual(invited, pendingMember)
+        XCTAssertEqual(
+            f.store.adminNotice,
+            "Approved \(pendingMember.email). Share your GradeViewer link — they’ll pick a password when they sign in."
+        )
+        XCTAssertEqual(f.store.adminOverview, overview)
+
+        try f.reply("admin/users/allow-reset", AdminUserResponse(user: resetMember))
+        try f.reply("admin/overview", updatedOverview)
+        let updated = try await f.store.allowPasswordReset(userId: pendingMember.id)
+        XCTAssertEqual(updated.passwordResetAllowed, true)
+        XCTAssertEqual(f.store.adminOverview?.users.first?.passwordResetAllowed, true)
+        XCTAssertEqual(
+            f.store.adminNotice,
+            "Password reset enabled for \(resetMember.email). Their old sessions were signed out — they’ll choose a new password when they sign in."
+        )
+        XCTAssertEqual(
+            f.paths,
+            ["auth/login", "refresh/start", "admin/users/invite", "admin/overview", "admin/users/allow-reset", "admin/overview"]
+        )
     }
 
     func testWhatIfEditsProjectAndPersistWithoutHTTP() async throws {

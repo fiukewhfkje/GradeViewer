@@ -113,7 +113,7 @@ public struct AdminUserSummary: Codable, Hashable, Sendable, Identifiable {
     public var createdAt: Double
     public var lastSeenAt: Double?
     public var hasPassword: Bool?
-    public var inviteExpiresAt: Double?
+    public var passwordResetAllowed: Bool?
     public var providers: ProviderFlags
 
     public init(
@@ -125,7 +125,7 @@ public struct AdminUserSummary: Codable, Hashable, Sendable, Identifiable {
         createdAt: Double,
         lastSeenAt: Double? = nil,
         hasPassword: Bool? = nil,
-        inviteExpiresAt: Double? = nil,
+        passwordResetAllowed: Bool? = nil,
         providers: ProviderFlags = ProviderFlags()
     ) {
         self.id = id
@@ -136,7 +136,7 @@ public struct AdminUserSummary: Codable, Hashable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.lastSeenAt = lastSeenAt
         self.hasPassword = hasPassword
-        self.inviteExpiresAt = inviteExpiresAt
+        self.passwordResetAllowed = passwordResetAllowed
         self.providers = providers
     }
 }
@@ -151,36 +151,38 @@ public struct AuthCapabilities: Codable, Hashable, Sendable {
     }
 }
 
-public enum InviteMode: String, Codable, Hashable, Sendable {
-    case activate
+public enum CheckEmailStep: String, Codable, Hashable, Sendable {
+    case password
+    case setPassword
+    case emailCode
+}
+
+public enum PasswordSetupMode: String, Codable, Hashable, Sendable {
+    case setup
     case reset
 }
 
-public struct InviteInspectResponse: Codable, Hashable, Sendable {
+public struct CheckEmailResponse: Codable, Hashable, Sendable {
     public var ok: Bool
     public var email: String
-    public var expiresAt: Double
-    public var mode: InviteMode
+    public var step: CheckEmailStep
+    public var mode: PasswordSetupMode?
 
-    public init(ok: Bool = true, email: String, expiresAt: Double, mode: InviteMode) {
+    public init(ok: Bool = true, email: String, step: CheckEmailStep, mode: PasswordSetupMode? = nil) {
         self.ok = ok
         self.email = email
-        self.expiresAt = expiresAt
+        self.step = step
         self.mode = mode
     }
 }
 
-public struct AdminInviteResponse: Codable, Hashable, Sendable {
+public struct AdminUserResponse: Codable, Hashable, Sendable {
     public var ok: Bool
     public var user: AdminUserSummary
-    public var inviteToken: String
-    public var inviteExpiresAt: Double
 
-    public init(ok: Bool = true, user: AdminUserSummary, inviteToken: String, inviteExpiresAt: Double) {
+    public init(ok: Bool = true, user: AdminUserSummary) {
         self.ok = ok
         self.user = user
-        self.inviteToken = inviteToken
-        self.inviteExpiresAt = inviteExpiresAt
     }
 }
 
@@ -698,7 +700,6 @@ public struct OkResponse: Codable, Hashable, Sendable {
 }
 
 private let emailRegex = try! NSRegularExpression(pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
-private let inviteTokenRegex = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{20,128}$")
 
 public func normalizeEmail(_ value: String?) -> String? {
     guard let value else { return nil }
@@ -709,45 +710,4 @@ public func normalizeEmail(_ value: String?) -> String? {
         return nil
     }
     return normalized
-}
-
-public func extractInviteToken(from input: String) -> String? {
-    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-
-    func valid(_ candidate: String) -> String? {
-        let range = NSRange(candidate.startIndex..<candidate.endIndex, in: candidate)
-        return inviteTokenRegex.firstMatch(in: candidate, options: [], range: range) != nil ? candidate : nil
-    }
-
-    if let direct = valid(trimmed) {
-        return direct
-    }
-
-    if let url = URL(string: trimmed) {
-        if let fragment = url.fragment {
-            if fragment.hasPrefix("invite=") {
-                let candidate = String(fragment.dropFirst("invite=".count))
-                if let token = valid(candidate) { return token }
-            }
-        }
-        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-           let items = components.queryItems {
-            for item in items where item.name == "token" || item.name == "invite" {
-                if let val = item.value, let token = valid(val) { return token }
-            }
-        }
-    }
-
-    if let range = trimmed.range(of: "#invite=") {
-        let tail = String(trimmed[range.upperBound...])
-        let tokenPart = tail.split(whereSeparator: { $0.isWhitespace || $0 == "&" || $0 == "?" }).first.map(String.init) ?? tail
-        if let token = valid(tokenPart) { return token }
-    }
-
-    return nil
-}
-
-public func extractInviteToken(from url: URL) -> String? {
-    extractInviteToken(from: url.absoluteString)
 }

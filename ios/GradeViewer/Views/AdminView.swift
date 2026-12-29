@@ -15,7 +15,7 @@ struct AdminView: View {
     @State private var inviteFeatures = EditableUserFeatures.memberDefault
     @State private var showCustomizePermissions = false
     @State private var filter: UserFilter = .all
-    @State private var copiedInvite = false
+    @State private var copiedAppLink = false
     @State private var copyTrigger = 0
     @State private var pendingRemoval: AdminUserSummary?
 
@@ -36,10 +36,6 @@ struct AdminView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let error = store.adminError {
                         GVNoticeBanner(tone: .error, message: error)
-                    }
-
-                    if let invite = store.generatedInvite {
-                        generatedInviteCard(invite)
                     }
 
                     if let notice = store.adminNotice {
@@ -81,10 +77,12 @@ struct AdminView: View {
             }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    ShareLink(item: store.serverURL) {
-                        Image(systemName: "square.and.arrow.up")
+                    Button {
+                        copyAppLink()
+                    } label: {
+                        Image(systemName: copiedAppLink ? "checkmark" : "doc.on.doc")
                     }
-                    .accessibilityLabel("Share app link")
+                    .accessibilityLabel(copiedAppLink ? "App link copied" : "Copy app link")
 
                     Button {
                         Task { await store.loadAdminOverview() }
@@ -125,76 +123,16 @@ struct AdminView: View {
         }
     }
 
-    // MARK: - Generated Invite Link Banner
+    // MARK: - Copy App Link
 
-    private func generatedInviteCard(_ invite: GeneratedInviteLink) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: invite.mode == .reset ? "key.fill" : "link.badge.plus")
-                    .foregroundStyle(GVColors.gradeText)
-                    .font(.headline)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(
-                        invite.mode == .reset
-                            ? "Password reset link ready for \(invite.email)"
-                            : "One-time invite link ready for \(invite.email)"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(GVColors.ink)
-
-                    Text("Single-use link (expires in 7 days). Send over Messages or AirDrop — once used, nobody else can reuse it.")
-                        .font(.caption)
-                        .foregroundStyle(GVColors.muted)
-                }
-            }
-
-            HStack(spacing: 10) {
-                ShareLink(
-                    item: invite.url,
-                    subject: Text(invite.mode == .reset ? "GradeViewer Password Reset" : "GradeViewer Invite"),
-                    message: Text(
-                        invite.mode == .reset
-                            ? "Open this one-time link to reset your GradeViewer password:"
-                            : "Open this one-time link to set up your GradeViewer account:"
-                    )
-                ) {
-                    Label("Share Link", systemImage: "square.and.arrow.up")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(GVColors.accentBlueFill)
-
-                Button {
-                    UIPasteboard.general.setItems(
-                        [[UIPasteboard.typeAutomatic: invite.url]],
-                        options: [
-                            .localOnly: true,
-                            .expirationDate: Date().addingTimeInterval(180)
-                        ]
-                    )
-                    copiedInvite = true
-                    copyTrigger += 1
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        copiedInvite = false
-                    }
-                } label: {
-                    Label(copiedInvite ? "Copied" : "Copy", systemImage: copiedInvite ? "checkmark" : "doc.on.doc")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.bordered)
-            }
+    private func copyAppLink() {
+        UIPasteboard.general.string = store.serverURL.absoluteString
+        copiedAppLink = true
+        copyTrigger += 1
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            copiedAppLink = false
         }
-        .padding(16)
-        .background(GVColors.gradeBackground, in: RoundedRectangle(cornerRadius: GVSpacing.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: GVSpacing.cardRadius, style: .continuous)
-                .strokeBorder(GVColors.grade.opacity(0.35), lineWidth: 1)
-        )
     }
 
     // MARK: - Deployment Strip
@@ -310,7 +248,7 @@ struct AdminView: View {
                 Text("Approve an email")
                     .font(.headline)
                     .foregroundStyle(GVColors.ink)
-                Text("Generates a single-use invite link bound to that email. Friends get Schoology, Infinite Campus, and Dublin GPA by default.")
+                Text("Approved emails can sign in using your GradeViewer link and pick their own password. Friends get Schoology, Infinite Campus, and Dublin GPA by default.")
                     .font(.caption)
                     .foregroundStyle(GVColors.muted)
             }
@@ -367,20 +305,19 @@ struct AdminView: View {
             Button {
                 let targetEmail = inviteEmail
                 let targetFeatures = inviteFeatures
-                let previousToken = store.generatedInvite?.token
                 Task {
-                    await store.inviteUser(email: targetEmail, features: targetFeatures)
-                    let createdNewInvite = store.generatedInvite.map { $0.token != previousToken } ?? false
-                    if createdNewInvite || store.adminError == nil {
+                    do {
+                        _ = try await store.inviteUser(email: targetEmail, features: targetFeatures)
                         inviteEmail = ""
                         inviteFeatures = .memberDefault
-                        copiedInvite = false
+                    } catch {
+                        // store.adminError displays the failure reason
                     }
                 }
             } label: {
                 HStack(spacing: 8) {
                     if store.adminInviting { ProgressView().tint(.white).controlSize(.small) }
-                    Label(store.adminInviting ? "Creating invite…" : "Approve & create invite link", systemImage: "person.badge.plus")
+                    Label(store.adminInviting ? "Approving…" : "Approve email", systemImage: "person.badge.plus")
                         .font(.subheadline.weight(.semibold))
                 }
                 .foregroundStyle(.white)
@@ -394,6 +331,16 @@ struct AdminView: View {
                 inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                 overview.approvedCount >= overview.maxUsers
             )
+
+            Button {
+                copyAppLink()
+            } label: {
+                Label(copiedAppLink ? "Copied app link" : "Copy app link", systemImage: copiedAppLink ? "checkmark" : "doc.on.doc")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.bordered)
         }
         .gvCard(padding: 16)
     }
@@ -434,9 +381,8 @@ struct AdminView: View {
                             onUpdateFeatures: { patch in
                                 Task { await store.updateUser(member, features: patch) }
                             },
-                            onCreateLink: {
-                                copiedInvite = false
-                                Task { await store.createInviteLink(for: member) }
+                            onAllowPasswordReset: {
+                                Task { try? await store.allowPasswordReset(userId: member.id) }
                             },
                             onToggleApproved: {
                                 Task { await store.updateUser(member, approved: !member.approved) }
@@ -467,10 +413,10 @@ struct AdminView: View {
 
     private func deliveryLabel(_ mode: EmailDeliveryMode) -> String {
         switch mode {
-        case .resend: return "Invite links + Resend"
-        case .webhook: return "Invite links + Webhook"
-        case .dev: return "Invite links + Local codes"
-        case .unconfigured: return "Invite links & passwords"
+        case .resend: return "Resend email codes"
+        case .webhook: return "Webhook email codes"
+        case .dev: return "Local email codes"
+        case .unconfigured: return "Password sign-in"
         }
     }
 
@@ -488,7 +434,7 @@ private struct AdminMemberCard: View {
     let busy: Bool
     let isSavingThisMember: Bool
     let onUpdateFeatures: (EditableUserFeatures) -> Void
-    let onCreateLink: () -> Void
+    let onAllowPasswordReset: () -> Void
     let onToggleApproved: () -> Void
     let onRequestDelete: () -> Void
 
@@ -548,23 +494,34 @@ private struct AdminMemberCard: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(
                             member.approved
-                                ? "Revoking signs them out immediately and cancels any unused invite link. Their vault stays intact if restored."
+                                ? "Revoking signs them out immediately. Their vault stays intact if restored."
                                 : "Restoring lets this email sign in again."
                         )
                         .font(.caption)
                         .foregroundStyle(GVColors.muted)
 
                         if member.approved {
-                            Button(action: onCreateLink) {
-                                Label(
-                                    member.hasPassword == true ? "Password reset link" : "New invite link",
-                                    systemImage: member.hasPassword == true ? "key" : "link"
-                                )
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
+                            if member.passwordResetAllowed == true {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "key.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(GVColors.warning)
+                                    Text("Password reset is enabled. They’ll choose a new password when they sign in.")
+                                        .font(.caption)
+                                        .foregroundStyle(GVColors.muted)
+                                }
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(GVColors.warningBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            } else if member.hasPassword == true {
+                                Button(action: onAllowPasswordReset) {
+                                    Label("Allow password reset", systemImage: "key")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(busy)
                             }
-                            .buttonStyle(.bordered)
-                            .disabled(busy)
                         }
 
                         HStack(spacing: 10) {
@@ -604,11 +561,17 @@ private struct AdminMemberCard: View {
                     if member.role == .owner {
                         badge("Owner", foreground: GVColors.accentBlue, background: GVColors.accentBlueBackground)
                     }
-                    badge(
-                        member.approved ? "Approved" : "Revoked",
-                        foreground: member.approved ? GVColors.gradeText : GVColors.danger,
-                        background: member.approved ? GVColors.gradeBackground : GVColors.dangerBackground
-                    )
+                    if member.approved {
+                        if member.passwordResetAllowed == true {
+                            badge("Reset allowed", foreground: GVColors.warning, background: GVColors.warningBackground)
+                        } else if member.hasPassword == true {
+                            badge("Account ready", foreground: GVColors.gradeText, background: GVColors.gradeBackground)
+                        } else {
+                            badge("Waiting for password", foreground: GVColors.accentBlue, background: GVColors.accentBlueBackground)
+                        }
+                    } else {
+                        badge("Revoked", foreground: GVColors.danger, background: GVColors.dangerBackground)
+                    }
                 }
 
                 HStack {

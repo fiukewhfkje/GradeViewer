@@ -78,16 +78,17 @@ final class WranglerIntegrationTests: XCTestCase {
         let id = invite.user.id
         let tokens = InMemorySessionStore()
         let friend = HostedAPIClient(baseURL: url, tokenStore: tokens)
-        let token = try XCTUnwrap(extractInviteToken(from: "\(origin)/#invite=\(invite.inviteToken)"))
-        XCTAssertTrue(token == invite.inviteToken)
-        let info = try await friend.inspectInvite(token: token)
-        XCTAssertEqual(info.mode, .activate)
-        XCTAssertEqual(info.email, email)
-        let accepted = try await friend.acceptInvite(token: token, password: password)
+        let setupCheck = try await friend.checkEmail(email: email)
+        XCTAssertEqual(setupCheck.step, .setPassword)
+        XCTAssertEqual(setupCheck.mode, .setup)
+        XCTAssertEqual(setupCheck.email, email)
+        let accepted = try await friend.setPassword(email: email, password: password)
         XCTAssertEqual(accepted.user.id, id)
-        try await expectError("invalidInviteLink", status: 404) {
-            _ = try await friend.acceptInvite(token: token, password: password)
+        try await expectError("passwordAlreadySet", status: 409) {
+            _ = try await friend.setPassword(email: email, password: password)
         }
+        let passwordCheck = try await friend.checkEmail(email: email)
+        XCTAssertEqual(passwordCheck.step, .password)
         let status = try await friend.status()
         XCTAssertEqual(status.user?.features, .memberDefault)
         try await expectError("adminRequired", status: 403) { _ = try await friend.adminOverview() }
@@ -111,10 +112,16 @@ final class WranglerIntegrationTests: XCTestCase {
             let updated = try await owner.adminUpdateUser(userId: id, approved: approved)
             XCTAssertEqual(updated.user.approved, approved)
         }
-        let reset = try await owner.adminCreateInviteLink(userId: id)
-        let resetInfo = try await friend.inspectInvite(token: reset.inviteToken)
-        XCTAssertEqual(resetInfo.mode, .reset)
-        XCTAssertEqual(resetInfo.email, email)
+        let reset = try await owner.allowPasswordReset(userId: id)
+        XCTAssertEqual(reset.user.passwordResetAllowed, true)
+        let resetCheck = try await friend.checkEmail(email: email)
+        XCTAssertEqual(resetCheck.step, .setPassword)
+        XCTAssertEqual(resetCheck.mode, .reset)
+        XCTAssertEqual(resetCheck.email, email)
+        try await expectError("passwordSetupRequired", status: 409) {
+            _ = try await friend.login(email: email, password: password)
+        }
+        _ = try await friend.setPassword(email: email, password: password)
         try await owner.adminDeleteUser(userId: id)
         let final = try await owner.adminOverview()
         XCTAssertFalse(final.users.contains { $0.id == id || $0.email == email })

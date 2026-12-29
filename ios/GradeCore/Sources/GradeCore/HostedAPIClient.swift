@@ -68,10 +68,14 @@ private let messages = [
     "invalidEmail": "Enter a valid email address.",
     "invalidPassword": "That email or password wasn’t accepted.",
     "passwordTooShort": "Choose a password with at least 12 characters.",
-    "invalidInviteLink": "This invite link has already been used or expired. Ask your host for a new invite link.",
-    "inviteLinkRequired": "Open the one-time invite link from your host to set your password first.",
+    "invalidPasswordFormat": "Choose a password between 12 and 256 characters.",
+    "passwordSetupRequired": "Create your password before signing in.",
+    "passwordAlreadySet": "This account already has a password. Sign in with your password or ask your host to allow a reset.",
     "ownerPasswordNotConfigured": "Set the OWNER_PASSWORD secret on your Cloudflare Worker to sign in with a password.",
-    "userRevoked": "Restore access for this user before creating an invite link.",
+    "ownerCannotReset": "The owner password is managed by the Cloudflare Worker secret.",
+    "userNotApproved": "Restore access for this user before allowing a password reset.",
+    "userRevoked": "Restore access for this user before allowing a password reset.",
+    "tooManyAttempts": "Too many attempts. Please wait before trying again.",
     "invalidCode": "That verification code wasn’t accepted. Check the code and try again.",
     "codeExpired": "That verification code expired. Request a new code.",
     "codeRateLimited": "Wait a moment before requesting another code.",
@@ -275,7 +279,7 @@ public actor HostedAPIClient {
         do { value = try decoder.decode(T.self, from: data) }
         catch { throw invalid }
         try captureCookie(http, name: name, origin: origin)
-        if ["auth/login", "auth/invite/accept", "auth/verify-code"].contains(path) { originGeneration += 1 }
+        if ["auth/login", "auth/set-password", "auth/verify-code"].contains(path) { originGeneration += 1 }
         return value
     }
 
@@ -291,12 +295,12 @@ public actor HostedAPIClient {
         try await post("auth/login", ["email": .string(email), "password": .string(password)])
     }
 
-    public func inspectInvite(token: String) async throws -> InviteInspectResponse {
-        try await post("auth/invite/inspect", ["token": .string(token)])
+    public func checkEmail(email: String) async throws -> CheckEmailResponse {
+        try await post("auth/check-email", ["email": .string(email)])
     }
 
-    public func acceptInvite(token: String, password: String) async throws -> VerifyCodeResponse {
-        try await post("auth/invite/accept", ["token": .string(token), "password": .string(password)])
+    public func setPassword(email: String, password: String) async throws -> VerifyCodeResponse {
+        try await post("auth/set-password", ["email": .string(email), "password": .string(password)])
     }
 
     public func requestCode(email: String) async throws -> RequestCodeResponse {
@@ -334,8 +338,8 @@ public actor HostedAPIClient {
         try await request("admin/overview")
     }
 
-    public func adminCreateInviteLink(userId: String) async throws -> AdminInviteResponse {
-        try await post("admin/users/invite-link", ["userId": .string(userId)])
+    public func allowPasswordReset(userId: String) async throws -> AdminUserResponse {
+        try await post("admin/users/allow-reset", ["userId": .string(userId)])
     }
 
     @discardableResult
@@ -428,20 +432,15 @@ public actor HostedAPIClient {
         var features: EditableUserFeatures?
     }
 
-    public func adminInviteUser(email: String, features: EditableUserFeatures? = nil) async throws -> AdminInviteResponse {
+    public func adminInviteUser(email: String, features: EditableUserFeatures? = nil) async throws -> AdminUserResponse {
         let body = AdminBody(email: email, features: features)
         return try await request("admin/users/invite", body: JSONEncoder().encode(body))
-    }
-
-    public struct AdminUpdateResponse: Decodable, Sendable {
-        public let ok: Bool
-        public let user: AdminUserSummary
     }
 
     @discardableResult
     public func adminUpdateUser(
         userId: String, approved: Bool? = nil, features: EditableUserFeatures? = nil
-    ) async throws -> AdminUpdateResponse {
+    ) async throws -> AdminUserResponse {
         let body = AdminBody(userId: userId, approved: approved, features: features)
         return try await request("admin/users/update", body: JSONEncoder().encode(body))
     }

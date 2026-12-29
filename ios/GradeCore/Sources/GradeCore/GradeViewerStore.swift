@@ -8,20 +8,6 @@ public enum AppPhase: Equatable, Sendable {
     case ready
 }
 
-public struct GeneratedInviteLink: Equatable, Sendable {
-    public let email: String
-    public let url: URL
-    public let token: String
-    public let mode: InviteMode
-
-    public init(email: String, url: URL, token: String, mode: InviteMode) {
-        self.email = email
-        self.url = url
-        self.token = token
-        self.mode = mode
-    }
-}
-
 public struct ImportSummaryRow: Identifiable, Equatable, Sendable {
     public enum Tone: String, Sendable { case ok, warn, info }
     public let id = UUID()
@@ -48,11 +34,7 @@ public final class GradeViewerStore {
     public private(set) var status: HostedStatus?
     public private(set) var user: HostedUser?
 
-    // MARK: - Auth & Invite Flow
-    public var pendingInviteToken: String?
-    public private(set) var inviteInfo: InviteInspectResponse?
-    public private(set) var inviteChecking = false
-    public var inviteError: String?
+    // MARK: - Auth Flow
     public private(set) var authBusy = false
     public var authError: String?
     public private(set) var codeRequest: RequestCodeResponse?
@@ -84,7 +66,6 @@ public final class GradeViewerStore {
     public private(set) var adminMutatingUserId: String?
     public var adminError: String?
     public var adminNotice: String?
-    public var generatedInvite: GeneratedInviteLink?
 
     private var sessionEpoch = 0
     private var generation = 0
@@ -234,8 +215,6 @@ public final class GradeViewerStore {
                 }
             }
             try await check(epoch)
-            if let token = pendingInviteToken { await inspectInvite(token: token) }
-            try await check(epoch)
             if user == nil, !(await api.hasSessionToken()) {
                 try await check(epoch)
                 let fresh = try await api.status()
@@ -259,61 +238,26 @@ public final class GradeViewerStore {
         await refresh(manual: false)
     }
 
-    // MARK: - Invite Links & Deep Links
-
-    public func handleIncomingURL(_ url: URL) {
-        if let token = extractInviteToken(from: url) {
-            openInvite(token: token)
-        }
-    }
+    // MARK: - Authentication
 
     @discardableResult
-    public func openInviteInput(_ input: String) -> Bool {
-        guard let token = extractInviteToken(from: input) else {
-            inviteError = "That doesn’t look like a valid GradeViewer invite link."
-            return false
-        }
-        openInvite(token: token)
-        return true
-    }
-
-    public func openInvite(token: String) {
-        pendingInviteToken = token
-        inviteInfo = nil
-        inviteError = nil
-        authError = nil
-        Task { await inspectInvite(token: token) }
-    }
-
-    public func clearInviteFlow() {
-        pendingInviteToken = nil
-        inviteInfo = nil
-        inviteError = nil
-        inviteChecking = false
-        authError = nil
-    }
-
-    public func inspectInvite(token: String) async {
-        guard !transitioning else { return }
+    public func checkEmail(_ email: String) async throws -> CheckEmailResponse {
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        guard !authBusy else { throw RepositoryError.accountChanged }
         let epoch = sessionEpoch
-        inviteChecking = true
-        inviteError = nil
-        defer { if epoch == sessionEpoch { inviteChecking = false } }
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        authBusy = true
+        authError = nil
+        defer { if epoch == sessionEpoch { authBusy = false } }
         do {
-            let info = try await api.inspectInvite(token: token)
-            guard await current(epoch) else { return }
-            if pendingInviteToken == token {
-                inviteInfo = info
-            }
+            let response = try await api.checkEmail(email: trimmed)
+            try await check(epoch)
+            return response
         } catch {
-            guard await current(epoch) else { return }
-            if pendingInviteToken == token {
-                inviteError = errorMessage(error)
-            }
+            if await current(epoch) { authError = errorMessage(error) }
+            throw error
         }
     }
-
-    // MARK: - Authentication
 
     public func login(email: String, password: String) async {
         guard !transitioning else { return }
@@ -332,25 +276,26 @@ public final class GradeViewerStore {
         }
     }
 
-    public func acceptInvite(password: String) async {
-        guard !transitioning else { return }
+    public func setPassword(email: String, password: String) async throws {
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        guard !authBusy else { throw RepositoryError.accountChanged }
         let epoch = sessionEpoch
-        guard !authBusy, let token = pendingInviteToken else { return }
-        guard password.count >= 12 else {
-            authError = "Choose a password with at least 12 characters."
-            return
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard password.count >= 12, password.count <= 256 else {
+            let err = RequestError(code: "invalidPasswordFormat")
+            authError = errorMessage(err)
+            throw err
         }
         authBusy = true
         authError = nil
         defer { if epoch == sessionEpoch { authBusy = false } }
         do {
-            let response = try await api.acceptInvite(token: token, password: password)
-            guard await current(epoch) else { return }
-            clearInviteFlow()
+            let response = try await api.setPassword(email: trimmed, password: password)
+            guard await current(epoch) else { throw RepositoryError.accountChanged }
             await completeSignIn(response)
         } catch {
-            guard await current(epoch) else { return }
-            authError = errorMessage(error)
+            if await current(epoch) { authError = errorMessage(error) }
+            throw error
         }
     }
 
@@ -480,7 +425,6 @@ public final class GradeViewerStore {
         portalBusy = nil
         portalFeedback = [:]
         adminOverview = nil
-        generatedInvite = nil
         adminError = nil
         adminNotice = nil
         adminLoading = false
@@ -488,7 +432,6 @@ public final class GradeViewerStore {
         adminMutatingUserId = nil
         authBusy = false
         cancelCodeLogin()
-        clearInviteFlow()
     }
 
     private func transitionToSignedOut(lockReceipt: Bool) async {
@@ -1376,61 +1319,51 @@ public final class GradeViewerStore {
         }
     }
 
-    public func inviteUser(email: String, features: EditableUserFeatures) async {
-        guard !transitioning else { return }
+    @discardableResult
+    public func inviteUser(email: String, features: EditableUserFeatures) async throws -> AdminUserSummary {
+        guard !transitioning else { throw RepositoryError.accountChanged }
         let epoch = sessionEpoch
-        guard self.features.admin, !adminInviting else { return }
+        guard self.features.admin else { throw RequestError(code: "adminRequired") }
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { throw RequestError(code: "invalidEmail") }
+        guard !adminInviting else { throw RepositoryError.accountChanged }
         adminInviting = true
         adminError = nil
         adminNotice = nil
         defer { if epoch == sessionEpoch { adminInviting = false } }
         do {
             let res = try await api.adminInviteUser(email: trimmed, features: features)
-            guard await current(epoch) else { return }
-            let origin = await api.currentOrigin()
-            guard await current(epoch) else { return }
-            if let url = URL(string: "\(origin)/#invite=\(res.inviteToken)") {
-                generatedInvite = GeneratedInviteLink(
-                    email: res.user.email,
-                    url: url,
-                    token: res.inviteToken,
-                    mode: .activate
-                )
-            }
+            guard await current(epoch) else { throw RepositoryError.accountChanged }
+            adminNotice = "Approved \(res.user.email). Share your GradeViewer link — they’ll pick a password when they sign in."
             await loadAdminOverview()
+            try await check(epoch)
+            return res.user
         } catch {
-            guard await current(epoch) else { return }
-            adminError = errorMessage(error)
+            if await current(epoch) { adminError = errorMessage(error) }
+            throw error
         }
     }
 
-    public func createInviteLink(for target: AdminUserSummary) async {
-        guard !transitioning else { return }
+    @discardableResult
+    public func allowPasswordReset(userId: String) async throws -> AdminUserSummary {
+        guard !transitioning else { throw RepositoryError.accountChanged }
         let epoch = sessionEpoch
-        guard features.admin, adminMutatingUserId == nil else { return }
-        adminMutatingUserId = target.id
+        guard features.admin else { throw RequestError(code: "adminRequired") }
+        guard adminMutatingUserId == nil else { throw RepositoryError.accountChanged }
+        adminMutatingUserId = userId
         adminError = nil
         adminNotice = nil
         defer { if epoch == sessionEpoch { adminMutatingUserId = nil } }
         do {
-            let res = try await api.adminCreateInviteLink(userId: target.id)
-            guard await current(epoch) else { return }
-            let origin = await api.currentOrigin()
-            guard await current(epoch) else { return }
-            if let url = URL(string: "\(origin)/#invite=\(res.inviteToken)") {
-                generatedInvite = GeneratedInviteLink(
-                    email: res.user.email,
-                    url: url,
-                    token: res.inviteToken,
-                    mode: target.hasPassword == true ? .reset : .activate
-                )
-            }
+            let res = try await api.allowPasswordReset(userId: userId)
+            guard await current(epoch) else { throw RepositoryError.accountChanged }
+            adminNotice = "Password reset enabled for \(res.user.email). Their old sessions were signed out — they’ll choose a new password when they sign in."
             await loadAdminOverview()
+            try await check(epoch)
+            return res.user
         } catch {
-            guard await current(epoch) else { return }
-            adminError = errorMessage(error)
+            if await current(epoch) { adminError = errorMessage(error) }
+            throw error
         }
     }
 
