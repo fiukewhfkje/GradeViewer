@@ -155,7 +155,7 @@ public func resultValue<T: Codable & Sendable>(_ result: ApiResult<T>, provider:
     }
 }
 
-public let defaultServerURL = URL(string: "https://gradeviewer-hosted.fiukewhfkje.workers.dev")!
+public let defaultServerURL = URL(string: "https://gradeviewer.fiukewhfkje.workers.dev")!
 
 private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(

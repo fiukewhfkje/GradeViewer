@@ -513,7 +513,7 @@ struct ServerConfigSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://gradeviewer-hosted.fiukewhfkje.workers.dev", text: $urlDraft)
+                    TextField("https://gradeviewer.fiukewhfkje.workers.dev", text: $urlDraft)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
