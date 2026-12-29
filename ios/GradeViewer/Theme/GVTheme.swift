@@ -240,6 +240,7 @@ public struct GVGradePill: View {
         .padding(.horizontal, compact ? 9 : 11)
         .padding(.vertical, compact ? 5 : 6)
         .background(tintBackground, in: RoundedRectangle(cornerRadius: GVSpacing.pillRadius, style: .continuous))
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabelText)
     }

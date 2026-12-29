@@ -6,6 +6,7 @@ struct GradeProgressionChart: View {
     let course: Course
     let workspace: [Course]
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedIndex: Int?
     @State private var hapticCounter = 0
 
@@ -150,8 +151,12 @@ struct GradeProgressionChart: View {
                                 }
                             }
                             .onEnded { _ in
-                                withAnimation(.easeOut(duration: 0.16)) {
+                                if reduceMotion {
                                     selectedIndex = nil
+                                } else {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        selectedIndex = nil
+                                    }
                                 }
                             }
                     )
@@ -160,6 +165,18 @@ struct GradeProgressionChart: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Grade progression chart")
         .accessibilityValue(accessibilitySummary)
+        .accessibilityAdjustableAction { direction in
+            guard !curvePoints.isEmpty else { return }
+            let current = selectedIndex ?? (curvePoints.count - 1)
+            switch direction {
+            case .increment:
+                selectedIndex = min(curvePoints.count - 1, current + 1)
+            case .decrement:
+                selectedIndex = max(0, current - 1)
+            @unknown default:
+                break
+            }
+        }
     }
 
     // Strictly shows grade + date ONLY per GradeViewer invariant.
@@ -183,6 +200,10 @@ struct GradeProgressionChart: View {
     }
 
     private var accessibilitySummary: String {
+        if let point = selectedPoint {
+            let dateStr = Date(timeIntervalSince1970: point.date / 1000.0).formatted(date: .abbreviated, time: .omitted)
+            return "\(String(format: "%.2f%%", point.percent)) on \(dateStr)"
+        }
         guard let first = curvePoints.first, let last = curvePoints.last else {
             return "No recent history"
         }

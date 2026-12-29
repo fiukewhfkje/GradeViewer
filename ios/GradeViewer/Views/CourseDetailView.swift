@@ -701,6 +701,38 @@ struct CourseDetailView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .contextMenu {
+            if canEditWhatIf {
+                Button {
+                    editingAssignment = assignment
+                } label: {
+                    Label("Edit What-If score", systemImage: "pencil")
+                }
+
+                Button {
+                    store.toggleWhatIfIgnored(courseID: activeCourse.id, assignmentID: assignment.id)
+                } label: {
+                    Label(isIgnored ? "Include in grade" : "Exclude from What-If", systemImage: isIgnored ? "eye" : "eye.slash")
+                }
+
+                if editedEarned != nil || editedPossible != nil {
+                    Button {
+                        store.setWhatIfScore(courseID: activeCourse.id, assignmentID: assignment.id, earned: nil, possible: nil)
+                    } label: {
+                        Label("Reset score", systemImage: "arrow.uturn.backward")
+                    }
+                }
+
+                if isHypothetical {
+                    Button(role: .destructive) {
+                        store.removeWhatIfAssignment(courseID: activeCourse.id, assignmentID: assignment.id)
+                    } label: {
+                        Label("Delete What-If grade", systemImage: "trash")
+                    }
+                }
+            }
+        }
     }
 
     private func whatIfProblemMessage(_ error: CalculationError) -> String {

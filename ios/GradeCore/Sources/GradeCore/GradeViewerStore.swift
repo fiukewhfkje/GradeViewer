@@ -811,6 +811,17 @@ public final class GradeViewerStore {
         persistLocalState(next)
     }
 
+    public func disableGpa(policy: GpaPolicy) {
+        var next = saved
+        switch policy {
+        case .dublin:
+            next.gpa = nil
+        case .osu:
+            next.carmenGpa = nil
+        }
+        persistLocalState(next)
+    }
+
     public func updateGpaSettings(policy: GpaPolicy, _ transform: (inout GpaSettings) -> Void) {
         var next = saved
         switch policy {

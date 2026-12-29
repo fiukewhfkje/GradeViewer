@@ -242,7 +242,7 @@ struct OnboardingFlowView: View {
                             if enabled {
                                 store.enableGpa(policy: .dublin)
                             } else {
-                                store.updateGpaSettings(policy: .dublin) { $0.courses = [:] }
+                                store.disableGpa(policy: .dublin)
                             }
                         }
                     )) {
