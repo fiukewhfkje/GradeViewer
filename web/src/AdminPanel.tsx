@@ -131,9 +131,11 @@ export function AdminPanel({
   const [notice, setNotice] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const refreshSeq = useRef(0);
   const [remove, setRemove] = useState<AdminUserSummary>();
 
   async function refresh(signal?: AbortSignal) {
+    const seq = ++refreshSeq.current;
     setLoading(true);
     setError("");
     try {
@@ -142,14 +144,14 @@ export function AdminPanel({
         undefined,
         signal,
       );
-      if (!signal?.aborted) setOverview(data);
+      if (!signal?.aborted && seq === refreshSeq.current) setOverview(data);
     } catch (e) {
-      if (!signal?.aborted) {
+      if (!signal?.aborted && seq === refreshSeq.current) {
         setNotice("");
         setError("Couldn’t load host admin overview. " + errorMessage(e));
       }
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal?.aborted && seq === refreshSeq.current) setLoading(false);
     }
   }
 

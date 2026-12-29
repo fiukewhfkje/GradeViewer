@@ -73,5 +73,9 @@ export function RefreshIcon({
   loading = false,
   ...props
 }: IconProps & { loading?: boolean }) {
-  return loading ? <LoadingIndicator {...props} /> : <ReloadIcon {...props} />;
+  return loading ? (
+    <LoadingIndicator {...props} />
+  ) : (
+    <ReloadIcon aria-hidden="true" {...props} />
+  );
 }

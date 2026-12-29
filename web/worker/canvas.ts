@@ -1,7 +1,7 @@
 import Link from "http-link-header";
 import { ApiError, cancelBody } from "./provider";
 import type { CookieJar } from "tough-cookie";
-export const canvasOrigin = "https://osu.instructure.com";
+const canvasOrigin = "https://osu.instructure.com";
 export const canvasCoursesPath =
   "/api/v1/courses?enrollment_type=student&include[]=total_scores&include[]=term&include[]=teachers&per_page=100";
 export function canvasSessionHeaders(jar: CookieJar, url: URL) {

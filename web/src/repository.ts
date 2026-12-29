@@ -286,16 +286,14 @@ export async function save(
         { writeMetadata: true },
       );
       const extras: Promise<unknown>[] = [];
-      if (s.account)
-        extras.push(tx.store.delete(scoped(importedAccountKey, userId)));
-      else if (options?.importedAccount)
+      if (!s.account && options?.importedAccount)
         extras.push(
           tx.store.put(
             options.importedAccount,
             scoped(importedAccountKey, userId),
           ),
         );
-      else if (options && "importedAccount" in options)
+      else if (!s.account && options && "importedAccount" in options)
         extras.push(tx.store.delete(scoped(importedAccountKey, userId)));
       if (options?.clearPending) {
         extras.push(

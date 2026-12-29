@@ -99,6 +99,7 @@ export function FinalCalculator({
             <span id={currentLabelId}>Current grade (%)</span>
             <input
               inputMode="decimal"
+              autoComplete="off"
               value={current}
               aria-labelledby={currentLabelId}
               aria-invalid={invalidCurrent || undefined}
@@ -118,6 +119,7 @@ export function FinalCalculator({
             <span id={targetLabelId}>Target grade (%)</span>
             <input
               inputMode="decimal"
+              autoComplete="off"
               value={target}
               aria-labelledby={targetLabelId}
               aria-invalid={invalidTarget || undefined}
@@ -156,6 +158,7 @@ export function FinalCalculator({
             Final weight (%)
             <input
               inputMode="decimal"
+              autoComplete="off"
               value={weight}
               aria-invalid={invalidWeight || undefined}
               aria-describedby={

@@ -1,5 +1,6 @@
 import { PortalService } from "../worker/portal";
-import { hash, unseal, type Envelope } from "../worker/crypto";
+import { hash, seal, unseal, type Envelope } from "../worker/crypto";
+import type { PortalBinding } from "../worker/portal-browser";
 import { CookieJar } from "tough-cookie";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -332,9 +333,16 @@ it("binds Carmen identity to the live profile and keeps it through an expired im
   expect((await service.importBackup(backup)).status).toBe("connected");
   const before = await storage.get<Envelope>("portal-carmen");
   const verified = await unseal<{
-    connection: { subject: string; profileAccount?: string };
+    connection: {
+      portal: string;
+      entry?: string;
+      subject: string;
+      profileAccount?: string;
+    };
   }>(before!, "synthetic");
   expect(verified.connection.subject).toBe("314");
+  expect(verified.connection.portal).toBe("https://osu.instructure.com/");
+  expect(verified.connection.entry).toBe("https://osu.instructure.com/");
   expect(verified.connection.profileAccount).toBeUndefined();
   upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
   expect((await service.importBackup(backup)).status).toBe("needsReconnect");
@@ -345,6 +353,134 @@ it("binds Carmen identity to the live profile and keeps it through an expired im
     code: "disconnectBeforeSwitchingAccounts",
   });
   expect(await storage.get("portal-carmen")).toEqual(before);
+});
+
+it("keeps existing active Schoology on fast re-import and warns on rejected replacement keys", async () => {
+  const { login, call } = harness();
+  const { cookie } = await login();
+  const first = await call(
+    "account/import-backup",
+    { schoology: { key: "alpha", secret: "secret-a", account: "student-alpha" } },
+    cookie,
+  );
+  expect(first.status).toBe(200);
+  expect(first.data.schoology).toEqual({
+    status: "connected",
+    account: "student-alpha",
+  });
+
+  const same = await call(
+    "account/import-backup",
+    { schoology: { key: "alpha", secret: "secret-a", account: "student-alpha" } },
+    cookie,
+  );
+  expect(same.status).toBe(200);
+  expect(same.data.schoology).toEqual({
+    status: "connected",
+    account: "student-alpha",
+    keptExisting: true,
+  });
+
+  const bad = await call(
+    "account/import-backup",
+    {
+      schoology: {
+        key: "bad-key",
+        secret: "bad-secret",
+        account: "student-alpha",
+      },
+    },
+    cookie,
+  );
+  expect(bad.status).toBe(200);
+  expect(bad.data.schoology).toMatchObject({
+    status: "failed",
+    keptExisting: true,
+  });
+});
+
+it("rejects portal backup import while a sign-in browser is active", async () => {
+  const { stores, login, call } = harness();
+  const { user, cookie } = await login();
+  await call("status", undefined, cookie);
+  const storage = stores.get(
+    "user:" + user.id,
+  )! as unknown as DurableObjectStorage;
+  const service = new PortalService(storage, "synthetic", undefined, vi.fn(), "carmen");
+  const sealed = await seal(
+    {
+      browserMs: 0,
+      connection: {
+        portal: "https://osu.instructure.com/",
+        selected: [],
+        pending: {
+          id: "sess-1",
+          attempt: "att-1",
+          started: Date.now(),
+          expires: Date.now() + 60_000,
+        },
+      },
+    },
+    "synthetic",
+  );
+  await storage.put("portal-carmen", sealed);
+  await expect(
+    service.checkImportConflict({ portal: "https://osu.instructure.com" }),
+  ).rejects.toMatchObject({ status: 409, code: "portalSignInInProgress" });
+});
+
+it("keeps browser lease allocated if closing the browser fails", async () => {
+  const { stores, login, call } = harness();
+  const { user, cookie } = await login();
+  await call("status", undefined, cookie);
+  const storage = stores.get(
+    "user:" + user.id,
+  )! as unknown as DurableObjectStorage;
+  const releaseBrowser = vi.fn(async () => {});
+  const binding = {
+    devtools: {
+      close: vi.fn(async () => {
+        throw new Error("close failed");
+      }),
+    },
+  } as unknown as PortalBinding;
+  const service = new PortalService(
+    storage,
+    "synthetic",
+    binding,
+    vi.fn(),
+    "campus",
+    undefined,
+    { releaseBrowser },
+  );
+  await storage.put("browser-lease-campus", {
+    leaseId: "lease-1",
+    started: Date.now() - 1000,
+    kind: "interactive",
+  });
+  await storage.put(
+    "portal-campus",
+    await seal(
+      {
+        browserMs: 0,
+        connection: {
+          portal: "https://ohio.infinitecampus.org/",
+          selected: [],
+          pending: {
+            id: "sess-close-fail",
+            attempt: "att-1",
+            started: Date.now() - 1000,
+            expires: Date.now() + 60_000,
+          },
+        },
+      },
+      "synthetic",
+    ),
+  );
+  const revoked = await service.revokeSignIn();
+  expect(revoked.pendingCleanup).toBe(true);
+  expect(releaseBrowser).not.toHaveBeenCalled();
+  expect(await storage.get("browser-lease-campus")).toBeDefined();
 });
 
 it("rejects duplicate course or assignment IDs and malformed scenarios or GPA in backups", async () => {

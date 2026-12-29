@@ -136,7 +136,7 @@ import { FinalCalculator } from "./FinalCalculator";
 import { Connection, HostedAccountCard, ClearHostedData } from "./SettingsAuth";
 import { SetupGuide, type SetupStage } from "./SetupGuide";
 import { SetupCourses } from "./SetupCourses";
-import { MigrationImport, checkImportAccount } from "./MigrationImport";
+import { MigrationImport } from "./MigrationImport";
 
 type InstallEvent = Event & {
   prompt: () => Promise<void>;
@@ -292,6 +292,8 @@ function Workspace({
     [modal, setModal] = useState<Modal>(),
     [resetOpen, setResetOpen] = useState(false),
     [importOpen, setImportOpen] = useState(false),
+    [importBusy, setImportBusy] = useState(false),
+    [signOutNotice, setSignOutNotice] = useState(""),
     [openConnections, setOpenConnections] = useState({
       schoology: false,
       campus: false,
@@ -949,7 +951,6 @@ function Workspace({
         for (const provider of ["campus", "carmen"] as const) {
           if (!s.user?.features[provider]) continue;
           if (
-            target !== "all" &&
             target !== provider &&
             !(target === "schoology" && provider === "campus")
           )
@@ -998,11 +999,7 @@ function Workspace({
         const baseStatus =
           credentials ||
           ((portalFailed || target === "carmen") &&
-            !(target === "carmen"
-              ? startup.carmen
-              : target === "all"
-                ? undefined
-                : startup.campus))
+            !(target === "carmen" ? startup.carmen : startup.campus))
             ? await api<Status>("status").catch((e) => {
                 if (credentials) throw e;
                 return s;
@@ -1336,6 +1333,15 @@ function Workspace({
       persist((current) => {
         const gpa = edit(current.gpa, selectWorkspaceCourses(current));
         return gpa ? { ...current, gpa } : undefined;
+      }),
+    [],
+  );
+  const disableDublinGpa = useCallback(
+    () =>
+      persist((current) => {
+        if (!current.gpa) return current;
+        const { gpa: _, ...rest } = current;
+        return rest;
       }),
     [],
   );
@@ -2549,10 +2555,11 @@ function Workspace({
     saved: SavedState | undefined,
     response: ImportBackupResponse | undefined,
     importedAccount?: string,
+    capturedGeneration?: number,
   ) {
-    checkImportAccount(response);
     await flight.current?.catch(() => {});
-    const expectedGeneration = await repository.generation(userId);
+    const expectedGeneration =
+      capturedGeneration ?? (await repository.generation(userId));
     if (saved) {
       const persisted = await repository.save(
         saved,
@@ -2779,33 +2786,43 @@ function Workspace({
       refresh={async () => {
         await flight.current?.catch(() => {});
         await refresh(undefined, true, "carmen");
+      }}
+      onConnected={async () => {
         if (setupStage === "carmen") {
           await switchLms(true).catch(() => {});
           advanceSetup("appearance");
         }
       }}
     >
-      <div className="portal-body">
-        <label className="gpa-check">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={usingCarmen}
-            disabled={busy || switchingLms}
-            onChange={(event) =>
-              void switchLms(event.target.checked).catch((e) =>
-                setError(requestFeedback(e)),
-              )
-            }
-          />
-          <span className="gpa-toggle-track" aria-hidden="true" />
-          <span>Use Carmen as main LMS</span>
-        </label>
-      </div>
+      {features?.schoology && (
+        <div className="portal-body">
+          <label className="gpa-check">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={usingCarmen}
+              disabled={busy || switchingLms}
+              onChange={(event) =>
+                void switchLms(event.target.checked).catch((e) =>
+                  setError(requestFeedback(e)),
+                )
+              }
+            />
+            <span className="gpa-toggle-track" aria-hidden="true" />
+            <span>Use Carmen as main LMS</span>
+          </label>
+        </div>
+      )}
     </PortalConnection>
   );
   if (sessionEnded.current || (locked && status && !status.authenticated))
-    return <AuthScreen auth={status?.auth} onSignedIn={signedIn} />;
+    return (
+      <AuthScreen
+        auth={status?.auth}
+        notice={signOutNotice || undefined}
+        onSignedIn={signedIn}
+      />
+    );
   if (starting) return null;
   return (
     <>
@@ -3102,8 +3119,15 @@ function Workspace({
                               user={user}
                               onSignedOut={async () => {
                                 hideCache();
-                                await repository.lock(userId);
-                                broadcast("locked");
+                                try {
+                                  await repository.lock(userId);
+                                } catch {
+                                  setSignOutNotice(
+                                    "Signed out, though this browser couldn’t lock local cache. Clear site data if this is a shared device.",
+                                  );
+                                } finally {
+                                  broadcast("locked");
+                                }
                               }}
                             />
                           )}
@@ -3159,7 +3183,7 @@ function Workspace({
                               </div>
                             </section>
                           )}
-                          <section className="settings-group personal-site">
+                          <section className="settings-group">
                             <h2>GradeViewer website</h2>
                             <div className="settings-card site-card">
                               <div className="site-heading">
@@ -3172,6 +3196,8 @@ function Workspace({
                                 <span className="sr-only">Website address</span>
                                 <input
                                   readOnly
+                                  autoComplete="off"
+                                  spellCheck={false}
                                   value={location.origin}
                                   onFocus={(e) => e.target.select()}
                                 />
@@ -3380,16 +3406,22 @@ function Workspace({
                               : "Connect CarmenCanvas in Settings to start the session experiment."}
                           </p>
                         )}
-                        {!usingCarmen && hiddenSchoology.length > 0 && (
-                          <p>
-                            Restore a hidden Schoology course in Settings to
-                            show it here.
-                          </p>
-                        )}
+                        {!usingCarmen &&
+                          features?.schoology &&
+                          hiddenSchoology.length > 0 && (
+                            <p>
+                              Restore a hidden Schoology course in Settings to
+                              show it here.
+                            </p>
+                          )}
                         <button
                           className="primary"
                           onClick={() => {
-                            if (!usingCarmen && hiddenSchoology.length > 0)
+                            if (
+                              !usingCarmen &&
+                              features?.schoology &&
+                              hiddenSchoology.length > 0
+                            )
                               nextFocus.current = "#hidden-courses-heading";
                             setTab("profile");
                           }}
@@ -3575,7 +3607,7 @@ function Workspace({
             state.courses.some(isSchoology) &&
             !usingCarmen
           }
-          connected={!!status?.connected}
+          connected={!!status?.connected || hasSavedGrades(state)}
           connection={features?.schoology && schoologyForm}
           allowDublinGpa={!!features?.dublinGpa && !usingCarmen}
           backConnectionStage={
@@ -3593,6 +3625,7 @@ function Workspace({
                 features={features}
                 appearance={appearance}
                 currentAccount={status?.connected ? status.account : undefined}
+                captureGeneration={() => repository.generation(userId)}
                 onImported={handleBackupImported}
                 onDone={finishSetup}
                 backLabel={
@@ -3628,6 +3661,7 @@ function Workspace({
               }
               gpa={state.gpa}
               saveGpa={saveDublinGpa}
+              disableGpa={disableDublinGpa}
               next={() => advanceSetup("appearance")}
             />
           }
@@ -3671,12 +3705,17 @@ function Workspace({
       {importOpen && features && (
         <Dialog
           title="Import from personal GradeViewer"
-          close={() => setImportOpen(false)}
+          dismissible={!importBusy}
+          close={() => {
+            if (!importBusy) setImportOpen(false);
+          }}
         >
           <MigrationImport
             features={features}
             appearance={appearance}
             currentAccount={status?.connected ? status.account : undefined}
+            captureGeneration={() => repository.generation(userId)}
+            onBusyChange={setImportBusy}
             onImported={handleBackupImported}
             onDone={() => {
               setImportOpen(false);

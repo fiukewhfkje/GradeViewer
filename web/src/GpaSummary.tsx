@@ -711,6 +711,7 @@ export const GpaSummary = memo(function GpaSummary({
                               <input
                                 name={row.key + ":credits"}
                                 type="number"
+                                autoComplete="off"
                                 disabled={
                                   weighting !== "credits" ||
                                   excludedCourses.has(row.key)

@@ -804,3 +804,28 @@ it("applies IP rate limiting to unapproved login attempts", async () => {
   expect((await attempt("198.51.100.5")).status).toBe(429);
   expect((await attempt("198.51.100.6")).status).toBe(403);
 });
+
+it("returns invalidPasswordFormat for overlong or whitespace-only password changes", async () => {
+  const h = harness({
+    DEV_AUTH_MODE: undefined,
+    OWNER_PASSWORD: "owner-initial-password-123",
+  });
+  const owner = await h.call("auth/login", {
+    email: ownerEmail,
+    password: "owner-initial-password-123",
+  });
+  const spaces = await h.call(
+    "auth/password",
+    { currentPassword: "owner-initial-password-123", newPassword: " ".repeat(16) },
+    owner.cookie,
+  );
+  expect(spaces.status).toBe(400);
+  expect(spaces.data.error).toBe("invalidPasswordFormat");
+  const overlong = await h.call(
+    "auth/password",
+    { currentPassword: "owner-initial-password-123", newPassword: "a".repeat(257) },
+    owner.cookie,
+  );
+  expect(overlong.status).toBe(400);
+  expect(overlong.data.error).toBe("invalidPasswordFormat");
+});

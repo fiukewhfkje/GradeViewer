@@ -23,13 +23,13 @@ async function mount() {
             initial.userId,
           );
         }
-        root.render(<App />);
+        root.render(<App initialStatus={status} />);
         return;
       }
       initial = await workspace(status.user.id);
     }
     if (!initial.userId || initial.receipt?.locked) {
-      root.render(<App />);
+      root.render(<App initialStatus={status} />);
       return;
     }
     bindUser(initial.userId);

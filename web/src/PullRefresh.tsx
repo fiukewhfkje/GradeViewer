@@ -286,7 +286,7 @@ export function PullRefresh({
       <div ref={spinner} className="pull-refresh-spinner">
         <LoadingIndicator size={22} active={refreshing} progress={1} />
       </div>
-      <span className="sr-only">{refreshing ? "Refreshing grades" : ""}</span>
+      <span className="sr-only">{refreshing ? "Refreshing grades…" : ""}</span>
     </div>
   );
 }

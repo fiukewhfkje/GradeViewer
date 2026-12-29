@@ -42,6 +42,7 @@ export function SetupCourses({
   allowDublinGpa,
   gpa,
   saveGpa,
+  disableGpa,
   next,
 }: {
   courses: Course[];
@@ -52,6 +53,7 @@ export function SetupCourses({
   allowDublinGpa: boolean;
   gpa?: GpaSettings;
   saveGpa: (edit: GpaEdit) => Promise<boolean>;
+  disableGpa?: () => Promise<boolean>;
   next: () => void;
 }) {
   const roster = useMemo(
@@ -95,7 +97,21 @@ export function SetupCourses({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving || visibilitySaving) return;
-    if (!enabled) return next();
+    if (!enabled) {
+      if (gpa && disableGpa) {
+        setSaving(true);
+        setError("");
+        try {
+          const cleared = await disableGpa();
+          if (cleared) next();
+          else setError("Couldn’t save your GPA settings. Try again.");
+        } finally {
+          setSaving(false);
+        }
+        return;
+      }
+      return next();
+    }
     const data = new FormData(event.currentTarget);
     const changes = new Map<string, GpaCourseSettings>();
     for (const [section] of roster) {
@@ -249,6 +265,7 @@ export function SetupCourses({
                       <input
                         name={section + ":credits"}
                         type="number"
+                        autoComplete="off"
                         min="0.001"
                         max="100"
                         step="any"

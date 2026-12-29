@@ -24,8 +24,9 @@
   --disabled-ink: #78756c;
   --blue: #14529b;
   --blue-bg: color-mix(in srgb, var(--blue) 11%, transparent);
-  --danger: #bd342b;
+  --danger: #b02a22;
   --danger-bg: color-mix(in srgb, var(--danger) 10%, transparent);
+  --warn: #d97706;
   --card-shadow:
     0 1px 2px rgb(27 26 23 / 0.04), 0 4px 14px -4px rgb(27 26 23 / 0.05);
   --card-shadow-hover:
@@ -56,6 +57,7 @@
     --blue-bg: color-mix(in srgb, var(--blue) 15%, transparent);
     --danger: #f58a80;
     --danger-bg: color-mix(in srgb, var(--danger) 14%, transparent);
+    --warn: #f59e0b;
     --card-shadow:
       0 1px 2px rgb(0 0 0 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.04);
     --card-shadow-hover:
@@ -89,6 +91,7 @@
   --blue-bg: color-mix(in srgb, var(--blue) 15%, transparent);
   --danger: #f58a80;
   --danger-bg: color-mix(in srgb, var(--danger) 14%, transparent);
+  --warn: #f59e0b;
   --card-shadow:
     0 1px 2px rgb(0 0 0 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.04);
   --card-shadow-hover:
@@ -153,13 +156,6 @@ label {
   .refresh-status button
 ) {
   border-radius: 8px;
-}
-:is(
-  .back,
-  .text-button,
-  .help-link,
-  .refresh-status button
-) {
   --control-focus-offset: -3px;
 }
 :is(
@@ -210,12 +206,14 @@ h1 {
   font-size: 32px;
   line-height: 1.15;
   letter-spacing: -0.8px;
+  text-wrap: balance;
 }
 h2 {
   font-size: 19px;
   font-weight: 600;
   letter-spacing: -0.3px;
   margin-bottom: 18px;
+  text-wrap: balance;
 }
 h3 {
   font-size: 17px;
@@ -869,11 +867,12 @@ body,
 }
 .button-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 12px 0;
 }
 .button-row > * {
-  flex: 1;
+  flex: 1 1 140px;
 }
 .text-button {
   display: block;
@@ -881,6 +880,12 @@ body,
   padding: 14px 8px;
   min-height: 48px;
   margin: 8px auto;
+}
+@media (hover: hover) and (pointer: fine) {
+  .text-button:enabled:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 .danger {
   color: var(--danger);
@@ -1283,6 +1288,7 @@ dialog {
   max-width: 460px;
   max-height: calc(100dvh - 48px);
   overflow: auto;
+  overscroll-behavior: contain;
   box-shadow: 0 24px 72px -18px rgb(0 0 0 / 0.36);
 }
 @media (width < 640px) {
@@ -1441,15 +1447,6 @@ dialog > button + p,
 .install-body > button + p,
 dialog form > p + button {
   margin-top: 18px;
-}
-.reload-icon {
-  flex-shrink: 0;
-  transition: transform 140ms var(--motion-ease);
-}
-@media (hover: hover) and (pointer: fine) {
-  .icon:not(:disabled):hover > .reload-icon {
-    transform: rotate(25deg);
-  }
 }
 @media (min-width: 700px) {
   .app {
@@ -1753,11 +1750,6 @@ dialog form > p + button {
   padding: calc(20px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
     calc(20px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
   background: radial-gradient(ellipse at 50% 38%, var(--surface-subtle), var(--bg) 70%);
-}
-button.destructive-action {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: var(--surface);
 }
 .settings-layout {
   display: grid;
@@ -2325,17 +2317,6 @@ settings (min-width: 700px) and (max-width: 788px) {
     white-space: nowrap;
   }
 }
-.profile .settings-note {
-  margin: 8px 16px 0;
-  font-size: 12px;
-  line-height: 1.5;
-}
-.settings-note a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-}
-
 .settings-description,
 .schoology-offline-note {
   color: var(--muted);
@@ -3369,13 +3350,23 @@ dialog[data-closing="true"]::backdrop {
   }
   .course:hover > svg:last-child,
   .course:not(:disabled):is(:hover, :active),
-  .icon:not(:disabled):hover > .reload-icon,
   :is(.primary, .secondary, .icon, .back, .pills button, footer button):not(
       :disabled
     ):active,
   .menu summary:not(:disabled):active,
   .assignment .menu summary:active::before {
     transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) {
+    *,
+    *::before,
+    *::after,
+    dialog::backdrop {
+      animation: none !important;
+      transition: none !important;
+    }
   }
 }
 
@@ -3698,7 +3689,7 @@ dialog[data-closing="true"]::backdrop {
   box-shadow: var(--card-shadow);
   overflow-wrap: anywhere;
 }
-.hosted-card :is(h1,h3,p,label,.text-button), .hosted-admin .text-button {
+.hosted-card :is(h1,h3,p,label,.text-button) {
   margin: 0;
 }
 .hosted-auth .hosted-card {
@@ -3749,10 +3740,14 @@ dialog[data-closing="true"]::backdrop {
   border: 1px dashed var(--line-strong);
   font-size: .9rem;
 }
-.hosted-admin {
+.admin-skeleton {
+  min-height: 120px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.92rem;
 }
 .hosted-card h2,
 .hosted-card h3 {
@@ -4043,7 +4038,7 @@ footer .sidebar-admin-nav.active {
   background: var(--grade);
 }
 .admin-meter-fill.warn {
-  background: #d97706;
+  background: var(--warn);
 }
 .admin-meter-fill.danger {
   background: var(--danger);
@@ -4366,6 +4361,6 @@ footer .sidebar-admin-nav.active {
   color: var(--grade-text);
 }
 .migration-row.warn {
-  background: color-mix(in srgb, #d97706 14%, var(--surface));
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
   color: var(--ink);
 }

@@ -7,10 +7,11 @@ DEV_AUTH_MODE=1
 # Enable Host Admin ONLY on your primary hosted Cloudflare deployment:
 ADMIN_ENABLED=1
 
-# Optional: lock this deployment strictly to your primary Cloudflare Worker origin:
+# Optional: lock this deployment strictly to your Cloudflare Worker origin
+# (the primary gradeviewer proxy forwards Origin as HOSTED_ORIGIN):
 # ALLOWED_ORIGIN=https://gradeviewer-hosted.fiukewhfkje.workers.dev
 
-# Optional production email codes (not required when using invite links + passwords):
+# Optional production email codes (not required when using single-URL email + passwords):
 # RESEND_API_KEY=re_...
 # AUTH_FROM_EMAIL=GradeViewer <noreply@yourdomain.com>
 # AUTH_EMAIL_WEBHOOK_URL=https://...

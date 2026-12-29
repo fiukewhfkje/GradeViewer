@@ -51,7 +51,7 @@ export function cooldownFetcher(
 }
 export const validID = (v: unknown): v is string =>
   typeof v === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(v);
-export function safeURL(input: string | URL, expected?: URL) {
+function safeURL(input: string | URL, expected?: URL) {
   const u = new URL(input);
   if (
     u.origin !== origin ||
