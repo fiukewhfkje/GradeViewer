@@ -1,5 +1,9 @@
 # Project status
 
+## v0.3.7 final personal-copy sunset release · December 29, 2026
+
+Bumped `gradeviewer-pwa` to `0.3.7` to publish the final signed sunset/migration release for existing personal copies (`MIGRATION_SUNSET="1"` stops IC/Carmen maintenance alarms automatically, guides users through optional `.gvpack` backup export and safe disconnect, and links to `https://gradeviewer.fiukewhfkje.workers.dev`).
+
 ## Primary address rehearsal · December 29, 2026
 
 The separate primary/ Worker retains CredentialVault and forwards the app to the existing hosted service. A disposable alt Worker passed personal rollback, encrypted export, hosted sign-in and import with synthetic data. No stable release. Real history is accessible only in the original browser.
