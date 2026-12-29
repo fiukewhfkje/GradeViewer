@@ -478,9 +478,11 @@ public struct HostedStatus: Codable, Hashable, Sendable {
     }
 }
 
-public enum PortalProvider: String, Codable, Hashable, Sendable {
+public enum PortalProvider: String, Codable, Hashable, Sendable, Identifiable {
     case campus
     case carmen
+
+    public var id: String { rawValue }
 }
 
 public struct PortalLogin: Codable, Hashable, Sendable {

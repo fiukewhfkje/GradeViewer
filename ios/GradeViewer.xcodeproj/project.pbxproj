@@ -1,0 +1,434 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1BCCAEC0E7CD49C7E7D4A84B /* OnboardingFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 471A86F8676124FE3798FAAE /* OnboardingFlowView.swift */; };
+		2422ED774D38B7AFA055B0A7 /* GpaOverviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A543FC385B6FD3E954F5CF42 /* GpaOverviewSheet.swift */; };
+		2DB1C36FD362853A56B283BD /* GVTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C3A1543B4A89670CDE5F8E /* GVTheme.swift */; };
+		5945768F29873309B6188D22 /* AdminView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EBF7DC8F22DD1F25880668C /* AdminView.swift */; };
+		629DC70EE00931AFBFDE1EBB /* AuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86ADDF6EBB4821F86D88B54D /* AuthView.swift */; };
+		75FA7D860292498662C78952 /* PortalSignInSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7840A0315E39C80D56D151D9 /* PortalSignInSheet.swift */; };
+		7726EF6BD9B6E258FE1B9580 /* BiometricLockManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9361839988EFD24E3D2A00D /* BiometricLockManager.swift */; };
+		88E11E4276B9C4D90C703E0C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 28899438404B74189F510FBD /* Assets.xcassets */; };
+		9FC6C30E3F0C6B1124E0631C /* CourseDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 080FB31D5EDC019CD663CD85 /* CourseDetailView.swift */; };
+		B0F86ECA710DDF0E2BFB8F2E /* GradeViewerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2F5D06051415E9F8A5F6AA2 /* GradeViewerApp.swift */; };
+		C68669A4F084D278A169164D /* GradeCore in Frameworks */ = {isa = PBXBuildFile; productRef = F6A5E512673BC136D8EA1A22 /* GradeCore */; };
+		EC318344A4B634950EDD5986 /* GradeProgressionChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24917912F643325467F76B49 /* GradeProgressionChart.swift */; };
+		F642BDE08D5A841A0B9108EC /* GradesListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A9273E3219568579D7957D7 /* GradesListView.swift */; };
+		F96ADE130464123D96017654 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 086376D77B2D58D04E3D7EB9 /* SettingsView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		080FB31D5EDC019CD663CD85 /* CourseDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CourseDetailView.swift; sourceTree = "<group>"; };
+		086376D77B2D58D04E3D7EB9 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		24917912F643325467F76B49 /* GradeProgressionChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GradeProgressionChart.swift; sourceTree = "<group>"; };
+		28899438404B74189F510FBD /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		3EBF7DC8F22DD1F25880668C /* AdminView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdminView.swift; sourceTree = "<group>"; };
+		471A86F8676124FE3798FAAE /* OnboardingFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingFlowView.swift; sourceTree = "<group>"; };
+		5A9273E3219568579D7957D7 /* GradesListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GradesListView.swift; sourceTree = "<group>"; };
+		68DD02E5D9693A5E650E1226 /* GradeCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = GradeCore; path = GradeCore; sourceTree = SOURCE_ROOT; };
+		7840A0315E39C80D56D151D9 /* PortalSignInSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortalSignInSheet.swift; sourceTree = "<group>"; };
+		86ADDF6EBB4821F86D88B54D /* AuthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthView.swift; sourceTree = "<group>"; };
+		A2F5D06051415E9F8A5F6AA2 /* GradeViewerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GradeViewerApp.swift; sourceTree = "<group>"; };
+		A543FC385B6FD3E954F5CF42 /* GpaOverviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GpaOverviewSheet.swift; sourceTree = "<group>"; };
+		B8AB020D47C9E22E3D2A8DBF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		BB3B9A142E4D075CC1B9F101 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		E14579149E21567393FA6824 /* GradeViewer.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = GradeViewer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E9361839988EFD24E3D2A00D /* BiometricLockManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiometricLockManager.swift; sourceTree = "<group>"; };
+		F9C3A1543B4A89670CDE5F8E /* GVTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GVTheme.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		54DD2CBBD0F6FA963BC38F38 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C68669A4F084D278A169164D /* GradeCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		22FB6C42F97CB1237B474AE5 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				68DD02E5D9693A5E650E1226 /* GradeCore */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		53459D8082360B652CC68A05 = {
+			isa = PBXGroup;
+			children = (
+				FFB2D6D5A1DA15F127410B6F /* Config */,
+				6F04929312A5670C30588D4F /* GradeViewer */,
+				22FB6C42F97CB1237B474AE5 /* Packages */,
+				890E27765F754EB6B6B30413 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		6F04929312A5670C30588D4F /* GradeViewer */ = {
+			isa = PBXGroup;
+			children = (
+				28899438404B74189F510FBD /* Assets.xcassets */,
+				A2F5D06051415E9F8A5F6AA2 /* GradeViewerApp.swift */,
+				B8AB020D47C9E22E3D2A8DBF /* Info.plist */,
+				962AA17B06DF6285C2653E9A /* Services */,
+				DDB7A1E7BAF8AD1AB6DFD05B /* Theme */,
+				E81F6383456B29D8019A3BEA /* Views */,
+			);
+			path = GradeViewer;
+			sourceTree = "<group>";
+		};
+		890E27765F754EB6B6B30413 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E14579149E21567393FA6824 /* GradeViewer.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		962AA17B06DF6285C2653E9A /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				E9361839988EFD24E3D2A00D /* BiometricLockManager.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		DDB7A1E7BAF8AD1AB6DFD05B /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				F9C3A1543B4A89670CDE5F8E /* GVTheme.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		E81F6383456B29D8019A3BEA /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				3EBF7DC8F22DD1F25880668C /* AdminView.swift */,
+				86ADDF6EBB4821F86D88B54D /* AuthView.swift */,
+				080FB31D5EDC019CD663CD85 /* CourseDetailView.swift */,
+				A543FC385B6FD3E954F5CF42 /* GpaOverviewSheet.swift */,
+				24917912F643325467F76B49 /* GradeProgressionChart.swift */,
+				5A9273E3219568579D7957D7 /* GradesListView.swift */,
+				471A86F8676124FE3798FAAE /* OnboardingFlowView.swift */,
+				7840A0315E39C80D56D151D9 /* PortalSignInSheet.swift */,
+				086376D77B2D58D04E3D7EB9 /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		FFB2D6D5A1DA15F127410B6F /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				BB3B9A142E4D075CC1B9F101 /* Signing.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3793E7580F0D66561E917F5E /* GradeViewer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 525582B949063E965C82AC8D /* Build configuration list for PBXNativeTarget "GradeViewer" */;
+			buildPhases = (
+				DB573579FBCCDC65302D182F /* Sources */,
+				42C05AAC88297BEAB108AE21 /* Resources */,
+				54DD2CBBD0F6FA963BC38F38 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = GradeViewer;
+			packageProductDependencies = (
+				F6A5E512673BC136D8EA1A22 /* GradeCore */,
+			);
+			productName = GradeViewer;
+			productReference = E14579149E21567393FA6824 /* GradeViewer.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A7E5C53C976D811268672635 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					3793E7580F0D66561E917F5E = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 35A47DCDAEF3034F73E0C910 /* Build configuration list for PBXProject "GradeViewer" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 53459D8082360B652CC68A05;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				9815BC126B4B6AD958DFD425 /* XCLocalSwiftPackageReference "GradeCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 890E27765F754EB6B6B30413 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				3793E7580F0D66561E917F5E /* GradeViewer */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		42C05AAC88297BEAB108AE21 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				88E11E4276B9C4D90C703E0C /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DB573579FBCCDC65302D182F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5945768F29873309B6188D22 /* AdminView.swift in Sources */,
+				629DC70EE00931AFBFDE1EBB /* AuthView.swift in Sources */,
+				7726EF6BD9B6E258FE1B9580 /* BiometricLockManager.swift in Sources */,
+				9FC6C30E3F0C6B1124E0631C /* CourseDetailView.swift in Sources */,
+				2DB1C36FD362853A56B283BD /* GVTheme.swift in Sources */,
+				2422ED774D38B7AFA055B0A7 /* GpaOverviewSheet.swift in Sources */,
+				EC318344A4B634950EDD5986 /* GradeProgressionChart.swift in Sources */,
+				B0F86ECA710DDF0E2BFB8F2E /* GradeViewerApp.swift in Sources */,
+				F642BDE08D5A841A0B9108EC /* GradesListView.swift in Sources */,
+				1BCCAEC0E7CD49C7E7D4A84B /* OnboardingFlowView.swift in Sources */,
+				75FA7D860292498662C78952 /* PortalSignInSheet.swift in Sources */,
+				F96ADE130464123D96017654 /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0A5537B054FEDB2CA4C5A3E3 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = GradeViewer/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(GRADEVIEWER_BUNDLE_ID)";
+				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		83C5EFF0FDBBC4899ED96E7E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB3B9A142E4D075CC1B9F101 /* Signing.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		E220E826E8243BF3CA9930A1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = GradeViewer/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(GRADEVIEWER_BUNDLE_ID)";
+				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		E2C4F0DE333EAEE8BA60B486 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = BB3B9A142E4D075CC1B9F101 /* Signing.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		35A47DCDAEF3034F73E0C910 /* Build configuration list for PBXProject "GradeViewer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				83C5EFF0FDBBC4899ED96E7E /* Debug */,
+				E2C4F0DE333EAEE8BA60B486 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		525582B949063E965C82AC8D /* Build configuration list for PBXNativeTarget "GradeViewer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0A5537B054FEDB2CA4C5A3E3 /* Debug */,
+				E220E826E8243BF3CA9930A1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		9815BC126B4B6AD958DFD425 /* XCLocalSwiftPackageReference "GradeCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = GradeCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F6A5E512673BC136D8EA1A22 /* GradeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GradeCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A7E5C53C976D811268672635 /* Project object */;
+}
