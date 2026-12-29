@@ -128,6 +128,8 @@ export async function readSnapshotWithCooldown(
   let preservePending = false;
   const gradeOwners: Record<string, string> = {};
   const prefetched = new Map<string, ReadResult>();
+  let titleDeadline = Infinity;
+  let titleSignal: AbortSignal | undefined;
   async function preload(
     jobs: { resource: string; section: string; extra?: string }[],
   ) {
@@ -148,6 +150,7 @@ export async function readSnapshotWithCooldown(
       const { results } = await api<{ results: ReadResult[] }>(
         "scan/read-batch",
         { scan, jobs: chunk },
+        titleSignal,
       );
       if (!Array.isArray(results) || results.length !== chunk.length)
         throw new Error("malformed");
@@ -169,6 +172,7 @@ export async function readSnapshotWithCooldown(
     const values: Row[] = [];
     let next = false;
     do {
+      if (Date.now() >= titleDeadline || titleSignal?.aborted) break;
       let response: Page;
       for (let attempt = 0; ; attempt++) {
         try {
@@ -177,6 +181,7 @@ export async function readSnapshotWithCooldown(
           if (cached) {
             prefetched.delete(key);
             if (!cached.ok && cached.error === "batchDeferred") {
+              if (titleSignal) return values;
               didNetworkCall = true;
               response = await api("scan/read", {
                 scan,
@@ -194,13 +199,17 @@ export async function readSnapshotWithCooldown(
             else response = cached.value;
           } else {
             didNetworkCall = true;
-            response = await api("scan/read", {
-              scan,
-              resource,
-              section,
-              extra,
-              next,
-            });
+            response = await api(
+              "scan/read",
+              {
+                scan,
+                resource,
+                section,
+                extra,
+                next,
+              },
+              titleSignal,
+            );
           }
           break;
         } catch (e) {
@@ -477,6 +486,8 @@ export async function readSnapshotWithCooldown(
     }
     let cooldown: number | undefined;
     const attemptedTitles = new Set<string>();
+    titleDeadline = Date.now() + 4000;
+    titleSignal = AbortSignal.timeout(4000);
     for (const { courses, enrollment } of parsedPayloads) {
       const unresolved = courses.flatMap((c) => {
         const saved = previousCourses.get(c.id);
@@ -508,6 +519,8 @@ export async function readSnapshotWithCooldown(
       if (
         unresolved.length &&
         cooldown === undefined &&
+        Date.now() < titleDeadline &&
+        !titleSignal.aborted &&
         (credentials || refreshMetadata || !previous.courses.length)
       ) {
         for (const { a } of unresolved) attemptedTitles.add(a.id);
@@ -526,10 +539,7 @@ export async function readSnapshotWithCooldown(
               section: enrollment,
               extra,
             })),
-          ).catch((error) => {
-            if (error instanceof RequestError && error.code === "rateLimited")
-              throw error;
-          });
+          );
           const queried = new Set<string>();
           for (const { a } of unresolved.slice(0, 20)) {
             if (!hasTitle(a) && !queried.has(a.fields.assignment_id)) {
@@ -561,27 +571,42 @@ export async function readSnapshotWithCooldown(
               ),
             );
           if (unresolved.some(({ a }) => !hasTitle(a))) {
-            const queue = ["0"],
-              visited = new Set<string>();
-            while (queue.length && visited.size < 40) {
-              const folder = queue.shift()!;
-              if (visited.has(folder)) continue;
-              visited.add(folder);
-              const items = await read(
-                "folder",
-                "folder-item",
-                enrollment,
-                folder,
-                true,
+            let level = new Set(["0"]);
+            const visited = new Set<string>();
+            while (
+              level.size &&
+              visited.size < 16 &&
+              Date.now() < titleDeadline &&
+              !titleSignal.aborted &&
+              unresolved.some(({ a }) => !hasTitle(a))
+            ) {
+              const batch = [...level].slice(0, 16 - visited.size);
+              level = new Set();
+              for (const folder of batch) visited.add(folder);
+              await preload(
+                batch.map((extra) => ({
+                  resource: "folder",
+                  section: enrollment,
+                  extra,
+                })),
               );
-              apply(items);
-              for (const item of items)
-                if (
-                  item.type === "folder" &&
-                  nonempty(item.id) &&
-                  !visited.has(String(item.id))
-                )
-                  queue.push(String(item.id));
+              for (const folder of batch) {
+                const items = await read(
+                  "folder",
+                  "folder-item",
+                  enrollment,
+                  folder,
+                  true,
+                );
+                apply(items);
+                for (const item of items)
+                  if (
+                    item.type === "folder" &&
+                    nonempty(item.id) &&
+                    !visited.has(String(item.id))
+                  )
+                    level.add(String(item.id));
+              }
             }
           }
         } catch (e) {

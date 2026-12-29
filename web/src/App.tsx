@@ -61,13 +61,22 @@ import {
 import {
   api,
   isOffline,
+  signedOutStatus,
   requestFeedback,
   RequestError,
   type RequestFeedback,
   type ImportBackupResponse,
+  type SyncedAppearance,
+  type SyncedWorkspaceResponse,
   type Status,
 } from "./api";
 import * as repository from "./repository";
+import {
+  fetchWorkspace,
+  pullWorkspace,
+  pushWorkspace,
+  readLocalAppearance,
+} from "./workspace-sync";
 import type { RefreshRetry } from "./refresh-retry";
 import {
   beginRefresh,
@@ -477,12 +486,95 @@ function Workspace({
   function dismissScoreDialog() {
     setModal(undefined);
   }
+  const syncTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const syncQueue = useRef(Promise.resolve());
+  const syncController = useRef(new AbortController());
+  function cancelSync() {
+    clearTimeout(syncTimer.current);
+    syncController.current.abort();
+    syncController.current = new AbortController();
+  }
+  function scheduleSync(
+    generation: number,
+    delay = 0,
+    imported?: SyncedAppearance,
+  ) {
+    const { signal } = syncController.current;
+    clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(() => {
+      syncQueue.current = syncQueue.current
+        .then(async () => {
+          if (signal.aborted || sessionEnded.current) return;
+          const data = await repository.refreshContext(userId);
+          if (
+            signal.aborted ||
+            data.receipt?.locked ||
+            (data.receipt?.account && data.receipt.account !== data.saved.account) ||
+            data.generation !== generation ||
+            !hasSavedGrades(data.saved)
+          )
+            return;
+          const result = await pushWorkspace(
+            userId,
+            data.saved,
+            data.workspaceRevision,
+            { ...readLocalAppearance(userId), ...imported },
+            generation,
+            signal,
+          );
+          if (
+            result?.conflict &&
+            !signal.aborted &&
+            !flight.current &&
+            stateRef.current.account === result.merged.account
+          ) {
+            const current = await repository.workspace(userId);
+            if (
+              !signal.aborted &&
+              current.generation === generation &&
+              !current.receipt?.locked &&
+              current.saved.account === stateRef.current.account
+            )
+              apply(current.saved);
+          }
+        })
+        .catch(() => {});
+    }, delay);
+  }
+  const preferenceKey = [
+    appearance.theme,
+    appearance.motion,
+    appearance.gradeOrder,
+    appearance.courseDensity,
+    appearance.courseLayout,
+  ].join("/");
+  const previousPreference = useRef(preferenceKey);
+  useEffect(() => {
+    if (previousPreference.current === preferenceKey) return;
+    previousPreference.current = preferenceKey;
+    if (
+      busy ||
+      importBusy ||
+      !status?.authenticated ||
+      !hasSavedGrades(stateRef.current)
+    )
+      return;
+    const operation = cacheGeneration.current;
+    void repository
+      .generation(userId)
+      .then((generation) => {
+        if (operation === cacheGeneration.current)
+          scheduleSync(generation, 600);
+      })
+      .catch(() => {});
+  }, [preferenceKey, busy, importBusy, status?.authenticated]);
   function invalidateRefresh() {
+    cancelSync();
     cacheGeneration.current++;
     flight.current = undefined;
     setBusy(false);
   }
-  function hideCache() {
+  function hideCache(auth?: Status["auth"]) {
     invalidateRefresh();
     setError(undefined);
 
@@ -497,7 +589,7 @@ function Workspace({
     dismissScoreDialog();
     apply(emptyState());
     sessionEnded.current = true;
-    setStatus({ authenticated: false, connected: false });
+    setStatus(signedOutStatus(auth));
     closePortalSignIns();
   }
   const accessUntil = status?.authenticated
@@ -693,22 +785,88 @@ function Workspace({
           ? import("./refresh")
           : undefined;
         void snapshotModulePromise?.catch(() => {});
-        const startup: RefreshStart =
+        const hydrate = async (
+          remote: Status,
+          data: repository.RefreshContextData,
+          prefetched?: SyncedWorkspaceResponse,
+        ) => {
+          if (
+            !current() ||
+            !remote.authenticated ||
+            remote.user?.id !== userId ||
+            data.receipt?.locked ||
+            data.generation !== generation ||
+            (data.receipt?.account &&
+              data.receipt.account !== remote.account) ||
+            (remote.sessionExpires !== undefined &&
+              remote.sessionExpires <= Date.now()) ||
+            !remote.workspaceRevision ||
+            remote.workspaceRevision <= data.workspaceRevision
+          )
+            return;
+          const result = await pullWorkspace(
+            userId,
+            remote.account,
+            data.saved,
+            data.workspaceRevision,
+            remote.workspaceRevision,
+            generation,
+            appearance,
+            prefetched,
+            current,
+          );
+          if (
+            result.changed &&
+            current() &&
+            (await publishVerified(remote, generation, current, true))
+          ) {
+            if (hasSavedGrades(result.merged))
+              setSetup((stage) => (stage === "pending" ? "seen" : stage));
+            return stateRef.current;
+          }
+        };
+        let acceptingEarly = true;
+        const early =
+          !credentials && !receipt?.locked && !hasSavedGrades(latest)
+            ? fetchWorkspace(userId)
+                .then(async (remote) => {
+                  if (
+                    acceptingEarly &&
+                    remote?.saved &&
+                    remote.status &&
+                    current() &&
+                    !(await observeReset(remote.status))
+                  )
+                    await hydrate(remote.status, before, remote);
+                  return remote;
+                })
+                .catch(() => undefined)
+            : undefined;
+        const startupPromise: Promise<RefreshStart> =
           credentials ||
           claimSchoology ||
           deferSchoology ||
           receipt?.locked ||
-          (primaryLms === "schoology" && !access?.schoology) ||
+          (primaryLms === "schoology" && access?.schoology === false) ||
           mayCoalesce ||
           recovered
-            ? { status: await api<Status>("status") }
-            : await beginRefresh(
+            ? api<Status>("status").then((status) => ({ status }))
+            : beginRefresh(
                 { ...latest, primaryLms },
                 manual,
                 scope,
                 generation,
                 before.metadataSummary,
               );
+        const startup = await startupPromise.catch((error) => {
+          acceptingEarly = false;
+          throw error;
+        });
+        acceptingEarly =
+          startup.status.authenticated &&
+          startup.status.user?.id === userId &&
+          !!startup.status.workspaceRevision;
+        const prefetched = acceptingEarly ? await early : undefined;
         const s = startup.status;
         statusChecked = true;
         if (!current() || (await observeReset(s))) return;
@@ -725,16 +883,33 @@ function Workspace({
               scan: startup.schoology.value.scan,
             }).catch(() => {});
           if (!current() || checked.generation !== generation) return;
-          if (
-            checked.receipt?.locked ||
-            (await repository.revokeAccess(receipt, generation, current))
-          ) {
-            if (current()) hideCache();
-          }
+          if (!checked.receipt?.locked)
+            await repository.revokeAccess(checked.receipt, generation, current);
+          if (current()) hideCache(s.auth);
           return;
         }
         account = s.account;
         latest = checked.saved;
+        let needsPull = (s.workspaceRevision ?? 0) > checked.workspaceRevision;
+        if (needsPull && (!early || prefetched)) {
+          const hydrated = await hydrate(
+            s,
+            checked,
+            prefetched && prefetched.revision >= (s.workspaceRevision ?? 0)
+              ? prefetched
+              : undefined,
+          );
+          if (!current()) return;
+          if (hydrated) {
+            latest = hydrated;
+            needsPull = false;
+          }
+        }
+        const needsInitialSync =
+          s.workspaceRevision === 0 &&
+          hasSavedGrades(latest) &&
+          latest.account === s.account;
+        if (needsInitialSync) scheduleSync(generation);
         if (latest.account && latest.account !== s.account) {
           setCachedUntil(undefined);
           setFresh(false);
@@ -1012,9 +1187,13 @@ function Workspace({
           baseStatus.account !== next.account
         ) {
           if (
-            await repository.revokeAccess(checked.receipt, generation, current)
+            await repository.revokeAccess(
+              await repository.access(userId),
+              generation,
+              current,
+            )
           )
-            hideCache();
+            hideCache(baseStatus.auth);
           return;
         }
         const rateLimit =
@@ -1068,7 +1247,25 @@ function Workspace({
           setError(portalProblem);
           if (!portalOnly) setDeadline(cooldown ?? 0);
         }
-        if (current() && ready) broadcast("saved");
+        if (current() && ready) {
+          broadcast("saved");
+          if (
+            !needsPull &&
+            baseStatus.workspaceRevision !== undefined &&
+            hasSavedGrades(stateRef.current) &&
+            (credentials ||
+              stateRef.current.courses.length !== latest.courses.length ||
+              (stateRef.current.archivedSchoology?.length ?? 0) !==
+                (latest.archivedSchoology?.length ?? 0) ||
+              stateRef.current.courses.some(
+                (course, i) =>
+                  course.id !== latest.courses[i]?.id ||
+                  course.fetched !== latest.courses[i]?.fetched ||
+                  course.history.length !== latest.courses[i]?.history.length,
+              ))
+          )
+            scheduleSync(generation);
+        }
       } catch (e) {
         if (!current()) return;
         const siteUnavailable =
@@ -1116,13 +1313,12 @@ function Workspace({
 
     void refresh().catch(() => {});
     const onMessage = (event: MessageEvent) => {
-      if (!active) return;
+      if (!active || sessionEnded.current) return;
       if (event.data === "session" || event.data === "reset") {
         hideCache();
         location.reload();
         return;
       }
-      if (sessionEnded.current) return;
       const operation = cacheGeneration.current;
       const eligible = () => active && operation === cacheGeneration.current;
       void (async () => {
@@ -1145,7 +1341,7 @@ function Workspace({
         if (await observeReset(remote)) return;
         if (!remote.authenticated) {
           if (await repository.revokeAccess(receipt, generation, eligible))
-            hideCache();
+            hideCache(remote.auth);
           return;
         }
         await receiveVisibility(saved, remote);
@@ -1224,6 +1420,9 @@ function Workspace({
 
     return () => {
       active = false;
+      cancelSync();
+      cacheGeneration.current++;
+      flight.current = undefined;
 
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("beforeinstallprompt", installer);
@@ -1319,6 +1518,7 @@ function Workspace({
         return false;
       beforeApply?.();
       apply(saved);
+      scheduleSync(generation, 600);
       broadcast("local");
       return true;
     } catch (e) {
@@ -2556,6 +2756,7 @@ function Workspace({
     response: ImportBackupResponse | undefined,
     importedAccount?: string,
     capturedGeneration?: number,
+    importedAppearance?: SyncedAppearance,
   ) {
     await flight.current?.catch(() => {});
     const expectedGeneration =
@@ -2573,6 +2774,7 @@ function Workspace({
       );
       apply(persisted);
       setFresh(true);
+      scheduleSync(expectedGeneration, 0, importedAppearance);
     }
     if (setupOpen) {
       try {
@@ -2666,7 +2868,7 @@ function Workspace({
     if (await observeReset(remote)) return;
     if (!remote.authenticated) {
       if (await repository.revokeAccess(receipt, generation, eligible))
-        hideCache();
+        hideCache(remote.auth);
       return;
     }
     await receiveVisibility(saved, remote);

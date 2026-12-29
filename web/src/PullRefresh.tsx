@@ -68,15 +68,28 @@ export function PullRefresh({
       armed = false,
       visible = false,
       disposed = false,
-      moveAttached = false,
+      suppressClick = false,
       refreshId = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let clickTimer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
 
-    const detachMove = () => {
-      if (!moveAttached) return;
-      moveAttached = false;
-      element.removeEventListener("touchmove", move);
+    const clearClickBlock = () => {
+      if (!suppressClick && clickTimer === undefined) return;
+      suppressClick = false;
+      clearTimeout(clickTimer);
+      clickTimer = undefined;
+    };
+    const armClickBlock = () => {
+      clearClickBlock();
+      suppressClick = true;
+      clickTimer = setTimeout(clearClickBlock, 400);
+    };
+    const blockClick = (event: MouseEvent) => {
+      if (!suppressClick) return;
+      event.preventDefault();
+      event.stopPropagation();
+      clearClickBlock();
     };
     const cancelFrame = () => {
       if (frame === undefined) return;
@@ -122,7 +135,6 @@ export function PullRefresh({
 
     const settle = () => {
       gesture = undefined;
-      detachMove();
       cancelFrame();
       clearTimeout(timer);
       const motion = document.documentElement.dataset.motion;
@@ -140,30 +152,33 @@ export function PullRefresh({
     const reset = () => {
       refreshId++;
       gesture = undefined;
-      detachMove();
       cancelFrame();
       clearTimeout(timer);
+      clearClickBlock();
       syncState(0, "idle");
     };
     const cancel = () => {
-      detachMove();
+      const wasCaptured = Boolean(gesture?.captured);
       if (phase === "refreshing") return;
       if (phase === "pulling") settle();
       else {
         gesture = undefined;
         cancelFrame();
+        if (wasCaptured && content.current) {
+          content.current.dataset.pulling = String(!latest.current.active);
+        }
       }
     };
     cancelPull.current = cancel;
     resetPull.current = reset;
 
     const move = (event: TouchEvent) => {
-      if (!gesture) return detachMove();
+      if (!gesture) return;
       if (
         !latest.current.active ||
         !latest.current.enabled ||
         event.touches.length !== 1 ||
-        element.scrollTop > 1
+        element.scrollTop > 0
       )
         return cancel();
       const touch = event.touches[0];
@@ -171,13 +186,14 @@ export function PullRefresh({
       const dy = touch.clientY - gesture.y,
         dx = Math.abs(touch.clientX - gesture.x);
       if (!gesture.captured) {
-        if (dy < -4 || dx > Math.max(10, dy)) return cancel();
-        if (dy < 12) return;
+        if (dy < -4 || dx > Math.max(8, dy * 0.75)) return cancel();
+        if (dy < 6) return;
         if (!event.cancelable) return cancel();
         gesture.captured = true;
+        if (content.current) content.current.dataset.pulling = "true";
       }
       if (event.cancelable) event.preventDefault();
-      gesture.distance = 96 * (1 - Math.exp(-Math.max(0, dy - 12) / 160));
+      gesture.distance = 96 * (1 - Math.exp(-Math.max(0, dy - 6) / 160));
       if (frame === undefined)
         frame = requestAnimationFrame(() => {
           frame = undefined;
@@ -186,16 +202,16 @@ export function PullRefresh({
     };
 
     const start = (event: TouchEvent) => {
+      clearClickBlock();
       if (phase === "refreshing") return;
       if (gesture || phase === "pulling") settle();
       gesture = undefined;
-      detachMove();
       if (
         !phone.matches ||
         !latest.current.active ||
         !latest.current.enabled ||
         event.touches.length !== 1 ||
-        element.scrollTop > 1
+        element.scrollTop > 0
       )
         return;
       const target = event.target instanceof Element ? event.target : null;
@@ -205,8 +221,11 @@ export function PullRefresh({
         )
       )
         return;
-      clearTimeout(timer);
-      syncState(0, "idle");
+      if (phase !== "idle") {
+        clearTimeout(timer);
+        timer = undefined;
+        syncState(0, "idle");
+      }
       const touch = event.touches[0];
       gesture = {
         id: touch.identifier,
@@ -215,21 +234,25 @@ export function PullRefresh({
         distance: 0,
         captured: false,
       };
-      moveAttached = true;
-      element.addEventListener("touchmove", move, { passive: false });
     };
 
     const end = () => {
-      detachMove();
       if (!gesture) return;
+      const captured = gesture.captured;
       const ready =
-        gesture.captured &&
+        captured &&
         gesture.distance >= threshold &&
         latest.current.active &&
         latest.current.enabled;
       gesture = undefined;
       cancelFrame();
-      if (!ready && phase !== "pulling") return;
+      if (captured) armClickBlock();
+      if (!ready && phase !== "pulling") {
+        if (captured && content.current) {
+          content.current.dataset.pulling = String(!latest.current.active);
+        }
+        return;
+      }
       if (!ready) return settle();
       const id = ++refreshId;
       syncState(54, "refreshing");
@@ -245,19 +268,23 @@ export function PullRefresh({
       if (document.hidden) cancel();
     };
     element.addEventListener("touchstart", start, { passive: true });
+    element.addEventListener("touchmove", move, { passive: false });
     element.addEventListener("touchend", end, { passive: true });
     element.addEventListener("touchcancel", cancel, { passive: true });
+    element.addEventListener("click", blockClick, true);
     window.addEventListener("blur", cancel);
     window.addEventListener("resize", cancel);
     document.addEventListener("visibilitychange", visibility);
     return () => {
       disposed = true;
-      detachMove();
       cancelFrame();
       clearTimeout(timer);
+      clearClickBlock();
       element.removeEventListener("touchstart", start);
+      element.removeEventListener("touchmove", move);
       element.removeEventListener("touchend", end);
       element.removeEventListener("touchcancel", cancel);
+      element.removeEventListener("click", blockClick, true);
       window.removeEventListener("blur", cancel);
       window.removeEventListener("resize", cancel);
       document.removeEventListener("visibilitychange", visibility);

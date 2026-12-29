@@ -829,3 +829,156 @@ it("returns invalidPasswordFormat for overlong or whitespace-only password chang
   expect(overlong.status).toBe(400);
   expect(overlong.data.error).toBe("invalidPasswordFormat");
 });
+
+it("resolves warm sessions without directory reads or writes and persists expiry", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { login, call, stores } = harness();
+  const { cookie } = await login();
+  const status = () => call("status", undefined, cookie);
+  const { sessionExpires } = (await status()).data;
+  const storage = stores.get("directory")!;
+  const get = vi.spyOn(storage, "get");
+  const put = vi.spyOn(storage, "put");
+  vi.setSystemTime(Date.now() + 299999);
+  expect((await status()).data.authenticated).toBe(true);
+  expect(get).not.toHaveBeenCalled();
+  expect(put).not.toHaveBeenCalled();
+  vi.setSystemTime(Date.now() + 1);
+  expect((await status()).data.authenticated).toBe(true);
+  expect(put).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(sessionExpires);
+  expect((await status()).data.authenticated).toBe(false);
+  expect(put).toHaveBeenCalledTimes(2);
+  expect(storage.data.get("directory")).toMatchObject({
+    members: [{ sessions: [] }],
+  });
+});
+
+it("reloads after failed directory writes and checks the configured owner on warm reads", async () => {
+  const { login, call, stores, env } = harness();
+  const { cookie } = await login();
+  const storage = stores.get("directory")!;
+  const get = vi.spyOn(storage, "get");
+  vi.spyOn(storage, "put").mockRejectedValueOnce(new Error("write failed"));
+  expect((await call("auth/logout", {}, cookie)).status).toBe(500);
+  expect((await call("status", undefined, cookie)).data.authenticated).toBe(
+    true,
+  );
+  expect(get).toHaveBeenCalledTimes(1);
+  env.OWNER_EMAIL = memberEmail;
+  expect(await call("status", undefined, cookie)).toMatchObject({
+    status: 503,
+    data: { error: "serverConfigRequired" },
+  });
+});
+
+const localSaved = { schema: 1, courses: [], scenarios: {} };
+
+it("syncs lean local workspaces across sessions and serializes competing revisions", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { login, call, stores } = harness();
+  const { cookie, user } = await login();
+  vi.setSystemTime(Date.now() + 30000);
+  const second = await login();
+  const read = () =>
+    call("workspace", undefined, second.cookie, {
+      "X-Workspace-User": user.id,
+    });
+  expect((await read()).data).toMatchObject({
+    revision: 0,
+    status: { user, workspaceRevision: 0 },
+  });
+  const appearance = {
+    theme: "dark",
+    motion: "reduce",
+    gradeOrder: "letter",
+    courseDensity: "compact",
+    courseLayout: "list",
+  };
+  const metadata = {
+    one: {
+      account: "unused",
+      fetched: 1,
+      fingerprint: "f",
+      payload: { text: "x".repeat(10000) },
+    },
+  };
+  const write = await call(
+    "workspace",
+    {
+      baseRevision: 0,
+      saved: { ...localSaved, metadata },
+      appearance: { ...appearance, extra: true },
+    },
+    cookie,
+  );
+  expect(write.data).toEqual({ ok: true, revision: 1, updatedAt: Date.now() });
+  const storage = stores.get("user:" + user.id)!;
+  const get = vi.spyOn(storage, "get");
+  expect((await call("status", undefined, cookie)).data.workspaceRevision).toBe(
+    1,
+  );
+  expect(get).not.toHaveBeenCalledWith("workspace-sync");
+  expect((await read()).data).toEqual({
+    revision: 1,
+    updatedAt: write.data.updatedAt,
+    saved: localSaved,
+    appearance,
+    status: expect.objectContaining({
+      authenticated: true,
+      user,
+      workspaceRevision: 1,
+    }),
+  });
+  const writes = await Promise.all(
+    [cookie, second.cookie].map((session, i) =>
+      call(
+        "workspace",
+        {
+          baseRevision: 1,
+          saved: { ...localSaved, hiddenSchoology: [String(i)] },
+          appearance: { motion: "invalid", theme: "light" },
+        },
+        session,
+      ),
+    ),
+  );
+  const winner = writes.findIndex((r) => r.status === 200);
+  expect(winner).toBeGreaterThanOrEqual(0);
+  expect(writes[1 - winner]).toMatchObject({
+    status: 409,
+    data: { error: "workspaceConflict", revision: 2 },
+  });
+  const latest = (await read()).data;
+  expect(latest.saved.hiddenSchoology).toEqual([String(winner)]);
+  expect(latest.appearance).toEqual({ theme: "light" });
+});
+
+it("validates workspace inputs and the local account boundary before writing", async () => {
+  const { login, call } = harness();
+  const { cookie } = await login();
+  const write = (body: object) =>
+    call("workspace", { saved: localSaved, ...body }, cookie);
+  for (const bad of [
+    { saved: { schema: 1 } },
+    { appearance: [] },
+    { appearance: 1 },
+    ...[-1, 0.5, Number.MAX_SAFE_INTEGER + 1, null, "0"].map(
+      (baseRevision) => ({ baseRevision }),
+    ),
+  ])
+    expect(await write(bad)).toMatchObject({
+      status: 400,
+      data: { error: "invalidRequest" },
+    });
+  expect(
+    await write({ saved: { ...localSaved, account: "other" } }),
+  ).toMatchObject({
+    status: 409,
+    data: { error: "workspaceAccountMismatch" },
+  });
+  expect((await write({ extra: "x".repeat(2 * 1024 * 1024) })).status).toBe(
+    413,
+  );
+  expect((await write({ appearance: null })).data.revision).toBe(1);
+});

@@ -37,6 +37,8 @@ async function test(width, role, route, gpa, interrupt) {
         admin: owner,
       },
     };
+  let workspaceRevision = 0;
+  let workspaceSaved = undefined;
   const portal = { connected: false, needsReconnect: false, selected: [] };
   const status = () => ({
     authenticated: true,
@@ -46,6 +48,7 @@ async function test(width, role, route, gpa, interrupt) {
     connected: linked,
     account: linked ? "sample-student" : undefined,
     revision: linked ? 1 : 0,
+    workspaceRevision,
     portals: { campus: portal, ...(owner ? { carmen: portal } : {}) },
   });
   const payloads = ["100", "101"].map((id) => ({
@@ -99,6 +102,17 @@ async function test(width, role, route, gpa, interrupt) {
       case "scan/commit":
         linked = true;
         return send({ ok: true, revision: 1 });
+      case "workspace":
+        if (r.request().method() === "POST") {
+          workspaceRevision++;
+          workspaceSaved = b?.saved;
+          return send({ ok: true, revision: workspaceRevision, updatedAt: Date.now() });
+        }
+        return send({
+          revision: workspaceRevision,
+          ...(workspaceSaved ? { saved: workspaceSaved } : {}),
+          status: status(),
+        });
       default:
         errors.push(path);
         return r.fulfill({ status: 404, json: { error: "notFound" } });

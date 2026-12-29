@@ -19,7 +19,6 @@ import {
   MigrationError,
   decryptMigrationBackup,
   type MigrationPayload,
-  type MigrationAppearance,
   type MigrationCredentialsBackup,
 } from "../shared/migration";
 import {
@@ -28,7 +27,9 @@ import {
   RequestError,
   type ImportBackupResponse,
   type UserFeatures,
+  type SyncedAppearance,
 } from "./api";
+import { applyRemoteAppearance, validatedAppearance } from "./workspace-sync";
 import type { useAppearance } from "./Appearance";
 import { isSchoology, type SavedState } from "./core/model";
 
@@ -95,39 +96,6 @@ function sanitizeSavedState(
   };
 }
 
-function applyAppearance(
-  raw: MigrationAppearance | undefined,
-  appearance: ReturnType<typeof useAppearance>,
-): boolean {
-  if (!raw) return false;
-  let changed = false;
-  if (raw.theme === "system" || raw.theme === "light" || raw.theme === "dark") {
-    appearance.setTheme(raw.theme);
-    changed = true;
-  }
-  if (
-    raw.motion === "system" ||
-    raw.motion === "reduce" ||
-    raw.motion === "full"
-  ) {
-    appearance.setMotion(raw.motion);
-    changed = true;
-  }
-  if (raw.gradeOrder === "percent" || raw.gradeOrder === "letter") {
-    appearance.setGradeOrder(raw.gradeOrder);
-    changed = true;
-  }
-  if (raw.courseDensity === "comfortable" || raw.courseDensity === "compact") {
-    appearance.setCourseDensity(raw.courseDensity);
-    changed = true;
-  }
-  if (raw.courseLayout === "grid" || raw.courseLayout === "list") {
-    appearance.setCourseLayout(raw.courseLayout);
-    changed = true;
-  }
-  return changed;
-}
-
 interface RestoreOptions {
   features: UserFeatures;
   appearance: ReturnType<typeof useAppearance>;
@@ -139,6 +107,7 @@ interface RestoreOptions {
     response: ImportBackupResponse | undefined,
     importedAccount?: string,
     expectedGeneration?: number,
+    importedAppearance?: SyncedAppearance,
   ) => Promise<void>;
 }
 
@@ -314,18 +283,17 @@ export async function restoreBackup(
     });
   }
 
+  const preferences = validatedAppearance(payload.local?.appearance ?? {});
   await onImported(
     sanitized,
     response,
     resolvedAccount ? undefined : backupAccount,
     expectedGeneration,
+    preferences,
   );
 
-  const appearanceRestored = applyAppearance(
-    payload.local?.appearance,
-    appearance,
-  );
-  if (appearanceRestored) {
+  applyRemoteAppearance(preferences, appearance);
+  if (Object.keys(preferences).length) {
     rows.push({
       tone: "ok",
       text: "Theme, grade order, and layout preferences restored.",

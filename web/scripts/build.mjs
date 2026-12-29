@@ -57,7 +57,7 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
   if (request.mode === "navigate" && ["/","/index.html"].includes(url.pathname)) {
-    event.respondWith(fetch(request).catch(async () => (await caches.open(name)).match("/")));
+    event.respondWith((async () => (await (await caches.open(name)).match("/")) || fetch(request))());
   } else if (files.includes(url.pathname) || url.pathname.startsWith("/assets/")) {
     event.respondWith((async () => {
       const cached = await (await caches.open(name)).match(url.pathname);

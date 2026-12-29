@@ -41,6 +41,7 @@ export type WorkspaceData = {
   generation: number;
 };
 export type RefreshContextData = WorkspaceData & {
+  workspaceRevision: number;
   pending: Pending | undefined;
   refreshRetry: RefreshRetry | undefined;
   metadataSummary: MetadataSummary | undefined;
@@ -201,6 +202,7 @@ export async function refreshContext(
     rawSaved,
     rawReceipt,
     stored,
+    revision,
     rawPending,
     rawRetry,
     storedIndex,
@@ -211,6 +213,7 @@ export async function refreshContext(
       BrowserAccess | undefined
     >,
     tx.store.get(scoped("generation", userId)),
+    tx.store.get(scoped("workspace-revision", userId)),
     tx.store.get(scoped("pending", userId)) as Promise<Pending | undefined>,
     tx.store.get(scoped("refresh-retry", userId)) as Promise<
       RefreshRetry | undefined
@@ -251,12 +254,48 @@ export async function refreshContext(
         ? rawReceipt.expires
         : undefined,
     generation: currentGeneration(stored),
+    workspaceRevision: currentGeneration(revision),
     pending: resolvedPending,
     refreshRetry: rawRetry,
     metadataSummary,
     importedAccount,
   };
 }
+export async function recordWorkspaceRevision(
+  userId: string,
+  revision: number,
+  expectedGeneration: number,
+  merge: (state: SavedState) => SavedState | undefined,
+) {
+  const tx = (await db()).transaction("state", "readwrite");
+  const key = scoped("workspace-revision", userId);
+  const [stored, access, active, previous] = await Promise.all([
+    tx.store.get(scoped("generation", userId)),
+    tx.store.get(scoped("access", userId)),
+    tx.store.get(scoped("active", userId)),
+    tx.store.get(key),
+  ]);
+  let saved: SavedState | undefined;
+  if (
+    currentGeneration(stored) === expectedGeneration &&
+    !access?.locked &&
+    (!access || access.userId === userId) &&
+    revision > currentGeneration(previous)
+  ) {
+    const current = restoreCourseList(active ?? emptyState());
+    const next = merge(current);
+    if (next && (!access?.account || access.account === next.account)) {
+      saved =
+        next === current
+          ? current
+          : await writeSnapshot(userId, tx.store, next, active);
+      await tx.store.put(revision, key);
+    }
+  }
+  await tx.done;
+  return saved;
+}
+
 export async function save(
   s: SavedState,
   options?: {
@@ -877,6 +916,7 @@ export async function clear(resetId?: string, userId = currentUser()) {
   const storedGen = await tx.store.get(scoped("generation", userId));
   const keys = [
     "active",
+    "workspace-revision",
     metadataKey,
     metadataIndexKey,
     "pending",

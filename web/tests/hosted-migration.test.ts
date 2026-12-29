@@ -527,3 +527,46 @@ it("rejects duplicate course or assignment IDs and malformed scenarios or GPA in
     ).rejects.toMatchObject({ code: "invalidBackupFile" });
   }
 });
+
+it.each(["import", "scan"])(
+  "clears a local workspace on first Schoology %s and keeps it on same-account reimport",
+  async (method) => {
+    const { login, call, stores } = harness();
+    const { cookie, user } = await login();
+    const saved = { schema: 1, courses: [], scenarios: {} };
+    const schoology = {
+      key: "alpha",
+      secret: "secret-a",
+      account: "student-alpha",
+    };
+    const restore = () => call("account/import-backup", { schoology }, cookie);
+    expect((await call("workspace", { saved }, cookie)).data.revision).toBe(1);
+    if (method === "import") {
+      expect((await restore()).data.schoology.status).toBe("connected");
+    } else {
+      const start = await call(
+        "scan/start",
+        { ...schoology, includeRoots: true, prefetchMetadata: true },
+        cookie,
+      );
+      expect(
+        (await call("scan/commit", { scan: start.data.scan }, cookie)).status,
+      ).toBe(200);
+    }
+    expect(stores.get("user:" + user.id)!.data.has("workspace-sync")).toBe(
+      false,
+    );
+    expect(
+      (await call("status", undefined, cookie)).data.workspaceRevision,
+    ).toBe(0);
+    const bound = { ...saved, account: schoology.account };
+    expect(
+      (await call("workspace", { saved: bound, baseRevision: 0 }, cookie)).data
+        .revision,
+    ).toBe(1);
+    expect((await restore()).data.schoology.keptExisting).toBe(true);
+    expect((await call("workspace", undefined, cookie)).data.saved).toEqual(
+      bound,
+    );
+  },
+);
