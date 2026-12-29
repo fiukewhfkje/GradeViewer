@@ -192,7 +192,9 @@ async function main() {
       (await page.getByText("CarmenCanvas").count()) >= 1,
       "Owner should see CarmenCanvas in Finish setup",
     );
-    await page.getByRole("button", { name: "View my grades" }).click();
+    await page.getByRole("button", { name: "Go to Settings" }).click();
+
+    await page.getByLabel("Schoology API key").waitFor();
 
     // 3. Owner Settings + dedicated Host Admin view + Invite friend
     await page.getByRole("button", { name: "Settings" }).click();
@@ -365,6 +367,8 @@ async function main() {
       .getByRole("button", { name: /AP Calculus BC.*A.*94\.5%/ })
       .waitFor({ timeout: 10000 });
     await shot(friendPage, "08-migration-imported-grades.png");
+    await friendPage.reload({ waitUntil: "networkidle" });
+    await friendPage.getByRole("main").getByRole("button", { name: /AP Calculus BC/ }).waitFor({ timeout: 3000 });
     assert.equal(
       await friendPage.evaluate(() => document.documentElement.dataset.theme),
       "dark",

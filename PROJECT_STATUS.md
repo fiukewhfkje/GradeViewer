@@ -1,5 +1,11 @@
 # Project status
 
+## Hosted onboarding and primary address · December 29, 2026
+
+Skip ends in Settings, GPA can be enabled later, and imported courses remain visible after reload for the same authenticated user without a connected provider. Compact transitions are shorter. Local checks passed 287 unit tests, hosted Chromium E2E and 64 synthetic onboarding combinations (run `node tests/onboarding.mjs` from web after building). A disposable alt deployment rehearsed rollback and both personal exit routes. Real district sign-ins, historical data on the owner's device and physical phone performance still need confirmation.
+
+Use the primary/ Worker on the migration branch to preserve the personal vault and route to the existing hosted service. The older v2 replacement would remove the personal vault and create separate hosted storage. Keep both services and avoid deploying the personal branch over the primary address.
+
 ## Single-URL auth & staged primary URL cutover on `hosted` · December 29, 2026
 
 Simplified hosted authentication and staged the cutover to replace `https://gradeviewer.fiukewhfkje.workers.dev` (dropping `-hosted`) without touching live `gradeviewer` or `main`:

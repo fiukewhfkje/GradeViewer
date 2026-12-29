@@ -262,6 +262,7 @@ function Workspace({
         if (saved === "1") return "seen";
         if (
           saved === "open" ||
+          saved === "import" ||
           saved === "carmen" ||
           saved === "courses" ||
           saved === "appearance" ||
@@ -785,6 +786,10 @@ function Workspace({
               }
           if (await publishVerified(s, generation, current, false)) {
             setError(undefined);
+            if (!s.account && !stateRef.current.account && hasSavedGrades(stateRef.current)) {
+              setFresh(true);
+              return;
+            }
             setSelected(undefined);
             setPeriod(undefined);
             dismissScoreDialog();
@@ -2250,7 +2255,7 @@ function Workspace({
     const compact = matchMedia(compactQuery).matches;
     const from = compact
       ? horizontal
-        ? `translate3d(${returning ? -14 : 28}%, 0, 0)`
+        ? `translate3d(${returning ? -10 : 18}%, 0, 0)`
         : "translate3d(0, 6px, 0)"
       : horizontal
         ? `translate3d(${returning ? -18 : 22}px, 0, 0)`
@@ -2265,7 +2270,7 @@ function Workspace({
             { opacity: 1, transform: "translate3d(0, 0, 0)" },
           ],
       compact
-        ? { duration: horizontal ? 250 : 160, easing: iosEase }
+        ? { duration: horizontal ? 190 : 110, easing: iosEase }
         : { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
     );
     const cleanup = () => {
@@ -2504,16 +2509,16 @@ function Workspace({
       busy={busy}
       connect={async (credentials) => {
         await refresh(credentials);
-        if (setupOpen) advanceSetup("courses");
+        if (setupOpen) advanceSetup(stateRef.current.courses.length ? "courses" : "appearance");
         else setTab("grades");
       }}
       disconnect={disconnect}
       retainsCarmen={!!features?.carmen && !!status?.portals?.carmen?.connected}
     />
   );
-  function finishSetup(forceGrades = false) {
+  function finishSetup() {
     setSetup("seen");
-    const showGrades = forceGrades || status?.connected || stateRef.current.courses.length > 0;
+    const showGrades = status?.connected || stateRef.current.courses.length > 0;
     setTab(showGrades ? "grades" : "profile");
     nextFocus.current = showGrades ? "h1" : "#connections-heading";
   }
@@ -2555,7 +2560,12 @@ function Workspace({
       setRetryingStatus(false);
     }
   }
-  const refreshStrip = showRetry &&
+  const refreshStrip = showRetry && status?.authenticated && !status.connected && hasSavedGrades(state) ? (
+    <div className="refresh-status" role="status">
+      <span>Showing imported grades. Connect for live updates.</span>
+      <button onClick={() => setTab("profile")}>Connect grades</button>
+    </div>
+  ) : showRetry &&
     (offline || (error && error.tone !== "cooldown") || retryingStatus) && (
       <div
         className={offline ? "refresh-status offline" : "refresh-status"}
@@ -2718,7 +2728,7 @@ function Workspace({
         await refresh(undefined, true, "carmen");
         if (setupStage === "carmen" && stateRef.current.account) {
           await switchLms(true);
-          advanceSetup("courses");
+          advanceSetup("appearance");
         }
       }}
     >
@@ -3198,6 +3208,14 @@ function Workspace({
                         </div>
                       </div>
                     </>
+                  ) : !status?.connected && status?.authenticated && !busy && !hasSavedGrades(state) ? (
+                    <div className="gate">
+                      <h2>No grades yet</h2>
+                      <p>Connect a grade source or import a personal backup in Settings.</p>
+                      <button className="primary" onClick={() => setTab("profile")}>
+                        Open Settings
+                      </button>
+                    </div>
                   ) : !gradesReady ? (
                     busy ? (
                       <div className="gate" role="status">
@@ -3499,7 +3517,8 @@ function Workspace({
         <SetupGuide
           stage={setupStage}
           busy={busy}
-          hasGrades={state.courses.length > 0}
+          hasGrades={schoologyConnected && state.courses.length > 0 && !usingCarmen}
+          connected={!!status?.connected}
           connection={features?.schoology && schoologyForm}
           allowDublinGpa={!!features?.dublinGpa && !usingCarmen}
           importStep={
@@ -3508,7 +3527,7 @@ function Workspace({
                 features={features}
                 appearance={appearance}
                 onImported={handleBackupImported}
-                onDone={() => finishSetup(true)}
+                onDone={finishSetup}
                 onBack={() => advanceSetup("open")}
               />
             ) : undefined
