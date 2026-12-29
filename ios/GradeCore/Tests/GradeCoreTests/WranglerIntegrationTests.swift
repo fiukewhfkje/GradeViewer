@@ -182,6 +182,12 @@ final class WranglerIntegrationTests: XCTestCase {
         XCTAssertEqual(store.saved.primaryLms, .schoology)
         let appearance = try await repository.loadAppearance(userId: id)
         XCTAssertEqual(appearance, .init(theme: .dark, gradeOrder: .letter, courseDensity: .compact))
+        await store.flushWorkspaceSync()
+        let synced = try await friend.fetchWorkspace(expectedUserId: id)
+        XCTAssertEqual(synced.revision, 1)
+        XCTAssertEqual(synced.saved?.courses.map(\.id), [course.id])
+        XCTAssertEqual(synced.saved?.courses.first?.history, course.history)
+        XCTAssertEqual(synced.appearance?.theme, "dark")
     }
 
     private func checkAccountSecurity(

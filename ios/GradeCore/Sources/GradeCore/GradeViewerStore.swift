@@ -776,6 +776,10 @@ public final class GradeViewerStore {
         }
     }
 
+    public func flushWorkspaceSync() async {
+        await workspacePushTask?.value
+    }
+
     private func pushWorkspace(epoch: Int) async {
         let write = pendingWrite
         await write?.value
