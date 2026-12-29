@@ -453,7 +453,37 @@ it("disables admin completely unless ADMIN_ENABLED=1 and enforces ALLOWED_ORIGIN
   });
 });
 
-it("supports OWNER_PASSWORD bootstrap, single-use invite links bound to email, password login, change, and reset links without email delivery", async () => {
+it("protects owner bootstrap and routes unconfigured owners to email codes", async () => {
+  const { call, env } = harness();
+  const email = ownerEmail;
+  expect((await call("auth/check-email", { email })).data.step).toBe(
+    "emailCode",
+  );
+  env.DEV_AUTH_MODE = undefined;
+  expect((await call("auth/check-email", { email })).data.step).toBe(
+    "password",
+  );
+  expect(
+    await call("auth/set-password", {
+      email,
+      password: "unauthorized-password",
+    }),
+  ).toMatchObject({ status: 409, data: { error: "passwordAlreadySet" } });
+  for (const path of ["auth/check-email", "auth/set-password"]) {
+    expect(await call(path, { email: "bad" })).toMatchObject({
+      status: 400,
+      data: { error: "invalidEmail" },
+    });
+    expect(
+      await call(path, {
+        email: "unknown@example.test",
+        password: "example-password",
+      }),
+    ).toMatchObject({ status: 403, data: { error: "inviteRequired" } });
+  }
+});
+
+it("supports owner bootstrap, member setup, password change and reset without email delivery", async () => {
   const friendEmail = "friend@example.test";
   const h = harness({
     DEV_AUTH_MODE: undefined,
@@ -489,53 +519,41 @@ it("supports OWNER_PASSWORD bootstrap, single-use invite links bound to email, p
   expect(ownerLogin.data.user.role).toBe("owner");
   expect(ownerLogin.cookie).toContain("__Host-gradeviewer-hosted=");
 
-  // Owner invites friend -> receives single-use inviteToken bound to friend's email
-  const invited = await h.call(
-    "admin/users/invite",
-    { email: friendEmail },
-    ownerLogin.cookie,
-  );
+  const email = friendEmail;
+  const admin = (action: string, body: object) =>
+    h.call("admin/users/" + action, body, ownerLogin.cookie);
+  const invited = await admin("invite", { email });
   expect(invited.status).toBe(200);
-  expect(typeof invited.data.inviteToken).toBe("string");
+  expect(Object.keys(invited.data).sort()).toEqual(["ok", "user"]);
   expect(invited.data.user.hasPassword).toBe(false);
-  expect(invited.data.user.inviteExpiresAt).toBeGreaterThan(Date.now());
-  const inviteToken = invited.data.inviteToken as string;
-
-  // Friend cannot log in with password before redeeming invite link
-  const beforeAccept = await h.call("auth/login", {
-    email: friendEmail,
-    password: "friend-password-1234",
+  const userId = invited.data.user.id;
+  const check = async () =>
+    (await h.call("auth/check-email", { email: email.toUpperCase() })).data;
+  expect(await check()).toEqual({
+    ok: true,
+    email,
+    step: "setPassword",
+    mode: "setup",
   });
-  expect(beforeAccept.status).toBe(401);
-  expect(beforeAccept.data.error).toBe("inviteLinkRequired");
-
-  // Inspecting invite link returns bound email & activate mode
-  const inspect = await h.call("auth/invite/inspect", { token: inviteToken });
-  expect(inspect.status).toBe(200);
-  expect(inspect.data.email).toBe(friendEmail);
-  expect(inspect.data.mode).toBe("activate");
-
-  // Short password rejected on accept (link stays valid)
-  const shortPw = await h.call("auth/invite/accept", {
-    token: inviteToken,
-    password: "short",
+  const credentials = { email, password: "friend-secure-password-1" };
+  expect(await h.call("auth/login", credentials)).toMatchObject({
+    status: 409,
+    data: { error: "passwordSetupRequired" },
   });
-  expect(shortPw.status).toBe(400);
-  expect(shortPw.data.error).toBe("passwordTooShort");
-
-  // Valid password redeems invite atomically and signs friend in
-  const accepted = await h.call("auth/invite/accept", {
-    token: inviteToken,
-    password: "friend-secure-password-1",
-  });
-  expect(accepted.status).toBe(200);
-  expect(accepted.data.user.email).toBe(friendEmail);
-  expect(accepted.data.user.role).toBe("member");
-
-  // Reusing the same invite link fails immediately (single-use)
-  const reuse = await h.call("auth/invite/inspect", { token: inviteToken });
-  expect(reuse.status).toBe(404);
-  expect(reuse.data.error).toBe("invalidInviteLink");
+  for (const password of ["short", "x".repeat(257)])
+    expect(
+      await h.call("auth/set-password", { email, password }),
+    ).toMatchObject({ status: 400, data: { error: "invalidPasswordFormat" } });
+  const attempts = await Promise.all([
+    h.call("auth/set-password", credentials),
+    h.call("auth/set-password", credentials),
+  ]);
+  const accepted = attempts.find((r) => r.status === 200)!;
+  expect(accepted.cookie).toContain("__Host-gradeviewer-hosted=");
+  expect(attempts.find((r) => r.status === 409)?.data.error).toBe(
+    "passwordAlreadySet",
+  );
+  expect(await check()).toEqual({ ok: true, email, step: "password" });
 
   // Friend can sign in on a second device with email + password
   const secondDevice = await h.call("auth/login", {
@@ -554,45 +572,51 @@ it("supports OWNER_PASSWORD bootstrap, single-use invite links bound to email, p
     secondDevice.cookie,
   );
   expect(changed.status).toBe(200);
-  expect((await h.call("status", undefined, accepted.cookie)).data.authenticated).toBe(false);
-  expect((await h.call("status", undefined, secondDevice.cookie)).data.authenticated).toBe(true);
-
-  // Owner issues a single-use password reset link -> resets password & signs out old sessions
-  const resetLink = await h.call(
-    "admin/users/invite-link",
-    { userId: invited.data.user.id },
-    ownerLogin.cookie,
-  );
-  expect(resetLink.status).toBe(200);
-  const resetInspect = await h.call("auth/invite/inspect", {
-    token: resetLink.data.inviteToken,
-  });
-  expect(resetInspect.status).toBe(200);
-  expect(resetInspect.data.mode).toBe("reset");
-
-  const resetDone = await h.call("auth/invite/accept", {
-    token: resetLink.data.inviteToken,
-    password: "friend-reset-password-3",
-  });
-  expect(resetDone.status).toBe(200);
-  expect((await h.call("status", undefined, secondDevice.cookie)).data.authenticated).toBe(false);
-  expect((await h.call("status", undefined, resetDone.cookie)).data.authenticated).toBe(true);
-
-  // Revoking a user cancels any unused invite link
-  const anotherLink = await h.call(
-    "admin/users/invite-link",
-    { userId: invited.data.user.id },
-    ownerLogin.cookie,
-  );
-  expect(anotherLink.status).toBe(200);
-  await h.call(
-    "admin/users/update",
-    { userId: invited.data.user.id, approved: false },
-    ownerLogin.cookie,
-  );
   expect(
-    (await h.call("auth/invite/inspect", { token: anotherLink.data.inviteToken })).status,
-  ).toBe(404);
+    (await h.call("status", undefined, accepted.cookie)).data.authenticated,
+  ).toBe(false);
+  expect(
+    (await h.call("status", undefined, secondDevice.cookie)).data.authenticated,
+  ).toBe(true);
+
+  expect(
+    await admin("allow-reset", { userId: ownerLogin.data.user.id }),
+  ).toMatchObject({ status: 400, data: { error: "ownerCannotReset" } });
+  expect(await admin("allow-reset", { userId })).toMatchObject({
+    status: 200,
+    data: { user: { passwordResetAllowed: true } },
+  });
+  expect(
+    (await h.call("status", undefined, secondDevice.cookie)).data.authenticated,
+  ).toBe(false);
+  expect(await check()).toEqual({
+    ok: true,
+    email,
+    step: "setPassword",
+    mode: "reset",
+  });
+  const old = { email, password: "friend-updated-password-2" };
+  expect(await h.call("auth/login", old)).toMatchObject({
+    status: 409,
+    data: { error: "passwordSetupRequired" },
+  });
+  const next = { email, password: "friend-reset-password-3" };
+  const reset = await h.call("auth/set-password", next);
+  expect(
+    (await h.call("status", undefined, reset.cookie)).data.authenticated,
+  ).toBe(true);
+  expect((await h.call("auth/login", old)).status).toBe(401);
+  expect((await h.call("auth/login", next)).status).toBe(200);
+  expect((await h.call("auth/set-password", next)).status).toBe(409);
+  await admin("allow-reset", { userId });
+  await admin("update", { userId, approved: false });
+  expect(await admin("allow-reset", { userId })).toMatchObject({
+    status: 409,
+    data: { error: "userNotApproved" },
+  });
+  expect((await h.call("auth/set-password", next)).status).toBe(403);
+  expect((await admin("invite", { email })).data.user.id).toBe(userId);
+  expect((await check()).step).toBe("password");
 });
 
 it("reserves the full runtime of concurrent leases and reconciles elapsed time", async () => {
@@ -647,38 +671,56 @@ it("consumes each owner reset once, even after a subsequent password change", as
   expect(await active(first.cookie)).toBe(false);
 });
 
-it("isolates invite throttling by trusted client address and expires failures", async () => {
+it("isolates email throttling by trusted client address and expires failures", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const { call, login } = harness();
   const { cookie } = await login();
-  const { data } = await call(
-    "admin/users/invite",
-    { email: memberEmail },
-    cookie,
-  );
-  const inspect = (ip: string, token = "invalid") =>
-    call("auth/invite/inspect", { token }, "", {
+  await call("admin/users/invite", { email: memberEmail }, cookie);
+  const inspect = (ip: string, email = "unknown@example.test") =>
+    call("auth/check-email", { email }, "", {
       "CF-Connecting-IP": ip,
       "X-GV-Client-IP": crypto.randomUUID(),
     });
   for (let i = 0; i < 30; i++)
-    expect((await inspect("2001:DB8::1")).status).toBe(404);
-  expect((await inspect("2001:db8::1", data.inviteToken)).status).toBe(429);
-  expect((await inspect("2001:db8::2", data.inviteToken)).status).toBe(200);
+    expect((await inspect("2001:DB8::1")).status).toBe(403);
+  expect((await inspect("2001:db8::1", memberEmail)).status).toBe(429);
+  expect((await inspect("2001:db8::2", memberEmail)).status).toBe(200);
   vi.setSystemTime(Date.now() + 900001);
-  expect((await inspect("2001:db8::1", data.inviteToken)).status).toBe(200);
+  expect((await inspect("2001:db8::1", memberEmail)).status).toBe(200);
 });
 
-it("evicts the oldest client when the invite failure map is full", async () => {
+it("evicts the oldest client when the email failure map is full", async () => {
   const { call } = harness();
   const fail = (client: number) =>
-    call("auth/invite/inspect", { token: "invalid" }, "", {
-      "CF-Connecting-IP": "192.0.2." + client,
-    });
+    call(
+      "auth/set-password",
+      { email: "unknown@example.test", password: "example-password" },
+      "",
+      {
+        "CF-Connecting-IP": "192.0.2." + client,
+      },
+    );
   for (let i = 0; i < 30; i++) await fail(1);
   expect((await fail(1)).status).toBe(429);
   for (let i = 2; i <= 128; i++) await fail(i);
   expect((await fail(1)).status).toBe(429);
   await fail(129);
-  expect((await fail(1)).status).toBe(404);
+  expect((await fail(1)).status).toBe(403);
+});
+
+it("locks password login for 15 minutes on the fifth failure", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const password = "owner-bootstrap-test";
+  const { call } = harness({ OWNER_PASSWORD: password });
+  const login = (value: string) =>
+    call("auth/login", { email: ownerEmail, password: value });
+  for (let i = 0; i < 4; i++) expect((await login("wrong")).status).toBe(401);
+  expect(await login("wrong")).toMatchObject({
+    status: 429,
+    data: { error: "loginLimited" },
+  });
+  vi.setSystemTime(Date.now() + 899999);
+  expect((await login(password)).status).toBe(429);
+  vi.setSystemTime(Date.now() + 1);
+  expect((await login(password)).status).toBe(200);
 });

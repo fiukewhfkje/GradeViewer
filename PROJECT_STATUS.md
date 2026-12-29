@@ -1,5 +1,11 @@
 # Project status
 
+## Single-URL auth & staged primary URL cutover (`hosted` + `ios`) · December 29, 2026
+
+Simplified hosted and native iOS authentication and staged the cutover to replace `https://gradeviewer.fiukewhfkje.workers.dev` (dropping `-hosted`) without touching live `gradeviewer` or `main`:
+- **Single-URL email-first auth (zero invite links):** Removed `#invite=` links, invite tokens, custom `gradeviewer://` URL scheme, and hash handling across both web and SwiftUI/GradeCore. Approved non-owner emails enter their email on the shared app URL (`POST /api/auth/check-email`) and set their own password directly on first sign-in (`POST /api/auth/set-password`). Owner accounts still require `OWNER_PASSWORD` / `OWNER_PASSWORD_RESET` secrets (never unauthenticated `set-password`). Host Admin approves emails with one tap and provides **Allow password reset** (`POST /api/admin/users/allow-reset`), immediately signing out older devices and letting the user choose a new password at the normal sign-in screen. Resend email-code support remains ready if a custom domain is added later.
+- **Staged primary URL cutover:** Added `web/wrangler.gradeviewer.jsonc` (`name: "gradeviewer"`, SQLite Durable Object migration `v1: CredentialVault` → `v2: Directory + UserVault, deleted CredentialVault`) and guarded `npm run cutover:primary` (`web/scripts/cutover-primary-url.mjs`, defaults to `--dry-run` and checks required secret names before `--confirm-replace-gradeviewer`).
+
 ## Native iOS app & audit hardening on `ios` branch · December 29, 2026
 
 Completed and audited the native Swift 6 / SwiftUI iOS client (`ios/GradeCore` + `ios/GradeViewer`) on branch `ios`, merged with the hardened `hosted` backend (`c363781`):

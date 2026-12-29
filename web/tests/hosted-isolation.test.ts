@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { harness } from "./hosted-harness";
 import {
   deriveUserRootKey,
@@ -273,4 +273,33 @@ it("gates live provider alarms after an admin disables a connected provider", as
   await vault.alarm();
   expect(await store.get("portal-campus")).toEqual(saved);
   expect(store.alarm).toBeNull();
+});
+
+it("invalidates only the reset member’s sessions, preserving the owner session", async () => {
+  const { call, pair, login } = harness();
+  const { owner, member } = await pair();
+  const email = member.user.email;
+  const target = { userId: member.user.id };
+  expect(
+    (await call("admin/users/allow-reset", target, member.cookie)).status,
+  ).toBe(403);
+  expect(
+    (await call("admin/users/allow-reset", target, owner.cookie)).status,
+  ).toBe(200);
+  const active = async (cookie: string) =>
+    (await call("status", undefined, cookie)).data.authenticated;
+  expect(await active(member.cookie)).toBe(false);
+  expect(await active(owner.cookie)).toBe(true);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 31000);
+  const duringReset = await login(email).finally(() => vi.useRealTimers());
+  expect(await active(duringReset.cookie)).toBe(true);
+  const reset = await call("auth/set-password", {
+    email,
+    password: "new-password-123",
+  });
+  expect(await active(duringReset.cookie)).toBe(false);
+  expect(reset.data.user.id).toBe(member.user.id);
+  expect(await active(reset.cookie)).toBe(true);
+  expect(await active(owner.cookie)).toBe(true);
 });

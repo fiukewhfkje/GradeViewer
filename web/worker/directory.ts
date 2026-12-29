@@ -2,11 +2,11 @@ import {
   MEMBER_DEFAULT_FEATURES,
   OWNER_DEFAULT_FEATURES,
   normalizeEmail,
-  type AdminInviteResponse,
+  type AdminUserResponse,
   type AdminOverview,
   type AdminUserSummary,
   type HostedUser,
-  type InviteInspectResponse,
+  type CheckEmailResponse,
   type UserFeatures,
 } from "../shared/contracts";
 import {
@@ -18,7 +18,7 @@ import {
   validPassword,
   type PasswordHash,
 } from "./crypto";
-import { sendLoginCode } from "./email";
+import { emailCodeEnabled, sendLoginCode } from "./email";
 import {
   cookieName,
   ensure,
@@ -30,12 +30,6 @@ import {
 } from "./http";
 import { ApiError } from "./provider";
 
-type InviteRecord = {
-  tokenHash: string;
-  expiresAt: number;
-  createdAt: number;
-  mode: "activate" | "reset";
-};
 type Member = {
   summary: AdminUserSummary;
   vaultSalt: string;
@@ -44,7 +38,6 @@ type Member = {
   otp?: { salt: string; digest: string; expires: number; attempts: number };
   password?: PasswordHash;
   lastPasswordReset?: string;
-  invite?: InviteRecord;
   loginFailures?: { count: number; lockedUntil?: number };
   deleting?: boolean;
 };
@@ -58,7 +51,7 @@ type State = {
   members: Member[];
   leases: Lease[];
   usage: ReturnType<typeof usage>;
-  inviteFailures?: Record<string, number[]>;
+  emailFailures?: Record<string, number[]>;
 };
 function utcMonth(time: number) {
   return new Date(time).toISOString().slice(0, 7);
@@ -67,7 +60,6 @@ function usage(month: string) {
   return { month, usedMs: 0, recoveries: 0, interactiveLogins: 0 };
 }
 const lifetime = 90 * 86400,
-  inviteLifetimeMs = 7 * 86400 * 1000,
   lockoutMs = 15 * 60 * 1000,
   leaseLimit = 360000;
 function member(email: string, owner = false): Member {
@@ -88,11 +80,7 @@ function member(email: string, owner = false): Member {
     requests: [],
   };
 }
-function summarizeMember(
-  m: Member,
-  now: number,
-  adminEnabled: boolean,
-): AdminUserSummary {
+function summarizeMember(m: Member, adminEnabled: boolean): AdminUserSummary {
   return {
     ...m.summary,
     features: {
@@ -100,8 +88,6 @@ function summarizeMember(
       admin: m.summary.role === "owner" && adminEnabled,
     },
     hasPassword: Boolean(m.password),
-    inviteExpiresAt:
-      m.invite && m.invite.expiresAt > now ? m.invite.expiresAt : undefined,
   };
 }
 function hosted(
@@ -118,7 +104,9 @@ function hosted(
     },
   };
 }
-function emailDeliveryMode(env: Env): AdminOverview["deployment"]["emailDelivery"] {
+function emailDeliveryMode(
+  env: Env,
+): AdminOverview["deployment"]["emailDelivery"] {
   if (env.RESEND_API_KEY && env.AUTH_FROM_EMAIL) return "resend";
   if (env.AUTH_EMAIL_WEBHOOK_URL) return "webhook";
   if (env.DEV_AUTH_MODE === "1") return "dev";
@@ -186,10 +174,10 @@ export class Directory {
       if (state.usage.month !== month) state.usage = usage(month);
       for (const m of state.members) {
         m.sessions = m.sessions.filter((s) => s.expires > now);
-        if (m.invite && m.invite.expiresAt <= now) delete m.invite;
+        if ("invite" in m) delete m.invite;
       }
-      if (Array.isArray(state.inviteFailures)) delete state.inviteFailures;
-      const failures = state.inviteFailures;
+      if ("inviteFailures" in state) delete state.inviteFailures;
+      const failures = state.emailFailures;
       if (failures) {
         for (const [key, times] of Object.entries(failures)) {
           const recent = times.filter((time) => time > now - lockoutMs);
@@ -296,7 +284,9 @@ export class Directory {
         state.leases.filter((l) => l.userId === target.summary.id).length >= 2
       )
         throw new ApiError(503, "portalBrowserBusy");
-      const active = state.leases.filter((l) => utcMonth(l.startedAt) === usage.month);
+      const active = state.leases.filter(
+        (l) => utcMonth(l.startedAt) === usage.month,
+      );
       if (usage.usedMs + (active.length + 1) * leaseLimit > limitMs)
         throw new ApiError(429, "portalBrowserMonthlyLimit");
       const leaseId = random();
@@ -315,7 +305,8 @@ export class Directory {
           typeof b.durationMs === "number" && Number.isFinite(b.durationMs),
         );
         state.leases = state.leases.filter((l) => l !== lease);
-        if (utcMonth(lease.startedAt) !== usage.month) return json({ ok: true });
+        if (utcMonth(lease.startedAt) !== usage.month)
+          return json({ ok: true });
         usage.usedMs += Math.min(
           leaseLimit,
           Math.max(1, Math.ceil(b.durationMs)),
@@ -340,17 +331,6 @@ export class Directory {
         cookie(token),
       );
     };
-    const issueInvite = async (m: Member, mode: "activate" | "reset") => {
-      const inviteToken = random();
-      const inviteExpiresAt = now + inviteLifetimeMs;
-      m.invite = {
-        tokenHash: await hash(inviteToken),
-        expiresAt: inviteExpiresAt,
-        createdAt: now,
-        mode,
-      };
-      return { inviteToken, inviteExpiresAt };
-    };
     const recordPasswordFailure = (m: Member) => {
       const count = (m.loginFailures?.count ?? 0) + 1;
       if (count >= 5) {
@@ -362,15 +342,16 @@ export class Directory {
       m.loginFailures = { count };
       return failure(new ApiError(401, "invalidPassword"));
     };
-    const findByInviteToken = async (rawToken: unknown) => {
+    if (path === "/api/auth/check-email" || path === "/api/auth/set-password") {
       const client = headers.get("X-GV-Client-IP") ?? "local";
-      const byClient = (state.inviteFailures ??= {});
+      const byClient = (state.emailFailures ??= {});
       const failures = byClient[client] ?? [];
-      const recordFailure = () => {
+      const reject = (status: number, code: string) => {
         delete byClient[client];
         const keys = Object.keys(byClient);
         if (keys.length >= 128) delete byClient[keys[0]];
         byClient[client] = [...failures, now];
+        return failure(new ApiError(status, code));
       };
       if (failures.length >= 30) {
         throw new ApiError(
@@ -379,28 +360,46 @@ export class Directory {
           Math.max(1, Math.ceil((failures[0] + lockoutMs - now) / 1000)),
         );
       }
-      if (
-        typeof rawToken !== "string" ||
-        rawToken.length < 20 ||
-        rawToken.length > 128
-      ) {
-        recordFailure();
-        return undefined;
-      }
-      const digest = await hash(rawToken);
-      for (const m of members) {
+      const email = normalizeEmail(b.email);
+      if (!email) return reject(400, "invalidEmail");
+      const m = members.find((x) => x.summary.email === email);
+      if (path === "/api/auth/set-password") {
+        if (!validPassword(b.password))
+          return reject(400, "invalidPasswordFormat");
+        if (!m?.summary.approved || m.deleting)
+          return reject(403, "inviteRequired");
         if (
-          m.summary.approved &&
-          !m.deleting &&
-          m.invite &&
-          m.invite.expiresAt > now &&
-          (await equal(digest, m.invite.tokenHash))
+          m.summary.role === "owner" ||
+          (m.password && !m.summary.passwordResetAllowed)
         )
-          return m;
+          return reject(409, "passwordAlreadySet");
+        m.password = await hashPassword(b.password);
+        delete m.summary.passwordResetAllowed;
+        delete m.loginFailures;
+        delete m.otp;
+        m.sessions = [];
+        return issueSession(m);
       }
-      recordFailure();
-      return undefined;
-    };
+      if (!m?.summary.approved || m.deleting)
+        return reject(403, "inviteRequired");
+      const response: CheckEmailResponse = {
+        ok: true,
+        email,
+        step: "password",
+      };
+      if (m.summary.role === "owner") {
+        if (
+          !m.password &&
+          !this.env.OWNER_PASSWORD?.trim() &&
+          emailCodeEnabled(this.env)
+        )
+          response.step = "emailCode";
+      } else if (!m.password || m.summary.passwordResetAllowed) {
+        response.step = "setPassword";
+        response.mode = m.summary.passwordResetAllowed ? "reset" : "setup";
+      }
+      return json(response);
+    }
     if (path === "/api/auth/logout" || path === "/api/auth/logout-all") {
       if (current)
         current.sessions = path.endsWith("-all")
@@ -424,18 +423,20 @@ export class Directory {
           "loginLimited",
           Math.ceil((m.loginFailures.lockedUntil - now) / 1000),
         );
+      if (
+        m.summary.role !== "owner" &&
+        (!m.password || m.summary.passwordResetAllowed)
+      )
+        throw new ApiError(409, "passwordSetupRequired");
       if (!m.password) {
-        if (m.summary.role === "owner") {
-          const bootstrap = this.env.OWNER_PASSWORD;
-          if (!validPassword(bootstrap))
-            throw new ApiError(503, "ownerPasswordNotConfigured");
-          if (!(await equal(b.password, bootstrap)))
-            return recordPasswordFailure(m);
-          m.password = await hashPassword(b.password);
-          delete m.loginFailures;
-          return await issueSession(m);
-        }
-        throw new ApiError(401, "inviteLinkRequired");
+        const bootstrap = this.env.OWNER_PASSWORD;
+        if (!validPassword(bootstrap))
+          throw new ApiError(503, "ownerPasswordNotConfigured");
+        if (!(await equal(b.password, bootstrap)))
+          return recordPasswordFailure(m);
+        m.password = await hashPassword(b.password);
+        delete m.loginFailures;
+        return await issueSession(m);
       }
       const reset = this.env.OWNER_PASSWORD_RESET;
       const resetHash =
@@ -454,29 +455,6 @@ export class Directory {
       if (!(await verifyPassword(b.password, m.password)))
         return recordPasswordFailure(m);
       delete m.loginFailures;
-      return await issueSession(m);
-    }
-    if (path === "/api/auth/invite/inspect") {
-      const m = await findByInviteToken(b.token);
-      if (!m?.invite) return failure(new ApiError(404, "invalidInviteLink"));
-      return json({
-        ok: true,
-        email: m.summary.email,
-        expiresAt: m.invite.expiresAt,
-        mode: m.invite.mode,
-      } satisfies InviteInspectResponse);
-    }
-    if (path === "/api/auth/invite/accept") {
-      if (!validPassword(b.password))
-        throw new ApiError(400, "passwordTooShort");
-      const m = await findByInviteToken(b.token);
-      if (!m?.invite) return failure(new ApiError(404, "invalidInviteLink"));
-      const mode = m.invite.mode;
-      m.password = await hashPassword(b.password);
-      delete m.invite;
-      delete m.otp;
-      delete m.loginFailures;
-      if (mode === "reset") m.sessions = [];
       return await issueSession(m);
     }
     if (path === "/api/auth/password") {
@@ -501,6 +479,7 @@ export class Directory {
       }
       current.password = await hashPassword(b.newPassword);
       delete current.loginFailures;
+      delete current.summary.passwordResetAllowed;
       current.sessions = current.sessions.filter(
         (s) => s.tokenHash === tokenHash,
       );
@@ -581,7 +560,7 @@ export class Directory {
       throw new ApiError(403, "adminRequired");
     if (path === "/api/admin/overview") {
       const users = members
-        .map((m) => summarizeMember(m, now, adminEnabled))
+        .map((m) => summarizeMember(m, adminEnabled))
         .sort(
           (a, b) =>
             Number(b.role === "owner") - Number(a.role === "owner") ||
@@ -612,38 +591,35 @@ export class Directory {
     }
     if (path === "/api/admin/users/invite") {
       const email = address(b.email);
-      if (members.some((m) => m.summary.email === email))
+      const existing = members.find((m) => m.summary.email === email);
+      if (existing?.deleting) throw new ApiError(409, "purgePending");
+      if (existing?.summary.approved)
         throw new ApiError(409, "userAlreadyExists");
       if (approvedCount >= maxUsers)
         throw new ApiError(409, "userLimitReached");
-      const m = member(email);
+      const m = existing ?? member(email);
       m.summary.features = edit(m.summary.features, b.features);
-      const { inviteToken, inviteExpiresAt } = await issueInvite(m, "activate");
-      members.push(m);
+      m.summary.approved = true;
+      if (!existing) members.push(m);
       return json({
         ok: true,
-        user: summarizeMember(m, now, adminEnabled),
-        inviteToken,
-        inviteExpiresAt,
-      } satisfies AdminInviteResponse);
+        user: summarizeMember(m, adminEnabled),
+      } satisfies AdminUserResponse);
     }
     if (!target) throw new ApiError(404, "userNotFound");
-    if (path === "/api/admin/users/invite-link") {
-      if (target.deleting) throw new ApiError(409, "purgePending");
+    if (path === "/api/admin/users/allow-reset") {
       if (target.summary.role === "owner")
-        throw new ApiError(400, "cannotModifySelf");
-      if (!target.summary.approved)
-        throw new ApiError(409, "userRevoked");
-      const { inviteToken, inviteExpiresAt } = await issueInvite(
-        target,
-        target.password ? "reset" : "activate",
-      );
+        throw new ApiError(400, "ownerCannotReset");
+      if (!target.summary.approved || target.deleting)
+        throw new ApiError(409, "userNotApproved");
+      target.summary.passwordResetAllowed = true;
+      target.sessions = [];
+      delete target.loginFailures;
+      delete target.otp;
       return json({
         ok: true,
-        user: summarizeMember(target, now, adminEnabled),
-        inviteToken,
-        inviteExpiresAt,
-      } satisfies AdminInviteResponse);
+        user: summarizeMember(target, adminEnabled),
+      } satisfies AdminUserResponse);
     }
     if (path === "/api/admin/users/delete") {
       if (target.summary.role === "owner")
@@ -652,7 +628,7 @@ export class Directory {
       target.summary.approved = false;
       target.sessions = [];
       delete target.otp;
-      delete target.invite;
+      delete target.summary.passwordResetAllowed;
       delete target.password;
       delete target.loginFailures;
       const id = target.summary.id;
@@ -680,11 +656,11 @@ export class Directory {
         if (!b.approved) {
           target.sessions = [];
           delete target.otp;
-          delete target.invite;
+          delete target.summary.passwordResetAllowed;
         }
       }
       target.summary.features = edit(target.summary.features, b.features);
-      return json({ ok: true, user: summarizeMember(target, now, adminEnabled) });
+      return json({ ok: true, user: summarizeMember(target, adminEnabled) });
     }
     throw new ApiError(404, "notFound");
   }

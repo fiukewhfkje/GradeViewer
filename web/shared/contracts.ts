@@ -57,7 +57,7 @@ export interface AdminUserSummary {
   createdAt: number;
   lastSeenAt?: number;
   hasPassword?: boolean;
-  inviteExpiresAt?: number;
+  passwordResetAllowed?: boolean;
   providers: ProviderFlags;
 }
 
@@ -66,18 +66,16 @@ export interface AuthCapabilities {
   emailCode: boolean;
 }
 
-export interface InviteInspectResponse {
+export interface CheckEmailResponse {
   ok: true;
   email: string;
-  expiresAt: number;
-  mode: "activate" | "reset";
+  step: "password" | "setPassword" | "emailCode";
+  mode?: "setup" | "reset";
 }
 
-export interface AdminInviteResponse {
+export interface AdminUserResponse {
   ok: true;
   user: AdminUserSummary;
-  inviteToken: string;
-  inviteExpiresAt: number;
 }
 
 export interface BrowserUsageOverview {

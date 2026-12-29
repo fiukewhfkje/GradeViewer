@@ -75,12 +75,14 @@ async function checkNoHorizontalOverflow(page, label) {
   );
 }
 
-async function signInWithCode(page, email) {
-  const toggle = page.getByRole("button", {
-    name: /Sign in with a 6-digit email code instead/i,
-  });
-  if (await toggle.isVisible()) await toggle.click();
+async function checkEmail(page, email) {
   await page.getByLabel("Email address").fill(email);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+}
+
+async function signInWithCode(page, email) {
+  await checkEmail(page,email);
+  await page.getByRole("button", {name: "Sign in with a 6-digit email code instead"}).click();
   await page.getByRole("button", { name: "Send sign-in code" }).click();
   await page.getByRole("button", { name: "Fill code" }).waitFor({ timeout: 10000 });
   await page.getByRole("button", { name: "Fill code" }).click();
@@ -91,7 +93,7 @@ async function signInWithCode(page, email) {
 }
 
 async function signInWithPassword(page, email, password) {
-  await page.getByLabel("Email address").fill(email);
+  await checkEmail(page,email);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await Promise.all([
     page.waitForNavigation({ waitUntil: "networkidle" }),
@@ -161,9 +163,7 @@ async function main() {
     await checkNoHorizontalOverflow(page, "auth-desktop");
     await shot(page, "01-auth-desktop.png");
 
-    await page.getByLabel("Email address").fill("stranger@example.test");
-    await page.getByLabel("Password", { exact: true }).fill("stranger-password-123");
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await checkEmail(page,"stranger@example.test");
     await page
       .getByRole("alert")
       .filter({ hasText: "invite-only" })
@@ -208,34 +208,20 @@ async function main() {
     await page.getByRole("button", { name: "Host Admin" }).click();
     await page.getByRole("heading", { name: "Host Admin" }).waitFor({ timeout: 10000 });
     await page.getByText("1 / 20").waitFor({ timeout: 10000 });
-    await page.getByText(/Local codes/i).waitFor();
+    await page.getByText(/Email codes/i).waitFor();
     await checkNoHorizontalOverflow(page, "owner-admin-desktop");
     await shot(page, "04-owner-admin-desktop.png");
 
-    // Invite friend with default flags (Carmen OFF) and capture single-use #invite= link
     await page.locator('input[name="invite"]').fill("friend@example.test");
-    const [inviteResp] = await Promise.all([
-      page.waitForResponse(
-        (r) =>
-          r.url().endsWith("/api/admin/users/invite") && r.status() === 200,
-      ),
-      page
-        .getByRole("button", { name: "Approve & create invite link" })
-        .click(),
-    ]);
-    const inviteData = await inviteResp.json();
-    assert.ok(inviteData.inviteToken, "Invite must return a single-use token");
-    const friendInviteUrl = `${origin}/#invite=${inviteData.inviteToken}`;
+    await page.getByRole("button", { name: "Approve email" }).click();
     await page.getByText("2 / 20").waitFor({ timeout: 10000 });
     await page
-      .getByText(/One-time invite link ready for friend@example\.test/i)
+      .getByText(/Approved friend@example\.test/i)
       .waitFor({ timeout: 10000 });
     await page.getByText("friend@example.test", { exact: true }).waitFor();
     await shot(page, "05-owner-admin-invited-desktop.png");
 
-    await page.goto(friendInviteUrl);
-    await page.getByText("Sign out first to open an invite or reset link.").waitFor({ timeout: 5000 });
-    assert.equal(new URL(page.url()).hash, "");
+    await page.getByText("Waiting for password").waitFor();
 
     // Verify mobile viewport rendering of Host Admin
     await page.setViewportSize({ width: 390, height: 844 });
@@ -321,32 +307,24 @@ async function main() {
       if (res.url().includes("/assets/")) friendLoadedAssets.push(res.url());
     });
     friendPage.on("pageerror", (err) => pageErrors.push(err.message));
-    await friendPage.goto(friendInviteUrl, { waitUntil: "networkidle" });
-    await friendPage
-      .getByRole("heading", { name: "Finish setting up GradeViewer" })
-      .waitFor({ timeout: 10000 });
-    await friendPage.getByText("friend@example.test", { exact: true }).waitFor();
-    // Hash stripped from URL immediately
-    assert.equal(
-      await friendPage.evaluate(() => location.hash),
-      "",
-      "Invite token hash must be stripped from location.hash",
-    );
+    await friendPage.goto(origin, { waitUntil: "networkidle" });
+    await checkEmail(friendPage,"friend@example.test");
+    await friendPage.getByRole("heading",{name:"Create your password"}).waitFor();
+    await friendPage.getByRole("button",{name:"Change",exact:true}).click();
+    await checkEmail(friendPage,"friend@example.test");
+    await friendPage.getByLabel("New password", { exact: true }).waitFor();
+    await checkNoHorizontalOverflow(friendPage, "friend-password");
+    await shot(friendPage, "friend-password.png");
     await friendPage.getByLabel("New password", { exact: true }).fill("friend-e2e-password-1234");
-    await friendPage.getByLabel("Confirm password", { exact: true }).fill("friend-e2e-password-1234");
+    const confirmation = friendPage.getByLabel("Confirm password", { exact: true });
+    await confirmation.fill("mismatched-password");
+    await friendPage.getByRole("button", { name: "Create account & sign in" }).click();
+    await friendPage.getByRole("alert").filter({ hasText: "Passwords don’t match" }).waitFor();
+    await confirmation.fill("friend-e2e-password-1234");
     await Promise.all([
       friendPage.waitForNavigation({ waitUntil: "networkidle" }),
       friendPage.getByRole("button", { name: "Create account & sign in" }).click(),
     ]);
-
-    // Verify invite link cannot be reused in another context
-    const reuseCtx = await browser.newContext();
-    const reusePage = await reuseCtx.newPage();
-    await reusePage.goto(friendInviteUrl, { waitUntil: "networkidle" });
-    await reusePage
-      .getByRole("heading", { name: "Invite link unavailable" })
-      .waitFor({ timeout: 10000 });
-    await reuseCtx.close();
 
     await friendPage.getByRole("heading", { name: "Connect Schoology" }).waitFor({ timeout: 10000 });
     assert.equal(
@@ -439,19 +417,30 @@ async function main() {
     assert.equal(carmenProbe.status, 403);
     assert.equal(carmenProbe.body.error, "featureDisabled");
 
-    // 6. Owner revokes Friend -> Friend immediately locked out on reload & cannot request new code
+    await page.getByRole("button",{name:"Refresh admin overview"}).click();
     const friendDetails = page
       .locator("details.admin-member")
       .filter({ hasText: "friend@example.test" });
+    await friendDetails.getByText("Account ready").waitFor();
     await friendDetails.locator("summary").click();
+    await friendDetails.getByRole("button",{name:"Allow password reset"}).click();
+    await friendDetails.getByText("Reset allowed").waitFor();
+    await friendPage.reload({waitUntil:"networkidle"});
+    await checkEmail(friendPage,"friend@example.test");
+    await friendPage.getByRole("heading",{name:"Choose a new password"}).waitFor();
+    await friendPage.getByLabel("New password",{exact:true}).fill("reset-e2e-password-1234");
+    await friendPage.getByLabel("Confirm password",{exact:true}).fill("reset-e2e-password-1234");
+    await Promise.all([
+      friendPage.waitForNavigation({waitUntil:"networkidle"}),
+      friendPage.getByRole("button",{name:"Save new password & sign in"}).click(),
+    ]);
+    assert.equal((await (await friendPage.request.get(origin+"/api/status")).json()).authenticated,true);
     await friendDetails.getByRole("button", { name: "Revoke access" }).click();
     await page.getByText("1 / 20").waitFor({ timeout: 10000 });
 
     await friendPage.reload({ waitUntil: "networkidle" });
     await friendPage.getByRole("heading", { name: "Sign in to GradeViewer" }).waitFor({ timeout: 10000 });
-    await friendPage.getByLabel("Email address").fill("friend@example.test");
-    await friendPage.getByLabel("Password", { exact: true }).fill("friend-e2e-password-1234");
-    await friendPage.getByRole("button", { name: "Sign in", exact: true }).click();
+    await checkEmail(friendPage,"friend@example.test");
     await friendPage
       .getByRole("alert")
       .filter({ hasText: "invite-only" })
@@ -466,7 +455,7 @@ async function main() {
     await page.getByRole("button", { name: "Settings", exact: true }).waitFor({ timeout: 10000 });
 
     assert.deepEqual(pageErrors, [], "Unexpected browser page errors: " + pageErrors.join("; "));
-    console.log("E2E PASSED: invite-only, owner onboarding + admin, friend isolation + feature flags, server 403s, live revocation, and sign-out all verified.");
+    console.log("E2E PASSED: invite-only, owner onboarding + admin, password setup + reset, friend isolation + feature flags, server 403s, live revocation, and sign-out all verified.");
   } catch (err) {
     console.error("WRANGLER LOG:\n" + wranglerLog);
     throw err;
