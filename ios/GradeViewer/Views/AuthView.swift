@@ -12,8 +12,6 @@ struct AuthView: View {
     }
 
     enum Field: Hashable {
-        case email
-        case password
         case newPassword
         case confirmPassword
     }
@@ -531,6 +529,7 @@ struct AuthView: View {
     }
 
     private func submitSetPassword(email approvedEmail: String) {
+        guard !store.authBusy else { return }
         localValidationError = nil
         infoBanner = nil
         if !validWorkerPassword(password) {
@@ -588,9 +587,9 @@ struct ServerConfigSheet: View {
                         .submitLabel(.done)
                         .onSubmit { handleSaveTapped() }
                 } header: {
-                    Text("Hosted Worker URL")
+                    Text("Server URL")
                 } footer: {
-                    Text("Use HTTPS for deployed Cloudflare Workers or http://127.0.0.1:<port> for local wrangler dev testing. Changing servers signs out the current session.")
+                    Text("Use HTTPS for your deployed server or http://127.0.0.1:<port> for local development. Changing servers signs out the current session.")
                 }
 
                 if let error {
@@ -602,7 +601,7 @@ struct ServerConfigSheet: View {
                 }
 
                 Section {
-                    Button("Reset to default hosted server") {
+                    Button("Reset to default server") {
                         urlDraft = defaultServerURL.absoluteString
                     }
                 }
@@ -641,6 +640,7 @@ struct ServerConfigSheet: View {
     }
 
     private func handleSaveTapped() {
+        guard !saving else { return }
         error = nil
         guard let target = normalizedDraft else {
             error = "Enter a valid HTTPS server URL (or http://localhost / 127.0.0.1)."

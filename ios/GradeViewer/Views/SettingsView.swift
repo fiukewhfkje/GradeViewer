@@ -173,58 +173,61 @@ struct SettingsView: View {
 
     // MARK: - Grade Sources
 
+    @ViewBuilder
     private var gradeSourcesSection: some View {
-        Section("Grade Sources") {
-            if store.features.schoology {
-                Button {
-                    showSchoologySheet = true
-                } label: {
-                    HStack {
-                        Label("Schoology", systemImage: "books.vertical")
-                            .foregroundStyle(GVColors.ink)
-                        Spacer()
-                        statusBadge(
-                            label: store.hasAnySchoologyConnection ? "Connected" : "Set up",
-                            tone: store.hasAnySchoologyConnection ? .connected : .neutral
-                        )
-                    }
-                }
-
-                if !store.schoologyRoster.isEmpty {
+        if store.features.schoology || store.features.campus || store.features.carmen {
+            Section("Grade Sources") {
+                if store.features.schoology {
                     Button {
-                        showManageClasses = true
+                        showSchoologySheet = true
                     } label: {
                         HStack {
-                            Label("Visible classes", systemImage: "checklist")
+                            Label("Schoology", systemImage: "books.vertical")
                                 .foregroundStyle(GVColors.ink)
                             Spacer()
-                            let shownCount = max(0, store.schoologyRoster.count - store.hiddenSchoologyRoster.count)
-                            Text("\(shownCount) of \(store.schoologyRoster.count)")
-                                .font(.subheadline)
-                                .foregroundStyle(GVColors.muted)
+                            statusBadge(
+                                label: store.hasAnySchoologyConnection ? "Connected" : "Set up",
+                                tone: store.hasAnySchoologyConnection ? .connected : .neutral
+                            )
+                        }
+                    }
+
+                    if !store.schoologyRoster.isEmpty {
+                        Button {
+                            showManageClasses = true
+                        } label: {
+                            HStack {
+                                Label("Visible classes", systemImage: "checklist")
+                                    .foregroundStyle(GVColors.ink)
+                                Spacer()
+                                let shownCount = max(0, store.schoologyRoster.count - store.hiddenSchoologyRoster.count)
+                                Text("\(shownCount) of \(store.schoologyRoster.count)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(GVColors.muted)
+                            }
                         }
                     }
                 }
-            }
 
-            if store.features.campus {
-                portalSettingsRows(
-                    provider: .campus,
-                    title: "Infinite Campus",
-                    icon: "building.columns",
-                    status: store.status?.portals?.campus,
-                    disabled: !store.hasAnySchoologyConnection
-                )
-            }
+                if store.features.campus {
+                    portalSettingsRows(
+                        provider: .campus,
+                        title: "Infinite Campus",
+                        icon: "building.columns",
+                        status: store.status?.portals?.campus,
+                        disabled: !store.hasAnySchoologyConnection
+                    )
+                }
 
-            if store.features.carmen {
-                portalSettingsRows(
-                    provider: .carmen,
-                    title: "CarmenCanvas",
-                    icon: "graduationcap",
-                    status: store.status?.portals?.carmen,
-                    disabled: false
-                )
+                if store.features.carmen {
+                    portalSettingsRows(
+                        provider: .carmen,
+                        title: "CarmenCanvas",
+                        icon: "graduationcap",
+                        status: store.status?.portals?.carmen,
+                        disabled: false
+                    )
+                }
             }
         }
     }
@@ -252,10 +255,8 @@ struct SettingsView: View {
             } else {
                 if provider == .campus && status?.connected == true && health.tone != .error {
                     Button {
-                        Task {
-                            await store.loadCampusCourses()
-                            showCampusCourses = true
-                        }
+                        showCampusCourses = true
+                        Task { await store.loadCampusCourses() }
                     } label: {
                         HStack {
                             Label("Choose IC classes", systemImage: "list.bullet.rectangle")
@@ -451,6 +452,12 @@ struct SettingsView: View {
             .accessibilityValue(store.appearance.biometricLockEnabled ? "On" : "Off")
             .disabled(!lockManager.isDeviceAuthenticationAvailable || lockManager.isAuthenticating)
 
+            if !lockManager.isDeviceAuthenticationAvailable {
+                Text("Set up a device passcode in iPhone Settings to enable app lock.")
+                    .font(.footnote)
+                    .foregroundStyle(GVColors.muted)
+            }
+
             if let error = lockManager.lastError {
                 Text(error)
                     .font(.footnote)
@@ -485,7 +492,7 @@ struct SettingsView: View {
     // MARK: - Server
 
     private var serverSection: some View {
-        Section("Hosted Server") {
+        Section("Server") {
             Button {
                 showServerConfig = true
             } label: {
@@ -732,6 +739,7 @@ private struct SchoologyConnectionSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Schoology")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -762,6 +770,9 @@ private struct SchoologyConnectionSheet: View {
     }
 
     private func connect() {
+        guard !store.schoologyConnecting,
+              !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         error = nil
         Task {
             do {

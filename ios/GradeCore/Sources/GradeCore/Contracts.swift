@@ -705,16 +705,3 @@ public struct OkResponse: Codable, Hashable, Sendable {
     public var ok: Bool
     public init(ok: Bool = true) { self.ok = ok }
 }
-
-private let emailRegex = try! NSRegularExpression(pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
-
-public func normalizeEmail(_ value: String?) -> String? {
-    guard let value else { return nil }
-    let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard normalized.count >= 3 && normalized.count <= 254 else { return nil }
-    let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-    guard emailRegex.firstMatch(in: normalized, options: [], range: range) != nil else {
-        return nil
-    }
-    return normalized
-}

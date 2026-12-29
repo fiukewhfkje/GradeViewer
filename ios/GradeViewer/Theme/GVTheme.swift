@@ -18,7 +18,6 @@ public enum GVColors {
     public static let background = dynamic(light: 0xF6F4EF, dark: 0x121211)
     public static let surface = dynamic(light: 0xFFFFFF, dark: 0x1D1D1B)
     public static let surfaceSubtle = dynamic(light: 0xEEEBE4, dark: 0x282825)
-    public static let sidebarBackground = dynamic(light: 0xFAF8F4, dark: 0x171716)
 
     public static let ink = dynamic(light: 0x1B1A17, dark: 0xF3F1EC)
     public static let muted = dynamic(light: 0x67645C, dark: 0x9F9C94)
@@ -43,10 +42,6 @@ public enum GVColors {
 }
 
 public enum GVSpacing {
-    public static let xs: CGFloat = 6
-    public static let sm: CGFloat = 10
-    public static let md: CGFloat = 16
-    public static let lg: CGFloat = 24
     public static let cardRadius: CGFloat = 14
     public static let pillRadius: CGFloat = 10
 }

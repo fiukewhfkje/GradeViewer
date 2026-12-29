@@ -99,7 +99,13 @@ private struct RootContainerView: View {
                     OnboardingFlowView(store: store)
                 case .ready:
                     if lockManager.shouldShowLockOverlay(lockEnabled: store.appearance.biometricLockEnabled) {
-                        BiometricLockOverlay(lockManager: lockManager)
+                        BiometricLockOverlay(lockManager: lockManager) {
+                            Task {
+                                lockManager.setPreferredLockEnabled(false)
+                                lockManager.clearLockForUnauthenticatedPhase()
+                                _ = try? await store.logout(allDevices: false)
+                            }
+                        }
                     } else {
                         MainTabView(store: store, lockManager: lockManager)
                     }
@@ -108,11 +114,9 @@ private struct RootContainerView: View {
 
             if showPrivacyCurtain {
                 PrivacyCurtainView()
-                    .transition(.opacity)
             }
         }
         .animation(.easeOut(duration: 0.2), value: lockManager.isLocked)
-        .animation(.easeOut(duration: 0.12), value: showPrivacyCurtain)
     }
 }
 
@@ -162,6 +166,7 @@ private struct BootSplashView: View {
 
 private struct BiometricLockOverlay: View {
     @Bindable var lockManager: BiometricLockManager
+    let onSignOut: () -> Void
 
     var body: some View {
         ZStack {
@@ -199,11 +204,17 @@ private struct BiometricLockOverlay: View {
                         .font(.headline)
                         .foregroundStyle(.white)
                         .frame(maxWidth: 280)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 6)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(GVColors.accentBlueFill)
                     .disabled(lockManager.isAuthenticating)
+
+                    if !lockManager.isDeviceAuthenticationAvailable {
+                        Button("Sign out to unlock", role: .destructive, action: onSignOut)
+                            .font(.subheadline.weight(.medium))
+                            .padding(.top, 4)
+                    }
                 }
                 .padding(24)
                 .frame(maxWidth: 420)

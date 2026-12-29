@@ -38,8 +38,10 @@ struct PortalWebView: UIViewRepresentable {
         if isSecureHTTPSURL(url) {
             webView.load(URLRequest(url: url))
         } else {
-            isLoading = false
-            loadError = "Only secure HTTPS portal sign-in links are allowed."
+            Task { @MainActor in
+                isLoading = false
+                loadError = "Only secure HTTPS portal sign-in links are allowed."
+            }
         }
         return webView
     }
@@ -48,12 +50,16 @@ struct PortalWebView: UIViewRepresentable {
         guard context.coordinator.lastReloadTrigger != reloadTrigger else { return }
         context.coordinator.lastReloadTrigger = reloadTrigger
         guard isSecureHTTPSURL(url) else {
-            isLoading = false
-            loadError = "Only secure HTTPS portal sign-in links are allowed."
+            Task { @MainActor in
+                isLoading = false
+                loadError = "Only secure HTTPS portal sign-in links are allowed."
+            }
             return
         }
-        loadError = nil
-        isLoading = true
+        Task { @MainActor in
+            loadError = nil
+            isLoading = true
+        }
         uiView.load(URLRequest(url: url))
     }
 
@@ -313,6 +319,7 @@ struct PortalLiveSignInContainer: View {
                     }
                 )
                 .task(id: login.attempt) {
+                    pollingPausedByErrors = false
                     guard login.attempt != nil else { return }
                     let maxConsecutiveErrors = 5
                     var consecutiveErrors = 0

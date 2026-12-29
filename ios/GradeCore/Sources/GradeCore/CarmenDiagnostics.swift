@@ -141,36 +141,3 @@ public struct CarmenDiagnostics: Codable, Hashable, Sendable {
         self.events = events
     }
 }
-
-public func carmenFailure(code: String, status: Int? = nil) -> (code: String, category: String) {
-    let categories: [String: String] = [
-        "portalSignInRequired": "authentication",
-        "portalAccessDenied": "accessDenied",
-        "portalRequestBlocked": "requestBlocked",
-        "portalAccountChanged": "accountChanged",
-        "portalRateLimited": "rateLimit",
-        "portalTimeout": "timeout",
-        "campusMaintenance": "maintenance",
-        "portalVerificationUnavailable": "server",
-        "portalUnavailable": (status ?? 0) >= 500 ? "server" : "network",
-        "malformedCanvas": "response",
-        "malformedCampus": "response",
-        "invalidPortalRedirect": "response",
-        "portalTooLarge": "response",
-        "portalTooManyCourses": "response",
-        "portalBrowserBudget": "browserBudget",
-        "portalBrowserDailyLimit": "browserBudget",
-        "portalBrowserRateLimited": "browserRateLimit",
-        "browserUnavailable": "browserUnavailable",
-        "recoveryDuo": "humanRequired",
-        "recoveryCredentials": "humanRequired",
-        "recoveryPolicy": "humanRequired",
-        "recoveryUnknown": "recoveryUnavailable",
-        "recoveryTimedOut": "timeout",
-        "recoveryCleanupFailed": "browserUnavailable",
-    ]
-    if let category = categories[code] {
-        return (code, category)
-    }
-    return ("unexpectedFailure", "unknown")
-}

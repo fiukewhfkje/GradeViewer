@@ -521,11 +521,15 @@ public final class GradeViewerStore {
             let now = Date().timeIntervalSince1970 * 1000
             let blocked = schoology && (!features.schoology || schoologyDeadline > now)
             if schoology, !blocked, let uid, let retry = refreshRetry, retry.phase == .waiting {
-                guard primaryLms == .schoology, retry.account == saved.account,
-                      try await repository.claimRetry(userId: uid, retry: retry, generation: generation) else { return }
-                try await check(epoch)
-                claimed = retry
-                refreshRetry?.phase = .attempted
+                if primaryLms == .schoology && retry.account == saved.account {
+                    guard try await repository.claimRetry(userId: uid, retry: retry, generation: generation) else { return }
+                    try await check(epoch)
+                    claimed = retry
+                    refreshRetry?.phase = .attempted
+                } else {
+                    refreshRetry = nil
+                    try? await repository.clearRefreshRetry(userId: uid, expectedGeneration: generation)
+                }
             }
             let started: RefreshStart
             if blocked {
@@ -620,9 +624,8 @@ public final class GradeViewerStore {
             if available > 0 { cooldownUntil = Date(timeIntervalSince1970: max(available, schoologyDeadline) / 1000) }
             let shouldClearDisconnectedSchoology =
                 remote.schoologyConnected == false && saved.account != nil && saved.courses.contains(where: isSchoology)
-            if active.features.schoology, schoology, !blocked,
-               available <= Date().timeIntervalSince1970 * 1000 || started.schoology != nil,
-               remote.schoologyConnected == true || shouldClearDisconnectedSchoology {
+            if active.features.schoology, schoology,
+               shouldClearDisconnectedSchoology || (!blocked && (available <= Date().timeIntervalSince1970 * 1000 || started.schoology != nil) && remote.schoologyConnected == true) {
                 do {
                     let result = try await sync.readSnapshotWithCooldown(userId: id, previous: saved, status: remote,
                         refreshMetadata: manual, initial: started.schoology, expectedGeneration: generation)
@@ -742,25 +745,39 @@ public final class GradeViewerStore {
 
     public func connectSchoology(key: String, secret: String) async throws {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        cancelRefresh()
         let epoch = sessionEpoch
         schoologyConnecting = true
         defer { if epoch == sessionEpoch { schoologyConnecting = false } }
         let currentStatus: HostedStatus
-        if let status { currentStatus = status }
-        else { currentStatus = try await api.status() }
-        try await check(epoch)
-        guard currentStatus.user?.id == activeUser.id else { throw RepositoryError.accountChanged }
-        let creds = SchoologyCredentials(
-            key: key.trimmingCharacters(in: .whitespacesAndNewlines),
-            secret: secret.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-        let result = try await sync.readSnapshotWithCooldown(userId: activeUser.id, previous: saved, status: currentStatus,
-            credentials: creds, refreshMetadata: true, expectedGeneration: generation)
-        try await check(epoch)
-        try await publishSnapshot(result.state, epoch: epoch)
-        try await reloadStatus(epoch)
-        syncFeedback = nil
-        lastSyncedAt = Date()
+        do {
+            if let status { currentStatus = status }
+            else { currentStatus = try await api.status() }
+            try await check(epoch)
+            guard currentStatus.user?.id == activeUser.id else { throw RepositoryError.accountChanged }
+            let creds = SchoologyCredentials(
+                key: key.trimmingCharacters(in: .whitespacesAndNewlines),
+                secret: secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            let result = try await sync.readSnapshotWithCooldown(userId: activeUser.id, previous: saved, status: currentStatus,
+                credentials: creds, refreshMetadata: true, expectedGeneration: generation)
+            try await check(epoch)
+            try await publishSnapshot(result.state, epoch: epoch)
+            scheduledRetryTask?.cancel()
+            scheduledRetryTask = nil
+            refreshRetry = nil
+            cooldownUntil = nil
+            try? await repository.clearRefreshRetry(userId: activeUser.id, expectedGeneration: generation)
+            try await reloadStatus(epoch)
+            syncFeedback = nil
+            lastSyncedAt = Date()
+        } catch {
+            if epoch == sessionEpoch && rejected(error) {
+                await transitionToSignedOut(lockReceipt: true)
+            }
+            throw error
+        }
     }
 
     private func reloadStatus(_ epoch: Int) async throws {
@@ -784,10 +801,18 @@ public final class GradeViewerStore {
 
     public func disconnectSchoology() async throws {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
-        let epoch = sessionEpoch
-        try await api.disconnectSchoology()
-        try await check(epoch)
+        guard !transitioning else { throw RepositoryError.accountChanged }
         cancelRefresh()
+        let epoch = sessionEpoch
+        do {
+            try await api.disconnectSchoology()
+        } catch {
+            if epoch == sessionEpoch && rejected(error) {
+                await transitionToSignedOut(lockReceipt: true)
+            }
+            throw error
+        }
+        try await check(epoch)
         scheduledRetryTask?.cancel()
         scheduledRetryTask = nil
         refreshRetry = nil
@@ -838,6 +863,10 @@ public final class GradeViewerStore {
             }
         } catch {
             guard await current(epoch) else { return }
+            if rejected(error) {
+                await transitionToSignedOut(lockReceipt: true)
+                return
+            }
             visibilityError = errorMessage(error)
         }
     }
@@ -1050,6 +1079,9 @@ public final class GradeViewerStore {
 
     public func importGvpack(rawText: String, passphrase: String) async throws -> [ImportSummaryRow] {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        transitioning = true
+        defer { transitioning = false }
         let payload = try decryptMigrationBackup(rawText, passphrase: passphrase)
         let currentConnectedAccount = status?.connected == true ? status?.account : nil
         let backupAccount = payload.credentials?.schoology?.account ?? payload.local?.saved?.account
@@ -1088,7 +1120,7 @@ public final class GradeViewerStore {
                     await transitionToSignedOut(lockReceipt: true)
                     throw error
                 } catch let error as RequestError where error.status == 409 || error.code == "disconnectBeforeSwitchingAccounts" {
-                    throw RequestError(code: "disconnectBeforeSwitchingAccounts", status: 409)
+                    throw error
                 } catch {
                     rows.append(.init(tone: .warn, text: "Credentials couldn’t be imported. Reconnect your providers manually in Settings."))
                 }
@@ -1096,7 +1128,11 @@ public final class GradeViewerStore {
             }
             if let res = response {
                 if res.schoology.keptExisting == true {
-                    rows.append(.init(tone: .ok, text: "Kept your existing active Schoology connection."))
+                    if res.schoology.status == "failed" {
+                        rows.append(.init(tone: .warn, text: "Backup Schoology keys weren’t accepted, so your existing active Schoology connection was kept."))
+                    } else {
+                        rows.append(.init(tone: .ok, text: "Kept your existing active Schoology connection."))
+                    }
                 } else if res.schoology.status == "connected" {
                     rows.append(.init(tone: .ok, text: "Schoology API keys verified and saved to your private vault."))
                 } else if res.schoology.status == "failed" {
@@ -1181,8 +1217,20 @@ public final class GradeViewerStore {
 
     public func clearAllUserData() async throws {
         guard let activeUser = user else { throw RequestError(code: "signInRequired") }
+        guard !transitioning else { throw RepositoryError.accountChanged }
+        transitioning = true
+        defer { transitioning = false }
         let epoch = sessionEpoch
-        let res = try await api.clearData()
+        let previousExpires = status?.sessionExpires
+        let res: ClearDataResponse
+        do {
+            res = try await api.clearData()
+        } catch {
+            if epoch == sessionEpoch && rejected(error) {
+                await transitionToSignedOut(lockReceipt: true)
+            }
+            throw error
+        }
         try await check(epoch)
         invalidate()
         let nextEpoch = sessionEpoch
@@ -1191,8 +1239,16 @@ public final class GradeViewerStore {
         if cleared { generation += 1 }
         resetUserState()
         user = activeUser
+        if let expires = previousExpires, expires > Date().timeIntervalSince1970 * 1000 {
+            let receipt = UserAccessReceipt(userId: activeUser.id, user: activeUser, expires: expires)
+            try? await repository.authorize(receipt, generation: generation)
+        }
         phase = .onboarding
         try await reloadStatus(nextEpoch)
+        if let expires = status?.sessionExpires, expires > Date().timeIntervalSince1970 * 1000 {
+            let receipt = UserAccessReceipt(userId: activeUser.id, user: status?.user ?? activeUser, expires: expires)
+            try? await repository.authorize(receipt, generation: generation)
+        }
     }
 
     // MARK: - Appearance, Onboarding, & Server Config

@@ -114,6 +114,12 @@ final class WranglerIntegrationTests: XCTestCase {
         }
         let reset = try await owner.allowPasswordReset(userId: id)
         XCTAssertEqual(reset.user.passwordResetAllowed, true)
+        XCTAssertNotNil(reset.user.passwordResetExpiresAt)
+        let canceled = try await owner.cancelPasswordReset(userId: id)
+        XCTAssertNil(canceled.user.passwordResetAllowed)
+        let postCancelCheck = try await friend.checkEmail(email: email)
+        XCTAssertEqual(postCancelCheck.step, .password)
+        _ = try await owner.allowPasswordReset(userId: id)
         let resetCheck = try await friend.checkEmail(email: email)
         XCTAssertEqual(resetCheck.step, .setPassword)
         XCTAssertEqual(resetCheck.mode, .reset)

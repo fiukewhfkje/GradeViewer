@@ -514,7 +514,6 @@ public actor LocalRepository {
         let folder = try directory(userId)
         if let resetId, !resetId.isEmpty, try read("reset", in: folder) == resetId { return false }
         let next = try generation(userId: userId) + 1
-        if try lastUserId() == userId { try setLastUserId(nil) }
         try transaction(in: folder) { stage in
             for key in ["active", "metadata", "metadata-index", "pending", "pending-metadata",
                         "refresh-retry", "access", "locked", "appearance", "onboarding", "imported-account"] {
@@ -523,6 +522,7 @@ public actor LocalRepository {
             try write(next, "generation", in: stage)
             if let resetId, !resetId.isEmpty { try write(resetId, "reset", in: stage) }
         }
+        if try lastUserId() == userId { try setLastUserId(nil) }
         return true
     }
 }

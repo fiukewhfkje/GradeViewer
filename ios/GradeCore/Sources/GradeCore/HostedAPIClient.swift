@@ -62,6 +62,14 @@ private let messages = [
     "portalBrowserRateLimited": "Cloudflare is limiting new sign-in browsers. Wait a moment and try again.",
     "browserUnavailable": "GradeViewer couldn’t prepare the sign-in browser. Please try again.",
     "portalPasswordChanged": "Your session changed. Reconnect Infinite Campus.",
+    "portalMultipleStudents": "Multiple students were found in Infinite Campus. Single-student accounts are supported right now.",
+    "portalSignInInProgress": "Finish or cancel your active sign-in before importing a backup.",
+    "purgePending": "That account is currently being removed. Try again in a moment.",
+    "purgeFailed": "Couldn’t finish deleting that account’s vault because a sign-in browser is still closing. Try again in a moment.",
+    "requestTooLarge": "That request is too large. Try importing a smaller backup file.",
+    "userNotFound": "That account was not found.",
+    "visibilityAccountChanged": "Your Schoology account changed. Refresh before hiding or restoring classes.",
+    "originRejected": "That server address isn’t allowed. Check your Server Connection settings.",
     "networkUnavailable": offlineMessage,
     "signInRequired": "Sign in with your email to continue.",
     "inviteRequired": "GradeViewer is invite-only. Ask the host to approve your email.",
@@ -74,8 +82,6 @@ private let messages = [
     "ownerPasswordNotConfigured": "Set the OWNER_PASSWORD secret on your Cloudflare Worker to sign in with a password.",
     "ownerCannotReset": "The owner password is managed by the Cloudflare Worker secret.",
     "userNotApproved": "Restore access for this user before allowing a password reset.",
-    "userRevoked": "Restore access for this user before allowing a password reset.",
-    "tooManyAttempts": "Too many attempts. Please wait before trying again.",
     "invalidCode": "That verification code wasn’t accepted. Check the code and try again.",
     "codeExpired": "That verification code expired. Request a new code.",
     "codeRateLimited": "Wait a moment before requesting another code.",
@@ -96,13 +102,13 @@ private let messages = [
     "resetBusy": "A sign-in is finishing. Try clearing your data again in a moment.",
     "schoologyCredentialsRejected": "Schoology did not accept the API keys. Verify your key and secret in Schoology and try again.",
     "schoologyAccessDenied": "Schoology denied API access. Check that your school allows personal API keys.",
-    "disconnectBeforeSwitchingAccounts": "Disconnect before connecting a different Schoology account.",
+    "disconnectBeforeSwitchingAccounts": "Disconnect your existing provider connection before switching to a different account.",
     "reenterSchoologyKeys": "GradeViewer couldn’t read the saved Schoology keys. Enter your key and secret again to reconnect.",
     "rateLimited": "Schoology is limiting requests. Your saved data is retained.",
     "providerUnavailable": "Schoology is unavailable. Your saved data is retained.",
     "malformedProvider": "Schoology returned an unsupported response. Your saved data is retained.",
     "malformed": "Schoology returned an unsupported response. Your saved data is retained.",
-    "storageFailed": "Your browser could not save grades. Free some storage and retry.",
+    "storageFailed": "Couldn’t save grades on this iPhone. Free some storage and try again.",
     "incompleteSnapshot": "The snapshot was incomplete. Your saved data is retained.",
 ]
 
@@ -233,8 +239,13 @@ public actor HostedAPIClient {
             let fields = cookie.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard let pair = fields.first, pair.hasPrefix(name + "=") else { continue }
             let token = String(pair.dropFirst(name.count + 1))
-            let expired = fields.dropFirst().contains {
-                $0.range(of: #"(?i)^max-age\s*=\s*0$"#, options: .regularExpression) != nil
+            let expired = fields.dropFirst().contains { field in
+                guard field.lowercased().hasPrefix("max-age") else { return false }
+                let parts = field.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2, let seconds = Int(parts[1].trimmingCharacters(in: .whitespaces)) else {
+                    return false
+                }
+                return seconds <= 0
             }
             if token.isEmpty || expired {
                 try tokenStore.deleteToken(for: origin)
@@ -250,7 +261,7 @@ public actor HostedAPIClient {
         let generation = originGeneration
         let origin = server.absoluteString
         let name = server.scheme == "https" ? "__Host-gradeviewer-hosted" : "gradeviewer-hosted"
-        let timeout: TimeInterval = ["campus/start", "carmen/start"].contains(path) ? 75 : 35
+        let timeout: TimeInterval = ["campus/start", "carmen/start", "account/import-backup", "scan/start", "refresh/start"].contains(path) ? 75 : 35
         var request = URLRequest(url: server.appendingPathComponent("api/" + path),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpShouldHandleCookies = false
@@ -286,7 +297,7 @@ public actor HostedAPIClient {
         do { value = try decoder.decode(T.self, from: data) }
         catch { throw invalid }
         try captureCookie(http, name: name, origin: origin)
-        if ["auth/login", "auth/set-password", "auth/verify-code"].contains(path) { originGeneration += 1 }
+        if ["auth/login", "auth/set-password", "auth/verify-code", "auth/logout", "auth/logout-all"].contains(path) { originGeneration += 1 }
         return value
     }
 

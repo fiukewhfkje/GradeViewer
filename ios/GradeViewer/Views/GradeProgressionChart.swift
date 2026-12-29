@@ -99,6 +99,10 @@ struct GradeProgressionChart: View {
             }
         }
         .gvCard(padding: 16)
+        .onChange(of: course.id) { _, _ in
+            selectedPointID = nil
+            selectedFraction = 1.0
+        }
     }
 
     private var seriesLegend: some View {

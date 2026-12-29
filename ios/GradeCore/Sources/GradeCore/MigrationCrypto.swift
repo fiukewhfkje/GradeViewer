@@ -373,6 +373,15 @@ private func validateSavedStateInvariants(_ saved: SavedState) throws {
     for scenario in saved.scenarios.values {
         guard uniqueIDs(scenario.added.map(\.id)) else { throw MigrationError.invalidBackupFile }
     }
+    for gpa in [saved.gpa, saved.carmenGpa].compactMap({ $0 }) {
+        for override in gpa.courses.values {
+            if let credits = override.credits {
+                guard credits.isFinite && credits > 0 && credits <= 100 else {
+                    throw MigrationError.invalidBackupFile
+                }
+            }
+        }
+    }
 }
 
 private func isProviderEnabled(courseID: String, features: UserFeatures) -> Bool {
@@ -425,6 +434,11 @@ public func sanitizeSavedState(
         state.carmenGpa = nil
     }
     if !features.campus { state.campusSelected = nil }
+    if var fetches = state.portalFetches {
+        if !features.campus { fetches.removeValue(forKey: "campus") }
+        if !features.carmen { fetches.removeValue(forKey: "carmen") }
+        state.portalFetches = fetches.isEmpty ? nil : fetches
+    }
     state.primaryLms = features.carmen && saved.primaryLms == .carmen ? .carmen : .schoology
     return state
 }

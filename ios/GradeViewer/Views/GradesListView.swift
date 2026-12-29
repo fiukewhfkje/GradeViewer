@@ -468,7 +468,7 @@ private struct CourseCardRow: View {
                 )
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(GVColors.lineStrong)
+                    .foregroundStyle(GVColors.muted)
                     .accessibilityHidden(true)
             }
         }
@@ -489,20 +489,20 @@ private struct GpaSummaryTriggerRow: View {
     let policy: GpaPolicy
     let onTap: () -> Void
 
-    private var estimate: GpaEstimate? {
-        guard let settings, let first = gpaSemesters(courses).first else { return nil }
-        return estimateGpa(courses, term: first, settings: settings, policy: policy)
-    }
-
     var body: some View {
+        let firstTerm = gpaSemesters(courses).first
+        let estimate: GpaEstimate? = {
+            guard let settings, let firstTerm else { return nil }
+            return estimateGpa(courses, term: firstTerm, settings: settings, policy: policy)
+        }()
         Button(action: onTap) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(policy == .osu ? "Ohio State Semester GPA" : "Semester GPA")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(GVColors.ink)
-                    if let first = gpaSemesters(courses).first {
-                        Text(descriptor(first.course).label)
+                    if let firstTerm {
+                        Text(descriptor(firstTerm.course).label)
                             .font(.caption)
                             .foregroundStyle(GVColors.muted)
                     }
@@ -546,7 +546,7 @@ private struct GpaSummaryTriggerRow: View {
 
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(GVColors.lineStrong)
+                    .foregroundStyle(GVColors.muted)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 14)

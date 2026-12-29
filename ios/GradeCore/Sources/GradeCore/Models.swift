@@ -520,14 +520,6 @@ public func isSchoology<C: CourseLike>(_ course: C) -> Bool {
     (course.fields["provider"] ?? "schoology") == "schoology"
 }
 
-public func sameCourseScope<A: CourseLike, B: CourseLike>(_ a: A, _ b: B) -> Bool {
-    a.id == b.id &&
-        a.term.id == b.term.id &&
-        (a.fields["provider"] ?? "schoology") == (b.fields["provider"] ?? "schoology") &&
-        a.fields["provider_account"] == b.fields["provider_account"] &&
-        a.fields["user_id"] == b.fields["user_id"]
-}
-
 public func isPortalCourseID(_ id: String) -> Bool {
     id.hasPrefix("campus:") || id.hasPrefix("carmen:")
 }

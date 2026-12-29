@@ -52,7 +52,7 @@ struct GpaOverviewSheet: View {
                 }
             }
             .background(GVColors.background.ignoresSafeArea())
-            .navigationTitle(isOsu ? "Ohio State GPA" : "Semester GPA")
+            .navigationTitle(isEditing ? "Edit Courses" : (isOsu ? "Ohio State GPA" : "Semester GPA"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

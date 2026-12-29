@@ -5,11 +5,11 @@ import GradeCore
 struct OnboardingFlowView: View {
     @Bindable var store: GradeViewerStore
 
-    enum Step: Int, CaseIterable {
-        case schoology = 0
-        case classesAndGpa = 1
-        case appearance = 2
-        case portals = 3
+    enum Step {
+        case schoology
+        case classesAndGpa
+        case appearance
+        case portals
 
         var title: String {
             switch self {
@@ -639,7 +639,7 @@ struct BackupImportSheet: View {
                             ForEach(summaryRows) { row in
                                 HStack(alignment: .top, spacing: 10) {
                                     Image(systemName: row.tone == .warn ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                                        .foregroundStyle(row.tone == .warn ? GVColors.warning : GVColors.grade)
+                                        .foregroundStyle(row.tone == .warn ? GVColors.warning : GVColors.gradeText)
                                     Text(row.text)
                                         .font(.subheadline)
                                         .foregroundStyle(GVColors.ink)

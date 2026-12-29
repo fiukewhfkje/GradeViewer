@@ -21,17 +21,6 @@ public enum JSONValue: Sendable, Hashable {
         return nil
     }
 
-    public var intValue: Int64? {
-        switch self {
-        case .int(let v):
-            return v
-        case .double(let d) where d.isFinite && d.rounded(.towardZero) == d && d >= Double(Int64.min) && d <= Double(Int64.max):
-            return Int64(d)
-        default:
-            return nil
-        }
-    }
-
     public var doubleValue: Double? {
         switch self {
         case .double(let d): return d

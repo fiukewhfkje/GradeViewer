@@ -64,6 +64,20 @@ struct AdminView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 32)
                         .gvCard(padding: 16)
+                    } else {
+                        VStack(spacing: 12) {
+                            Text("Couldn’t load Host Admin.")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(GVColors.ink)
+                            Button("Retry") {
+                                Task { await store.loadAdminOverview() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(GVColors.accentBlueFill)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 28)
+                        .gvCard(padding: 16)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -224,7 +238,6 @@ struct AdminView: View {
 
     private func usageSummaryCard(_ overview: AdminOverview) -> some View {
         let seatsLeft = max(0, overview.maxUsers - overview.approvedCount)
-        let revokedCount = overview.users.filter { !$0.approved }.count
         let conn = overview.activeConnections
         let browser = overview.browser
         let ratio = min(1.0, max(0.0, browser.usedMs / max(1.0, browser.limitMs)))
@@ -322,6 +335,20 @@ struct AdminView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
+                .onSubmit {
+                    guard !store.adminInviting,
+                          !inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          overview.approvedCount < overview.maxUsers else { return }
+                    let targetEmail = inviteEmail
+                    let targetFeatures = inviteFeatures
+                    Task {
+                        do {
+                            _ = try await store.inviteUser(email: targetEmail, features: targetFeatures)
+                            inviteEmail = ""
+                            inviteFeatures = .memberDefault
+                        } catch {}
+                    }
+                }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .background(GVColors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -419,8 +446,7 @@ struct AdminView: View {
     // MARK: - People Section
 
     private func peopleSection(_ overview: AdminOverview) -> some View {
-        let revokedCount = overview.users.filter { !$0.approved }.count
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("People (\(overview.users.count))")
                     .font(.headline)
