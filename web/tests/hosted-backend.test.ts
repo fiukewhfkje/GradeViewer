@@ -724,3 +724,83 @@ it("locks password login for 15 minutes on the fifth failure", async () => {
   vi.setSystemTime(Date.now() + 1);
   expect((await login(password)).status).toBe(200);
 });
+
+it("expires password reset grants after 24 hours and supports admin cancellation", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const h = harness({
+    DEV_AUTH_MODE: undefined,
+    OWNER_PASSWORD: "owner-initial-password-123",
+  });
+  const owner = await h.call("auth/login", {
+    email: ownerEmail,
+    password: "owner-initial-password-123",
+  });
+  const email = "reset-ttl@example.test";
+  const invited = await h.call(
+    "admin/users/invite",
+    { email },
+    owner.cookie,
+  );
+  const userId = invited.data.user.id;
+  await h.call("auth/set-password", {
+    email,
+    password: "member-first-password-123",
+  });
+  const allowed = await h.call(
+    "admin/users/allow-reset",
+    { userId },
+    owner.cookie,
+  );
+  expect(allowed.status).toBe(200);
+  expect(allowed.data.user.passwordResetAllowed).toBe(true);
+  expect(allowed.data.user.passwordResetExpiresAt).toBeGreaterThan(Date.now());
+  const canceled = await h.call(
+    "admin/users/cancel-reset",
+    { userId },
+    owner.cookie,
+  );
+  expect(canceled.status).toBe(200);
+  expect(canceled.data.user.passwordResetAllowed).toBeUndefined();
+  expect((await h.call("auth/check-email", { email })).data.step).toBe(
+    "password",
+  );
+  expect(
+    (
+      await h.call("auth/login", {
+        email,
+        password: "member-first-password-123",
+      })
+    ).status,
+  ).toBe(200);
+
+  await h.call("admin/users/allow-reset", { userId }, owner.cookie);
+  expect((await h.call("auth/check-email", { email })).data.step).toBe(
+    "setPassword",
+  );
+  vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000 + 1);
+  expect((await h.call("auth/check-email", { email })).data.step).toBe(
+    "password",
+  );
+  expect(
+    (
+      await h.call("auth/set-password", {
+        email,
+        password: "late-reset-password-123",
+      })
+    ).status,
+  ).toBe(409);
+});
+
+it("applies IP rate limiting to unapproved login attempts", async () => {
+  const { call } = harness();
+  const attempt = (ip: string) =>
+    call(
+      "auth/login",
+      { email: "stranger@example.test", password: "some-password-123" },
+      "",
+      { "CF-Connecting-IP": ip },
+    );
+  for (let i = 0; i < 30; i++) expect((await attempt("198.51.100.5")).status).toBe(403);
+  expect((await attempt("198.51.100.5")).status).toBe(429);
+  expect((await attempt("198.51.100.6")).status).toBe(403);
+});

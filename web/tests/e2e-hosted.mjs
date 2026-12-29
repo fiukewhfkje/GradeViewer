@@ -342,7 +342,7 @@ async function main() {
     await friendPage
       .getByRole("heading", { name: "Import from personal GradeViewer" })
       .waitFor();
-    await friendPage.locator("#gvpack-file").setInputFiles(backupFile);
+    await friendPage.locator('.migration-file input[type="file"]').setInputFiles(backupFile);
 
     // Wrong password rejected clearly
     await friendPage.locator('input[name="backupPassword"]').fill("wrong-password");
@@ -421,7 +421,7 @@ async function main() {
     assert.equal(carmenProbe.status, 403);
     assert.equal(carmenProbe.body.error, "featureDisabled");
 
-    await page.getByRole("button",{name:"Refresh admin overview"}).click();
+    await page.getByRole("button", { name: /^Refresh/ }).click();
     const friendDetails = page
       .locator("details.admin-member")
       .filter({ hasText: "friend@example.test" });

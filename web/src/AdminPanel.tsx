@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -11,6 +11,7 @@ import {
   Trash2,
   UserPlus,
   UserX,
+  X,
 } from "lucide-react";
 import { MEMBER_DEFAULT_FEATURES } from "../shared/contracts";
 import {
@@ -129,6 +130,7 @@ export function AdminPanel({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [remove, setRemove] = useState<AdminUserSummary>();
 
   async function refresh(signal?: AbortSignal) {
@@ -142,8 +144,10 @@ export function AdminPanel({
       );
       if (!signal?.aborted) setOverview(data);
     } catch (e) {
-      if (!signal?.aborted)
+      if (!signal?.aborted) {
+        setNotice("");
         setError("Couldn’t load host admin overview. " + errorMessage(e));
+      }
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -152,14 +156,18 @@ export function AdminPanel({
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearTimeout(copyTimer.current);
+    };
   }, []);
 
   async function copyAppLink() {
     try {
       await navigator.clipboard.writeText(location.origin);
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopiedLink(false), 2000);
     } catch {
       setNotice("Copy this address to share: " + location.origin);
     }
@@ -201,7 +209,28 @@ export function AdminPanel({
         userId: user.id,
       });
       setNotice(
-        `Signed out all devices for ${response.user.email}. They can now choose a new password at the normal sign-in screen.`,
+        `Signed out all devices for ${response.user.email}. They can choose a new password at the normal sign-in screen for the next 24 hours.`,
+      );
+      await refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setMutatingId(undefined);
+    }
+  }
+
+  async function cancelReset(user: AdminUserSummary) {
+    if (mutatingId) return;
+    setMutatingId(user.id);
+    setError("");
+    setNotice("");
+    try {
+      const response = await api<AdminUserResponse>(
+        "admin/users/cancel-reset",
+        { userId: user.id },
+      );
+      setNotice(
+        `Canceled password reset for ${response.user.email}. Their previous password still works.`,
       );
       await refresh();
     } catch (e) {
@@ -273,6 +302,13 @@ export function AdminPanel({
   const revokedCount = overview
     ? overview.users.filter((u) => !u.approved).length
     : 0;
+  useEffect(() => {
+    if (revokedCount === 0 && filter === "revoked") setFilter("all");
+  }, [revokedCount, filter]);
+  const publicHost =
+    typeof location !== "undefined" && location.host
+      ? location.host
+      : deployment?.host ?? "unknown";
   const filteredUsers = (overview?.users ?? []).filter((u) =>
     filter === "approved"
       ? u.approved
@@ -295,7 +331,7 @@ export function AdminPanel({
             <>
               <span className="admin-chip" translate="no">
                 <Globe size={14} aria-hidden="true" />
-                {deployment.host}
+                {publicHost}
               </span>
               <span
                 className={
@@ -331,7 +367,6 @@ export function AdminPanel({
             type="button"
             className="secondary"
             disabled={loading}
-            aria-label="Refresh admin overview"
             onClick={() => void refresh()}
           >
             <RefreshCw size={16} aria-hidden="true" />
@@ -596,17 +631,22 @@ export function AdminPanel({
                               </p>
                               {user.approved && user.passwordResetAllowed && (
                                 <p className="muted">
-                                  Password reset enabled — they can choose a new
-                                  password at the normal sign-in screen.
+                                  Password reset enabled
+                                  {user.passwordResetExpiresAt
+                                    ? ` until ${dateFormat.format(user.passwordResetExpiresAt)}`
+                                    : ""}{" "}
+                                  — they can choose a new password at the normal
+                                  sign-in screen.
                                 </p>
                               )}
                               {user.approved &&
                                 user.hasPassword &&
                                 !user.passwordResetAllowed && (
                                   <p className="muted">
-                                    Allowing a reset signs out all devices.
-                                    Anyone who knows this email can choose the
-                                    new password until it’s set.
+                                    Allowing a reset signs out all devices for
+                                    24 hours. Anyone who knows this email can
+                                    choose the new password until it’s set or
+                                    canceled.
                                   </p>
                                 )}
                               <div className="hosted-row">
@@ -623,6 +663,17 @@ export function AdminPanel({
                                       Allow password reset
                                     </button>
                                   )}
+                                {user.approved && user.passwordResetAllowed && (
+                                  <button
+                                    type="button"
+                                    className="secondary"
+                                    disabled={anyBusy}
+                                    onClick={() => void cancelReset(user)}
+                                  >
+                                    <X size={16} aria-hidden="true" /> Cancel
+                                    reset
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className="secondary"
@@ -686,13 +737,26 @@ export function AdminPanel({
             connections? Their Schoology and school accounts aren’t affected.
           </p>
           {alert}
-          <button
-            className="secondary danger full"
-            disabled={!!mutatingId}
-            onClick={() => void deleteUser(remove)}
-          >
-            {mutatingId ? "Removing…" : "Remove user and delete vault"}
-          </button>
+          <div className="button-row">
+            <button
+              type="button"
+              className="secondary"
+              disabled={!!mutatingId}
+              onClick={() => {
+                setRemove(undefined);
+                setError("");
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              className="secondary danger"
+              disabled={!!mutatingId}
+              onClick={() => void deleteUser(remove)}
+            >
+              {mutatingId ? "Removing…" : "Remove user and delete vault"}
+            </button>
+          </div>
         </Dialog>
       )}
     </div>

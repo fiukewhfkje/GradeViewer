@@ -17,6 +17,7 @@ export function SetupGuide({
   appearance,
   carmen,
   campus,
+  backConnectionStage,
   advance,
   finish,
   allowDublinGpa,
@@ -31,6 +32,7 @@ export function SetupGuide({
   appearance: ReturnType<typeof useAppearance>;
   carmen?: ReactNode;
   campus?: ReactNode;
+  backConnectionStage?: "open" | "carmen";
   advance: (step: SetupStage) => void;
   finish: () => void;
   allowDublinGpa: boolean;
@@ -95,7 +97,9 @@ export function SetupGuide({
                 disabled={busy}
                 onClick={() =>
                   advance(
-                    hasGrades ? "courses" : connection ? "open" : "carmen",
+                    hasGrades
+                      ? "courses"
+                      : backConnectionStage ?? (connection ? "open" : "carmen"),
                   )
                 }
               >

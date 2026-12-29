@@ -219,44 +219,151 @@ function validAssignment(a: unknown) {
   );
 }
 
+function uniqueStrings(ids: string[]) {
+  return new Set(ids).size === ids.length;
+}
+
 function validCourse(c: unknown): boolean {
-  return (
-    isObject(c) &&
-    typeof c.id === "string" &&
-    typeof c.title === "string" &&
-    isObject(c.term) &&
-    typeof c.term.id === "string" &&
-    typeof c.term.name === "string" &&
-    validGrade(c.grade) &&
-    Array.isArray(c.categories) &&
-    c.categories.every(
+  if (
+    !isObject(c) ||
+    typeof c.id !== "string" ||
+    !c.id ||
+    typeof c.title !== "string" ||
+    !isObject(c.term) ||
+    typeof c.term.id !== "string" ||
+    typeof c.term.name !== "string" ||
+    !validGrade(c.grade) ||
+    !Array.isArray(c.categories) ||
+    !c.categories.every(
       (v) =>
         isObject(v) &&
         typeof v.id === "string" &&
+        v.id.length > 0 &&
         typeof v.name === "string" &&
         (v.method === "points" || v.method === "percent") &&
         (v.weight === undefined || Number.isFinite(v.weight)) &&
         Number.isFinite(v.dropLowest) &&
         typeof v.excluded === "boolean",
-    ) &&
-    Array.isArray(c.assignments) &&
-    c.assignments.every(validAssignment) &&
-    (c.catalog === undefined ||
-      (Array.isArray(c.catalog) && c.catalog.every(validAssignment))) &&
-    Array.isArray(c.history) &&
-    c.history.every(
+    ) ||
+    !Array.isArray(c.assignments) ||
+    !c.assignments.every(validAssignment) ||
+    (c.catalog !== undefined &&
+      (!Array.isArray(c.catalog) || !c.catalog.every(validAssignment))) ||
+    !Array.isArray(c.history) ||
+    !c.history.every(
       (v) =>
         isObject(v) &&
         typeof v.id === "string" &&
         Number.isFinite(v.date) &&
         validGrade(v.grade) &&
         typeof v.provider === "string",
-    ) &&
-    Array.isArray(c.removed) &&
-    c.removed.every((v) => typeof v === "string") &&
-    isObject(c.fields) &&
-    typeof c.fetched === "number"
+    ) ||
+    !Array.isArray(c.removed) ||
+    !c.removed.every((v) => typeof v === "string") ||
+    !isObject(c.fields) ||
+    !Object.values(c.fields).every((v) => typeof v === "string") ||
+    !Number.isFinite(c.fetched)
+  )
+    return false;
+  if (!uniqueStrings(c.categories.map((v) => v.id))) return false;
+  if (!uniqueStrings(c.assignments.map((v) => v.id))) return false;
+  if (c.catalog && !uniqueStrings(c.catalog.map((v) => v.id))) return false;
+  return true;
+}
+
+function validScenario(v: unknown) {
+  if (
+    !isObject(v) ||
+    !isObject(v.scores) ||
+    !Array.isArray(v.ignored) ||
+    !Array.isArray(v.added)
+  )
+    return false;
+  if (!Object.values(v.scores).every((n) => Number.isFinite(n))) return false;
+  if (
+    v.possiblePoints !== undefined &&
+    (!isObject(v.possiblePoints) ||
+      !Object.values(v.possiblePoints).every((n) => Number.isFinite(n)))
+  )
+    return false;
+  if (!v.ignored.every((id) => typeof id === "string")) return false;
+  if (!v.added.every(validAssignment)) return false;
+  return uniqueStrings(v.added.map((a) => a.id));
+}
+
+function validGpaCourseSettings(v: unknown) {
+  return (
+    isObject(v) &&
+    (v.level === undefined ||
+      v.level === "regular" ||
+      v.level === "honors" ||
+      v.level === "advanced") &&
+    (v.excluded === undefined || typeof v.excluded === "boolean") &&
+    (v.credits === undefined ||
+      (Number.isFinite(v.credits) &&
+        (v.credits as number) > 0 &&
+        (v.credits as number) <= 100)) &&
+    (v.letter === undefined || typeof v.letter === "string")
   );
+}
+
+function validGpaSettings(v: unknown) {
+  return (
+    isObject(v) &&
+    (v.weighting === "equal" || v.weighting === "credits") &&
+    isObject(v.courses) &&
+    Object.values(v.courses).every(validGpaCourseSettings)
+  );
+}
+
+function validMetadata(v: unknown) {
+  return (
+    isObject(v) &&
+    Object.values(v).every(
+      (entry) =>
+        isObject(entry) &&
+        typeof entry.account === "string" &&
+        Number.isFinite(entry.fetched) &&
+        typeof entry.fingerprint === "string" &&
+        isObject(entry.payload),
+    )
+  );
+}
+
+function validSavedState(saved: unknown) {
+  if (
+    !isObject(saved) ||
+    saved.schema !== 1 ||
+    (saved.account !== undefined && typeof saved.account !== "string") ||
+    !Array.isArray(saved.courses) ||
+    !saved.courses.every(validCourse) ||
+    !uniqueStrings(saved.courses.map((c) => c.id)) ||
+    (saved.archivedSchoology !== undefined &&
+      (!Array.isArray(saved.archivedSchoology) ||
+        !saved.archivedSchoology.every(validCourse) ||
+        !uniqueStrings(saved.archivedSchoology.map((c) => c.id)))) ||
+    !isObject(saved.scenarios) ||
+    !Object.values(saved.scenarios).every(validScenario) ||
+    (saved.gpa !== undefined && !validGpaSettings(saved.gpa)) ||
+    (saved.carmenGpa !== undefined && !validGpaSettings(saved.carmenGpa)) ||
+    (saved.hiddenSchoology !== undefined &&
+      (!Array.isArray(saved.hiddenSchoology) ||
+        !saved.hiddenSchoology.every((id) => typeof id === "string"))) ||
+    (saved.schoologyVisibility !== undefined &&
+      (!isObject(saved.schoologyVisibility) ||
+        typeof saved.schoologyVisibility.account !== "string" ||
+        typeof saved.schoologyVisibility.scope !== "string" ||
+        typeof saved.schoologyVisibility.revision !== "number")) ||
+    (saved.campusSelected !== undefined &&
+      (!Array.isArray(saved.campusSelected) ||
+        !saved.campusSelected.every((id) => typeof id === "string"))) ||
+    (saved.primaryLms !== undefined &&
+      saved.primaryLms !== "schoology" &&
+      saved.primaryLms !== "carmen") ||
+    (saved.metadata !== undefined && !validMetadata(saved.metadata))
+  )
+    return false;
+  return true;
 }
 
 export async function decryptMigrationBackup(
@@ -338,21 +445,11 @@ export async function decryptMigrationBackup(
     throw new MigrationError("invalidBackupFile");
   if (payload.local !== undefined) {
     if (!isObject(payload.local)) throw new MigrationError("invalidBackupFile");
-    if (payload.local.saved !== undefined) {
-      const saved = payload.local.saved;
-      if (
-        !isObject(saved) ||
-        saved.schema !== 1 ||
-        (saved.account !== undefined && typeof saved.account !== "string") ||
-        !Array.isArray(saved.courses) ||
-        !saved.courses.every(validCourse) ||
-        (saved.archivedSchoology !== undefined &&
-          (!Array.isArray(saved.archivedSchoology) ||
-            !saved.archivedSchoology.every(validCourse))) ||
-        !isObject(saved.scenarios)
-      )
-        throw new MigrationError("invalidBackupFile");
-    }
+    if (
+      payload.local.saved !== undefined &&
+      !validSavedState(payload.local.saved)
+    )
+      throw new MigrationError("invalidBackupFile");
     if (
       payload.local.appearance !== undefined &&
       !isObject(payload.local.appearance)

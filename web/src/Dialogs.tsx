@@ -101,14 +101,14 @@ export function Dialog({
             transform === "none" ? "translate3d(0, 0, 0) scale(1)" : transform,
         },
         {
-          opacity: 0,
+          opacity: sheet ? 1 : 0,
           transform: sheet
-            ? `${dialog.style.transform} translate3d(0, 48px, 0)`.trim()
+            ? "translate3d(0, 100%, 0)"
             : "translate3d(0, 8px, 0) scale(0.985)",
         },
       ],
       {
-        duration: sheet ? 190 : 150,
+        duration: sheet ? 180 : 150,
         easing: sheet ? iosEase : "cubic-bezier(0.22, 1, 0.36, 1)",
         fill: "forwards",
       },
@@ -137,8 +137,19 @@ export function Dialog({
     dialog.showModal();
     const input = initialInput?.current;
     if (input) {
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
+      const focusInput = () => {
+        if (!dialog.open || !input.isConnected) return;
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      };
+      if (
+        matchMedia(sheetQuery).matches &&
+        document.documentElement.dataset.motion !== "reduce"
+      ) {
+        const timer = setTimeout(focusInput, 270);
+        return () => clearTimeout(timer);
+      }
+      focusInput();
     }
   }, [initialInput]);
   return (

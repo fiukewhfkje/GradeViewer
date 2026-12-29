@@ -2243,9 +2243,23 @@ export class PortalService {
       reportStatus?.(this.connectionStatus(s.connection));
     }
   }
+  async checkImportConflict(input: unknown): Promise<void> {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return;
+    const raw = input as Record<string, unknown>;
+    const s = await this.load();
+    if (
+      s.connection?.account &&
+      !s.connection.needsReconnect &&
+      typeof raw.account === "string" &&
+      raw.account &&
+      raw.account !== s.connection.account
+    )
+      throw new ApiError(409, "disconnectBeforeSwitchingAccounts");
+  }
   async importBackup(input: unknown): Promise<{
     status: "connected" | "needsReconnect";
     selectedCount: number;
+    keptExisting?: boolean;
   }> {
     if (!input || typeof input !== "object" || Array.isArray(input))
       throw new ApiError(400, "invalidBackupFile");
@@ -2287,15 +2301,39 @@ export class PortalService {
       } catch {}
     }
     const s = await this.load();
+    const hadActive = Boolean(
+      s.connection?.account && !s.connection.needsReconnect,
+    );
+    if (
+      hadActive &&
+      typeof raw.account === "string" &&
+      raw.account &&
+      raw.account !== s.connection!.account
+    )
+      throw new ApiError(409, "disconnectBeforeSwitchingAccounts");
+    if (
+      hadActive &&
+      typeof raw.account === "string" &&
+      raw.account === s.connection!.account
+    ) {
+      return {
+        status: "connected",
+        selectedCount: s.connection!.selected.length,
+        keptExisting: true,
+      };
+    }
     const fallback = {
       portal,
       selected,
       ...(entry ? { entry } : {}),
       needsReconnect: true,
     };
-    const profile = this.kind === "campus" &&
-      typeof raw.profileAccount === "string" && raw.profileAccount.length <= 128
-      ? raw.profileAccount : undefined;
+    const profile =
+      this.kind === "campus" &&
+      typeof raw.profileAccount === "string" &&
+      raw.profileAccount.length <= 128
+        ? raw.profileAccount
+        : undefined;
     if (jar) {
       const candidate: PortalConnection = { ...fallback, state: retainedState };
       this.requests = 0;
@@ -2311,12 +2349,19 @@ export class PortalService {
         );
         if (raw.account && account !== raw.account)
           throw new ApiError(409, "portalAccountChanged");
+        if (hadActive && account !== s.connection!.account)
+          throw new ApiError(409, "disconnectBeforeSwitchingAccounts");
         candidate.account = account;
         candidate.needsReconnect = false;
         candidate.lastVerified = Date.now();
         this.retainJar(candidate, jar);
         this.startMaintenance(candidate);
-      } catch {
+      } catch (error) {
+        if (
+          error instanceof ApiError &&
+          error.code === "disconnectBeforeSwitchingAccounts"
+        )
+          throw error;
         candidate.needsReconnect = true;
       }
       if (!candidate.needsReconnect) {
@@ -2325,10 +2370,14 @@ export class PortalService {
         return { status: "connected", selectedCount: selected.length };
       }
     }
-    if (!s.connection?.account || s.connection.needsReconnect) {
+    if (!hadActive) {
       s.connection = fallback;
       await this.save(s);
     }
-    return { status: "needsReconnect", selectedCount: s.connection.selected.length };
+    return {
+      status: "needsReconnect",
+      selectedCount: s.connection!.selected.length,
+      ...(hadActive ? { keptExisting: true } : {}),
+    };
   }
 }

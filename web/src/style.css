@@ -116,7 +116,8 @@ textarea {
 }
 button,
 a,
-summary {
+summary,
+label {
   -webkit-tap-highlight-color: transparent;
 }
 button {
@@ -134,7 +135,8 @@ a,
 input,
 select,
 textarea,
-summary {
+summary,
+label {
   touch-action: manipulation;
 }
 :where(:root:not([data-pointer-focus])) :is(button, a, summary):focus-visible {
@@ -420,11 +422,20 @@ body,
   }
 }
 .refresh-content {
-  transform: var(--pull-transform, none);
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (max-width: 760px) and (pointer: coarse) {
+  .refresh-content {
+    touch-action: pan-y;
+  }
 }
 .refresh-content[data-pulling="true"] {
   transition: none;
+}
+.pull-refresh-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .pull-refresh {
   position: absolute;
@@ -1328,9 +1339,7 @@ dialog[open]:has(.final-shell) {
   margin-top: 14px;
 }
 dialog::backdrop {
-  background: #0007;
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: rgb(0 0 0 / 0.48);
 }
 .dialog-heading {
   display: flex;
@@ -3444,9 +3453,7 @@ dialog[data-closing="true"]::backdrop {
     background: var(--bg);
   }
   .ios-nav-bar:is([data-scrolled], [data-view="assignments"]) {
-    background: color-mix(in srgb, var(--bg) 90%, transparent);
-    -webkit-backdrop-filter: blur(22px) saturate(180%);
-    backdrop-filter: blur(22px) saturate(180%);
+    background: var(--bg);
     box-shadow: inset 0 -1px var(--line);
   }
   .ios-nav-bar .back {
@@ -3467,7 +3474,7 @@ dialog[data-closing="true"]::backdrop {
     grid-area: 1 / 2;
     font-size: 17px;
     font-weight: 600;
-    max-width: 42vw;
+    max-width: 54vw;
     opacity: 0;
     transition: opacity 160ms ease;
   }
@@ -3506,9 +3513,7 @@ dialog[data-closing="true"]::backdrop {
     scale: 1.1;
   }
   footer {
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    backdrop-filter: blur(24px) saturate(180%);
+    background: var(--surface);
     border-top: 1px solid var(--line);
   }
   .primary-nav::before {
@@ -3524,9 +3529,7 @@ dialog[data-closing="true"]::backdrop {
     font-weight: 600;
   }
   .menu-items {
-    background: color-mix(in srgb, var(--popover) 92%, transparent);
-    -webkit-backdrop-filter: blur(20px) saturate(180%);
-    backdrop-filter: blur(20px) saturate(180%);
+    background: var(--popover);
   }
   .menu-items button + button {
     border-top: 1px solid var(--line);
@@ -3591,7 +3594,7 @@ dialog[data-closing="true"]::backdrop {
     inset: 0 0 auto 0;
     height: env(safe-area-inset-top);
     background: var(--bg);
-    z-index: 20;
+    z-index: 16;
     pointer-events: none;
   }
 }
@@ -3684,6 +3687,7 @@ dialog[data-closing="true"]::backdrop {
   padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
 }
 .hosted-card {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
@@ -3716,7 +3720,7 @@ dialog[data-closing="true"]::backdrop {
   color: var(--muted);
   line-height: 1.5;
 }
-.hosted-card input:not([type="checkbox"]) { background: var(--bg); width: 100%; }
+.hosted-card input:not([type="checkbox"]):not(.sr-only) { background: var(--bg); width: 100%; }
 .hosted-code {
   font: 600 1.6rem ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
@@ -3829,7 +3833,15 @@ footer .sidebar-admin-nav.active {
     padding-top: calc(76px + env(safe-area-inset-top));
   }
   .app.admin-screen main > header {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
   }
 }
 .admin-entry-row {
@@ -3858,7 +3870,9 @@ footer .sidebar-admin-nav.active {
   line-height: 1.35;
 }
 .admin-shell {
-  max-width: 1020px;
+  width: 100%;
+  max-width: 1040px;
+  margin-inline: auto;
 }
 .admin-page {
   display: grid;
@@ -3890,6 +3904,8 @@ footer .sidebar-admin-nav.active {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 5px 10px;
   border-radius: 999px;
   font-size: 0.8rem;
@@ -3940,8 +3956,31 @@ footer .sidebar-admin-nav.active {
   padding: 11px 14px;
   border-radius: 12px;
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   font-size: 0.92rem;
+}
+.password-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.password-field input {
+  width: 100%;
+  padding-inline-end: 46px;
+}
+.password-toggle {
+  position: absolute;
+  inset-inline-end: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.password-toggle:hover:enabled {
+  color: var(--ink);
 }
 .hosted-approved-email strong {
   overflow-wrap: anywhere;
@@ -4192,10 +4231,24 @@ footer .sidebar-admin-nav.active {
   font-size: 0.82rem;
   line-height: 1.4;
 }
+.admin-member-actions .hosted-row {
+  justify-content: flex-start;
+  gap: 8px;
+}
 .admin-member-actions .secondary {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+@media (pointer: coarse) {
+  .admin-toolbar-actions .secondary,
+  .admin-disclosure > summary,
+  .admin-filters button {
+    min-height: 44px;
+  }
+  .admin-filters button {
+    padding-inline: 12px;
+  }
 }
 @media (max-width: 859px) {
   .admin-metrics-grid {

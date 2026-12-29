@@ -45,15 +45,33 @@ function attachDrag(
     velocity = 0,
     time = 0;
   let active = false;
+  let permitted = true;
+  let moveAttached = false;
+  let frame: number | undefined;
+  let pendingTransform: string | undefined;
   let animation: Animation | undefined;
   const translate = (px: number) =>
     horizontal ? `translate3d(${px}px, 0, 0)` : `translate3d(0, ${px}px, 0)`;
+  const detachMove = () => {
+    if (!moveAttached) return;
+    moveAttached = false;
+    container.removeEventListener("touchmove", move);
+  };
+  const cancelFrame = () => {
+    if (frame === undefined) return;
+    cancelAnimationFrame(frame);
+    frame = undefined;
+    pendingTransform = undefined;
+  };
   function reset() {
     start = undefined;
     active = false;
+    detachMove();
+    cancelFrame();
     animation?.cancel();
     animation = undefined;
     surface.style.transform = "";
+    surface.style.willChange = "";
     delete surface.dataset.swipingBack;
   }
   function begin(event: TouchEvent) {
@@ -72,10 +90,11 @@ function attachDrag(
       pills instanceof HTMLElement &&
       pills.scrollWidth > pills.clientWidth + 1 &&
       pills.scrollLeft > 0;
+    permitted = allowed();
     if (
       horizontal
         ? touch.clientX > 28 ||
-          !allowed() ||
+          !permitted ||
           pillsCanScrollLeft ||
           target.closest('dialog,[role="slider"],input,select,textarea')
         : !target.closest(".dialog-grabber,.dialog-heading") ||
@@ -85,11 +104,12 @@ function attachDrag(
     start = touch;
     time = event.timeStamp;
     distance = velocity = 0;
+    moveAttached = true;
+    container.addEventListener("touchmove", move, { passive: false });
   }
   function move(event: TouchEvent) {
-    if (!start) return;
+    if (!start) return detachMove();
     const touch = event.touches[0];
-    const permitted = allowed();
     if (
       event.touches.length !== 1 ||
       touch.identifier !== start.identifier ||
@@ -106,19 +126,32 @@ function attachDrag(
       if (delta < -10 || (cross > 10 && delta <= cross * 1.25)) return cancel();
       if (delta <= 10 || delta <= cross * 1.25) return;
       active = true;
+      surface.style.willChange = "transform";
       if (horizontal) surface.dataset.swipingBack = "true";
     }
     event.preventDefault();
     velocity = (delta - distance) / Math.max(1, event.timeStamp - time);
     time = event.timeStamp;
     distance = Math.max(0, delta);
-    surface.style.transform = translate(distance * (permitted ? 1 : 0.2));
+    pendingTransform = translate(distance * (permitted ? 1 : 0.2));
+    if (frame === undefined) {
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        if (pendingTransform !== undefined) {
+          surface.style.transform = pendingTransform;
+          pendingTransform = undefined;
+        }
+      });
+    }
   }
   function settle(commit: boolean) {
     start = undefined;
+    detachMove();
+    cancelFrame();
     if (!active) return;
     active = false;
     if (commit && !horizontal) {
+      surface.style.willChange = "";
       finish();
       return;
     }
@@ -133,7 +166,7 @@ function attachDrag(
       return done();
     const current = surface.animate(
       [
-        { transform: surface.style.transform },
+        { transform: surface.style.transform || translate(distance) },
         { transform: translate(commit ? window.innerWidth : 0) },
       ],
       { duration: 220, easing: iosEase },
@@ -150,6 +183,7 @@ function attachDrag(
     };
   }
   function end(event: TouchEvent) {
+    detachMove();
     if (!start) return;
     const flick =
       event.timeStamp - time < 90 && velocity > (horizontal ? 0.45 : 0.5);
@@ -165,15 +199,14 @@ function attachDrag(
     if (document.hidden) cancel();
   }
   container.addEventListener("touchstart", begin, { passive: true });
-  container.addEventListener("touchmove", move, { passive: false });
-  container.addEventListener("touchend", end);
-  container.addEventListener("touchcancel", cancel);
+  container.addEventListener("touchend", end, { passive: true });
+  container.addEventListener("touchcancel", cancel, { passive: true });
   window.addEventListener("blur", cancel);
   window.addEventListener("resize", cancel);
   document.addEventListener("visibilitychange", onVisibility);
   return () => {
     container.removeEventListener("touchstart", begin);
-    container.removeEventListener("touchmove", move);
+    detachMove();
     container.removeEventListener("touchend", end);
     container.removeEventListener("touchcancel", cancel);
     window.removeEventListener("blur", cancel);

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import {
   api,
   errorMessage,
+  RequestError,
   type AuthCapabilities,
   type CheckEmailResponse,
   type RequestCodeResponse,
@@ -25,10 +27,13 @@ export function AuthScreen({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [request, setRequest] = useState<RequestCodeResponse>();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
   const [until, setUntil] = useState(0);
   const [seconds, setSeconds] = useState(0);
 
@@ -63,17 +68,21 @@ export function AuthScreen({
     setChecked(undefined);
     setPassword("");
     setConfirmPassword("");
+    setShowPassword(false);
+    setShowConfirmPassword(false);
     setUseCode(false);
     setRequest(undefined);
     setCode("");
     setUntil(0);
     setError("");
+    setInfo("");
   }
 
   async function submit(resend = false) {
     if (busy) return;
     setBusy(true);
     setError("");
+    setInfo("");
     try {
       if (!checked) {
         const result = await api<CheckEmailResponse>("auth/check-email", {
@@ -106,6 +115,34 @@ export function AuthScreen({
         );
       }
     } catch (e) {
+      if (
+        e instanceof RequestError &&
+        (e.code === "passwordSetupRequired" || e.code === "passwordAlreadySet")
+      ) {
+        try {
+          const refreshed = await api<CheckEmailResponse>("auth/check-email", {
+            email,
+          });
+          setEmail(refreshed.email);
+          setChecked(refreshed);
+          setUseCode(false);
+          setPassword("");
+          setConfirmPassword("");
+          setShowPassword(false);
+          setShowConfirmPassword(false);
+          setInfo(
+            refreshed.step === "setPassword"
+              ? refreshed.mode === "reset"
+                ? "Your host allowed a password reset. Choose your new password below."
+                : "Choose your password below to finish setting up your account."
+              : "Your password is already set. Enter it below to sign in.",
+          );
+          return;
+        } catch (refreshError) {
+          setError(errorMessage(refreshError));
+          return;
+        }
+      }
       setError(errorMessage(e));
     } finally {
       setBusy(false);
@@ -193,7 +230,9 @@ export function AuthScreen({
               type="email"
               name="email"
               autoComplete="username"
-              hidden
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
               readOnly
               value={email}
             />
@@ -210,11 +249,10 @@ export function AuthScreen({
                       autoFocus
                       inputMode="numeric"
                       autoComplete="one-time-code"
-                      maxLength={6}
                       pattern="[0-9]{6}"
                       value={code}
                       onChange={(e) =>
-                        setCode(e.target.value.replace(/\D/g, ""))
+                        setCode(e.target.value.replace(/\D/g, "").slice(0, 6))
                       }
                       required
                     />
@@ -244,40 +282,85 @@ export function AuthScreen({
               <>
                 <label>
                   {creating ? "New password" : "Password"}
-                  <input
-                    autoFocus
-                    name="password"
-                    type="password"
-                    autoComplete={
-                      creating ? "new-password" : "current-password"
-                    }
-                    minLength={creating ? 12 : undefined}
-                    maxLength={256}
-                    required
-                    readOnly={busy}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
+                  <span className="password-field">
+                    <input
+                      autoFocus
+                      name="password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete={
+                        creating ? "new-password" : "current-password"
+                      }
+                      minLength={creating ? 12 : undefined}
+                      maxLength={256}
+                      required
+                      readOnly={busy}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      aria-label={
+                        showPassword ? "Hide password" : "Show password"
+                      }
+                      aria-pressed={showPassword}
+                      disabled={busy}
+                      onClick={() => setShowPassword((value) => !value)}
+                    >
+                      {showPassword ? (
+                        <EyeOff size={18} aria-hidden="true" />
+                      ) : (
+                        <Eye size={18} aria-hidden="true" />
+                      )}
+                    </button>
+                  </span>
                 </label>
                 {creating && (
                   <label>
                     Confirm password
-                    <input
-                      name="confirmPassword"
-                      type="password"
-                      autoComplete="new-password"
-                      minLength={12}
-                      maxLength={256}
-                      required
-                      readOnly={busy}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                    />
+                    <span className="password-field">
+                      <input
+                        name="confirmPassword"
+                        type={showConfirmPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        minLength={12}
+                        maxLength={256}
+                        required
+                        readOnly={busy}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="password-toggle"
+                        aria-label={
+                          showConfirmPassword
+                            ? "Hide confirmation password"
+                            : "Show confirmation password"
+                        }
+                        aria-pressed={showConfirmPassword}
+                        disabled={busy}
+                        onClick={() =>
+                          setShowConfirmPassword((value) => !value)
+                        }
+                      >
+                        {showConfirmPassword ? (
+                          <EyeOff size={18} aria-hidden="true" />
+                        ) : (
+                          <Eye size={18} aria-hidden="true" />
+                        )}
+                      </button>
+                    </span>
                   </label>
                 )}
               </>
             )}
           </>
+        )}
+        {info && (
+          <p className="admin-banner" role="status" aria-live="polite">
+            {info}
+          </p>
         )}
         {error && (
           <p className="notice error" role="alert">

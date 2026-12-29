@@ -284,4 +284,68 @@ describe("hosted local migration", () => {
       expect(restored.gpa?.courses).toEqual({ new: {} });
     },
   );
+
+  it("blocks mismatched Settings import when connected and preserves verified account when matching", async () => {
+    const user = "settings-connected";
+    await seed(user);
+    const { options, payload } = fixture(user);
+    const localOnly = { ...payload, credentials: undefined };
+    await expect(
+      restoreBackup(localOnly, { ...options, currentAccount: "other-student" }),
+    ).rejects.toThrow("disconnectBeforeSwitchingAccounts");
+    expect(options.onImported).not.toHaveBeenCalled();
+    expect(options.appearance.setTheme).not.toHaveBeenCalled();
+
+    await restoreBackup(localOnly, {
+      ...options,
+      currentAccount: "same-provider",
+    });
+    expect(options.onImported).toHaveBeenCalledTimes(1);
+    expect((await repo.load(user)).account).toBe("same-provider");
+  });
+
+  it("stops import without modifying local data on 401 signInRequired", async () => {
+    const user = "expired-session";
+    await seed(user);
+    const before = await repo.load(user);
+    const { options, payload } = fixture(user);
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ error: "signInRequired" }, { status: 401 }),
+    );
+    await expect(restoreBackup(payload, options)).rejects.toThrow(
+      "signInRequired",
+    );
+    expect(options.onImported).not.toHaveBeenCalled();
+    expect(options.appearance.setTheme).not.toHaveBeenCalled();
+    expect(await repo.load(user)).toEqual(before);
+  });
+
+  it("allows offline cache access and records importedAccount for disconnected local-only backups", async () => {
+    const user = "imported-only";
+    await repo.unlock(user);
+    const imported = { ...sample("imp"), account: undefined };
+    const gen = await repo.generation(user);
+    await repo.save(
+      imported,
+      { expectedGeneration: gen, importedAccount: "same-provider", clearPending: true },
+      user,
+    );
+    expect((await repo.refreshContext(user)).importedAccount).toBe(
+      "same-provider",
+    );
+    const confirmed = await repo.confirmAccess(
+      undefined,
+      Date.now() + 60000,
+      gen,
+      () => true,
+      false,
+      undefined,
+      user,
+    );
+    expect(confirmed).toBeDefined();
+    const ws = await repo.workspace(user);
+    expect(readable(ws)).toBe(true);
+    await repo.save({ ...imported, account: "same-provider" }, undefined, user);
+    expect((await repo.refreshContext(user)).importedAccount).toBeUndefined();
+  });
 });
