@@ -7,17 +7,34 @@ import {
   ExternalLink,
   RefreshCw,
 } from "lucide-react";
-import { api, requestFeedback, type RequestFeedback } from "./api";
+import {
+  api,
+  RequestError,
+  requestFeedback,
+  type RequestFeedback,
+} from "./api";
 import { Dialog } from "./Dialogs";
 import * as repository from "./repository";
 import {
   HOSTED_APP_URL,
-  encryptMigrationBackup,
+  encryptMigrationBackupWithinLimit,
   repositorySettingsUrl,
   type MigrationAppearance,
   type MigrationCredentialsBackup,
   type MigrationPayload,
 } from "./core/migration";
+
+const exportProviderLabels: Record<string, string> = {
+  schoology: "Schoology",
+  visibility: "hidden class settings",
+  campus: "Infinite Campus",
+  carmen: "CarmenCanvas",
+};
+
+function formatExportErrors(codes: string[]): string {
+  const labels = codes.map((code) => exportProviderLabels[code] ?? code);
+  return `GradeViewer couldn’t export ${labels.join(", ")}. Your old copy was not disconnected.`;
+}
 
 function readAppearance(): MigrationAppearance {
   const out: MigrationAppearance = {};
@@ -36,8 +53,7 @@ function readAppearance(): MigrationAppearance {
   return out;
 }
 
-function downloadFile(contents: string, filename: string) {
-  const blob = new Blob([contents], { type: "application/json" });
+function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -65,12 +81,15 @@ export function MigrationExport({
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<RequestFeedback>();
-  const [archive, setArchive] = useState<string>();
+  const [archiveBlob, setArchiveBlob] = useState<Blob>();
   const [summary, setSummary] = useState<string[]>([]);
-  const [cleanedUp, setCleanedUp] = useState(!connected);
+  const [metadataOmitted, setMetadataOmitted] = useState(false);
+  const [cleanedUp, setCleanedUp] = useState(false);
+  const [capturedWorkflowUrl, setCapturedWorkflowUrl] = useState(workflowUrl);
 
   async function disconnectOldCopy() {
     if (cleanedUp) return true;
+    if (workflowUrl) setCapturedWorkflowUrl(workflowUrl);
     await onCleanupOldCopy();
     setCleanedUp(true);
     return true;
@@ -90,7 +109,7 @@ export function MigrationExport({
     }
   }
 
-  async function handleExportAndDisconnect(event: FormEvent) {
+  async function handleExport(event: FormEvent) {
     event.preventDefault();
     if (!password || busy) return;
     setBusy(true);
@@ -100,6 +119,13 @@ export function MigrationExport({
         "migration/export",
         { password },
       );
+      if (credentials.errors?.length) {
+        setError({
+          tone: "error",
+          message: formatExportErrors(credentials.errors),
+        });
+        return;
+      }
       const saved = await repository.load();
       const appearance = readAppearance();
       const payload: MigrationPayload = {
@@ -112,7 +138,9 @@ export function MigrationExport({
         },
         credentials,
       };
-      const encrypted = await encryptMigrationBackup(payload, password);
+      const { encrypted, metadataOmitted: omitted } =
+        await encryptMigrationBackupWithinLimit(payload, password);
+      const blob = new Blob([encrypted], { type: "application/json" });
       const items: string[] = [];
       const courseCount = saved.courses.length;
       const historyCount = saved.courses.reduce(
@@ -136,30 +164,36 @@ export function MigrationExport({
       if (credentials.campus) items.push("Infinite Campus session & classes");
       if (credentials.carmen) items.push("CarmenCanvas session");
 
-      downloadFile(encrypted, "gradeviewer-backup.gvpack");
-      setArchive(encrypted);
+      downloadBlob(blob, "gradeviewer-backup.gvpack");
+      setArchiveBlob(blob);
       setSummary(items);
+      setMetadataOmitted(omitted);
       setPassword("");
-      setDoneMode("exported");
-
-      try {
-        await disconnectOldCopy();
-      } catch (disconnectFailure) {
-        setError(requestFeedback(disconnectFailure));
-      }
     } catch (failure) {
-      setError(requestFeedback(failure));
+      if (
+        failure instanceof RequestError &&
+        failure.code === "migrationExportFailed" &&
+        failure.details?.length
+      ) {
+        setError({
+          tone: "error",
+          message: formatExportErrors(failure.details),
+        });
+      } else {
+        setError(requestFeedback(failure));
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  async function retryDisconnect() {
+  async function handleConfirmDisconnect() {
     if (busy || cleanedUp) return;
     setBusy(true);
     setError(undefined);
     try {
       await disconnectOldCopy();
+      setDoneMode("exported");
     } catch (failure) {
       setError(requestFeedback(failure));
     } finally {
@@ -167,9 +201,13 @@ export function MigrationExport({
     }
   }
 
+  const resolvedWorkflowUrl = workflowUrl ?? capturedWorkflowUrl;
+  const awaitingConfirmation = Boolean(archiveBlob) && !doneMode;
   const title = doneMode
     ? "Ready for the new GradeViewer"
-    : "GradeViewer has moved";
+    : awaitingConfirmation
+      ? "Confirm your backup is saved"
+      : "GradeViewer has moved";
 
   return (
     <Dialog
@@ -179,13 +217,12 @@ export function MigrationExport({
       hideClose={blocking}
     >
       <div className="migration-export">
-        {!doneMode ? (
+        {!doneMode && !awaitingConfirmation ? (
           <>
             <p>
               Personal GradeViewer copies are retired and background Infinite
               Campus checks have stopped. Choose how you want to move — this old
-              copy disconnects automatically right here, so you don’t need to
-              come back to this tab.
+              copy disconnects cleanly once you finish.
             </p>
 
             {error && (
@@ -221,11 +258,11 @@ export function MigrationExport({
               </summary>
               <form
                 className="dialog-form"
-                onSubmit={(e) => void handleExportAndDisconnect(e)}
+                onSubmit={(e) => void handleExport(e)}
               >
                 <p className="muted">
-                  Downloads an encrypted backup (<code>gradeviewer-backup.gvpack</code>)
-                  and immediately disconnects this old copy.
+                  Downloads an encrypted backup (<code>gradeviewer-backup.gvpack</code>).
+                  This old copy stays connected until you confirm the file saved.
                 </p>
                 <label>
                   Current app password
@@ -245,11 +282,63 @@ export function MigrationExport({
                 >
                   <Download size={17} aria-hidden="true" />
                   {busy
-                    ? "Exporting & disconnecting…"
-                    : "Download backup & disconnect old copy"}
+                    ? "Preparing backup…"
+                    : "Download encrypted backup"}
                 </button>
               </form>
             </details>
+          </>
+        ) : awaitingConfirmation ? (
+          <>
+            <div className="migration-check" role="status">
+              <CheckCircle2 size={18} aria-hidden="true" />
+              <span>
+                Downloaded <code>gradeviewer-backup.gvpack</code>
+                {summary.length > 0 ? ` (${summary.join(" · ")})` : ""}. Your
+                old copy is still intact until you confirm below.
+              </span>
+            </div>
+
+            {metadataOmitted && (
+              <p className="muted">
+                Cached course metadata was omitted so the backup fits under the
+                10 MiB limit. Your grade history, What-If edits, and connections
+                are preserved; live metadata refreshes automatically on the new
+                app.
+              </p>
+            )}
+
+            {error && (
+              <p className="notice error" role="alert">
+                {error.message}
+              </p>
+            )}
+
+            <button
+              type="button"
+              className="primary full"
+              disabled={busy}
+              onClick={() => void handleConfirmDisconnect()}
+            >
+              {busy
+                ? "Disconnecting old copy…"
+                : "I saved gradeviewer-backup.gvpack — disconnect this old copy"}
+              <ArrowRight size={16} aria-hidden="true" />
+            </button>
+
+            {archiveBlob && (
+              <button
+                type="button"
+                className="secondary full"
+                disabled={busy}
+                onClick={() =>
+                  downloadBlob(archiveBlob, "gradeviewer-backup.gvpack")
+                }
+              >
+                <Download size={16} aria-hidden="true" />
+                Download backup again
+              </button>
+            )}
           </>
         ) : (
           <>
@@ -261,6 +350,13 @@ export function MigrationExport({
                   {summary.length > 0 ? ` (${summary.join(" · ")})` : ""}.
                 </span>
               </div>
+            )}
+
+            {metadataOmitted && doneMode === "exported" && (
+              <p className="muted">
+                Cached course metadata was omitted to fit under the 10 MiB
+                limit; live metadata refreshes automatically on the new app.
+              </p>
             )}
 
             {cleanedUp ? (
@@ -282,7 +378,7 @@ export function MigrationExport({
                   type="button"
                   className="secondary full"
                   disabled={busy}
-                  onClick={() => void retryDisconnect()}
+                  onClick={() => void handleConfirmDisconnect()}
                 >
                   <RefreshCw size={16} aria-hidden="true" />
                   {busy ? "Disconnecting…" : "Retry disconnect old copy"}
@@ -313,12 +409,12 @@ export function MigrationExport({
               Open new GradeViewer <ExternalLink size={16} aria-hidden="true" />
             </a>
 
-            {archive && (
+            {archiveBlob && (
               <button
                 type="button"
                 className="secondary full"
                 onClick={() =>
-                  downloadFile(archive, "gradeviewer-backup.gvpack")
+                  downloadBlob(archiveBlob, "gradeviewer-backup.gvpack")
                 }
               >
                 <Download size={16} aria-hidden="true" />
@@ -342,7 +438,7 @@ export function MigrationExport({
               </a>
               <a
                 className="secondary full migration-link-btn"
-                href={repositorySettingsUrl(workflowUrl)}
+                href={repositorySettingsUrl(resolvedWorkflowUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
               >

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { CredentialVault, type Env } from "../worker/index";
+import { PortalService } from "../worker/portal";
+import { seal } from "../worker/crypto";
 import {
   encryptMigrationBackup,
+  encryptMigrationBackupWithinLimit,
   decryptMigrationBackup,
   repositorySettingsUrl,
   type MigrationPayload,
@@ -11,6 +14,7 @@ import { syntheticPayload } from "./schoology-fixture";
 class MemoryStorage {
   private map = new Map<string, unknown>();
   alarm: number | null = null;
+  setAlarmCalls = 0;
   async get<T>(key: string) {
     return structuredClone(this.map.get(key)) as T | undefined;
   }
@@ -30,6 +34,7 @@ class MemoryStorage {
     return this.alarm;
   }
   async setAlarm(v: number) {
+    this.setAlarmCalls++;
     this.alarm = v;
   }
   async deleteAlarm() {
@@ -41,7 +46,9 @@ class MemoryStorage {
 }
 
 class TestVault extends CredentialVault {
+  upstreamCalls: string[] = [];
   protected upstream = async (request: Request) => {
+    this.upstreamCalls.push(request.url);
     const p = syntheticPayload("100");
     const path = new URL(request.url).pathname.slice(4);
     const routes: Record<string, unknown> = {
@@ -218,5 +225,249 @@ describe("v0.3.7 migration export", () => {
     const disc = await call("disconnect", {}, login.cookie);
     expect(disc.status).toBe(200);
     expect(await storage.getAlarm()).toBeNull();
+  });
+
+  it("surfaces unseal/export errors for connected providers instead of returning empty", async () => {
+    const { call, storage } = makeVault();
+    const login = await call("login", { password: "owner-app-password-1234" });
+    const cookie = login.cookie;
+
+    // Seed Schoology credentials and visibility, then corrupt all encrypted blobs
+    const start = await call(
+      "scan/start",
+      {
+        key: "schoology-key-1",
+        secret: "schoology-secret-1",
+        includeRoots: true,
+        prefetchMetadata: true,
+      },
+      cookie,
+    );
+    await call("scan/commit", { scan: start.data.scan }, cookie);
+    const st = await call("status", undefined, cookie);
+    await call(
+      "course-visibility",
+      {
+        account: "student-1",
+        scope: st.data.schoologyVisibility.scope,
+        section: "100",
+        hidden: true,
+      },
+      cookie,
+    );
+
+    const brokenEnvelope = { v: 1, iv: "bad", ct: "bad" };
+    const storedVault = await storage.get<Record<string, unknown>>("vault");
+    await storage.put("vault", {
+      ...storedVault,
+      credentials: brokenEnvelope,
+      visibility: brokenEnvelope,
+    });
+    await storage.put("portal-campus", brokenEnvelope);
+    await storage.put("portal-carmen", brokenEnvelope);
+
+    const exp = await call(
+      "migration/export",
+      { password: "owner-app-password-1234" },
+      cookie,
+    );
+    expect(exp.status).toBe(500);
+    expect(exp.data.error).toBe("migrationExportFailed");
+    expect(exp.data.errors).toEqual([
+      "schoology",
+      "visibility",
+      "campus",
+      "carmen",
+    ]);
+  });
+
+  it("preserves profileAccount in PortalService.exportBackup()", async () => {
+    const storage = new MemoryStorage();
+    const password = "owner-app-password-1234";
+    const portalState = {
+      browserMs: 0,
+      connection: {
+        portal: "https://district.infinitecampus.org/campus/portal/students/school.jsp",
+        account: "campus-account-1",
+        profileAccount: "student-number-98765",
+        selected: ["section-1"],
+        entry: "https://district.infinitecampus.org/campus/apps/portal/student",
+      },
+    };
+    await storage.put("portal-campus", await seal(portalState, password));
+
+    const service = new PortalService(
+      storage as unknown as DurableObjectStorage,
+      password,
+      undefined,
+      fetch,
+      "campus",
+    );
+    const backup = await service.exportBackup();
+    expect(backup).toMatchObject({
+      portal: portalState.connection.portal,
+      account: "campus-account-1",
+      profileAccount: "student-number-98765",
+      selected: ["section-1"],
+      entry: portalState.connection.entry,
+    });
+  });
+
+  it("strips saved.metadata when oversized and rejects backups still exceeding the size cap", async () => {
+    const makePayload = (
+      metadataText: string,
+      courseNotes: string,
+    ): MigrationPayload => ({
+      schema: 1,
+      exportedAt: Date.now(),
+      local: {
+        saved: {
+          schema: 1,
+          account: "student-1",
+          courses: [
+            {
+              id: courseNotes,
+              title: "Math",
+              term: { id: "t1", name: "Term 1" },
+              grade: { percent: 95, letter: "A" },
+              history: [],
+              assignments: [],
+              categories: [],
+              fields: {},
+              fetched: Date.now(),
+            } as unknown as NonNullable<MigrationPayload["local"]>["saved"] extends { courses: (infer C)[] } ? C : never,
+          ],
+          scenarios: {},
+          metadata: {
+            "100": {
+              account: "student-1",
+              fetched: Date.now(),
+              fingerprint: "fp-1",
+              payload: {
+                section: { description: metadataText },
+                items: [],
+                categories: [],
+                periods: [],
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const maxBytes = 2000;
+    const stripped = await encryptMigrationBackupWithinLimit(
+      makePayload("x".repeat(3000), "small-id"),
+      "owner-app-password-1234",
+      { maxBytes, iterations: 100_000 },
+    );
+    expect(stripped.metadataOmitted).toBe(true);
+    expect(new TextEncoder().encode(stripped.encrypted).byteLength).toBeLessThanOrEqual(maxBytes);
+    const decrypted = await decryptMigrationBackup(
+      stripped.encrypted,
+      "owner-app-password-1234",
+    );
+    expect(decrypted.local?.saved?.metadata).toBeUndefined();
+    expect(decrypted.local?.saved?.courses[0].id).toBe("small-id");
+
+    await expect(
+      encryptMigrationBackupWithinLimit(
+        makePayload("x".repeat(100), "y".repeat(3000)),
+        "owner-app-password-1234",
+        { maxBytes, iterations: 100_000 },
+      ),
+    ).rejects.toThrow("backupTooLarge");
+  });
+
+  it("blocks alarm re-arming, foreground refresh scans, and start routes under MIGRATION_SUNSET=1", async () => {
+    const { call, storage, vault } = makeVault({ MIGRATION_SUNSET: "1" });
+    const password = "owner-app-password-1234";
+    const login = await call("login", { password });
+    const cookie = login.cookie;
+
+    // Seed a connected Schoology vault and connected Campus portal with missing alarm deadline
+    const storedVault = await storage.get<Record<string, unknown>>("vault");
+    await storage.put("vault", {
+      ...storedVault,
+      account: "student-1",
+      credentials: await seal(
+        { key: "k", secret: "s", account: "student-1" },
+        password,
+      ),
+    });
+    await storage.put(
+      "portal-campus",
+      await seal(
+        {
+          browserMs: 0,
+          connection: {
+            portal: "https://district.infinitecampus.org/campus/portal/students/school.jsp",
+            account: "campus-account-1",
+            selected: ["s1"],
+            jar: { version: "tough-cookie@5", storeType: "MemoryCookieStore", rejectPublicSuffixes: true, enableLooseMode: false, allowSpecialUseDomain: true, prefixSecurity: "silent", cookies: [] },
+          },
+        },
+        password,
+      ),
+    );
+
+    // Status reports connected state without arming alarms or starting maintenance
+    const st = await call("status", undefined, cookie);
+    expect(st.status).toBe(200);
+    expect(st.data.sunset).toBe(true);
+    expect(st.data.portals.campus.connected).toBe(true);
+    expect(st.data.portals.campus.maintenance).toBe(false);
+    expect(storage.setAlarmCalls).toBe(0);
+    expect(await storage.getAlarm()).toBeNull();
+
+    // refresh/start returns status cleanly with zero upstream requests
+    for (const provider of ["schoology", "campus", "carmen"] as const) {
+      const ref = await call("refresh/start", { provider }, cookie);
+      expect(ref.status).toBe(200);
+      expect(ref.data.status.sunset).toBe(true);
+      expect(ref.data.schoology).toBeUndefined();
+      expect(ref.data.campus).toBeUndefined();
+      expect(ref.data.carmen).toBeUndefined();
+    }
+    expect(vault.upstreamCalls).toHaveLength(0);
+
+    // Direct scan/start, campus/start, and carmen/start are rejected with 409 migrationSunsetActive
+    const scan = await call(
+      "scan/start",
+      { key: "k", secret: "s" },
+      cookie,
+    );
+    expect(scan.status).toBe(409);
+    expect(scan.data.error).toBe("migrationSunsetActive");
+
+    const campusStart = await call(
+      "campus/start",
+      { portal: "https://district.infinitecampus.org/campus/portal/students/school.jsp" },
+      cookie,
+    );
+    expect(campusStart.status).toBe(409);
+    expect(campusStart.data.error).toBe("migrationSunsetActive");
+
+    const carmenStart = await call(
+      "carmen/start",
+      { portal: "https://osu.instructure.com" },
+      cookie,
+    );
+    expect(carmenStart.status).toBe(409);
+    expect(carmenStart.data.error).toBe("migrationSunsetActive");
+
+    // disconnect still succeeds and keeps alarm cleared
+    const disc = await call("disconnect", {}, cookie);
+    expect(disc.status).toBe(200);
+    expect(await storage.getAlarm()).toBeNull();
+  });
+
+  it("rejects disconnect with 409 disconnectBusy when a portal acquisition is active", async () => {
+    const { call, vault } = makeVault();
+    const login = await call("login", { password: "owner-app-password-1234" });
+    (vault as unknown as { portalAcquisitions: Set<"campus" | "carmen"> }).portalAcquisitions.add("campus");
+    const disc = await call("disconnect", {}, login.cookie);
+    expect(disc.status).toBe(409);
+    expect(disc.data.error).toBe("disconnectBusy");
   });
 });

@@ -258,6 +258,7 @@ export class PortalService {
     protected upstream: Fetcher = fetch,
     protected kind: "campus" | "carmen" = "campus",
     private background?: PortalBackground,
+    private sunset = false,
   ) {}
   private requests = 0;
   private bytes = 0;
@@ -483,6 +484,7 @@ export class PortalService {
     next: number,
     storage: Pick<DurableObjectStorage, "getAlarm" | "setAlarm"> = this.storage,
   ) {
+    if (this.sunset) return;
     const current = await storage.getAlarm?.();
     if (!current || next < current) await storage.setAlarm(next);
   }
@@ -552,31 +554,33 @@ export class PortalService {
       if (!encrypted) return this.connectionStatus(undefined);
       const s = await this.load(encrypted),
         c = s.connection;
-      const deadline = c?.keepConnected ? c.nextMaintenance : undefined;
-      if (
-        c?.account &&
-        c.jar &&
-        !deadline &&
-        !c.pending &&
-        !c.closing &&
-        !c.needsReconnect &&
-        !c.maintenancePaused &&
-        (this.kind === "campus" ||
-          (!c.keepConnected && (c.maintenanceFailures ?? 0) < 3))
-      ) {
-        this.startMaintenance(c);
-        await this.save(s);
-      } else if (
-        c &&
-        deadline &&
-        !c.pending &&
-        !c.closing &&
-        !c.needsReconnect &&
-        !c.maintenancePaused
-      ) {
-        await this.arm(Math.max(Date.now(), deadline));
+      if (!this.sunset) {
+        const deadline = c?.keepConnected ? c.nextMaintenance : undefined;
+        if (
+          c?.account &&
+          c.jar &&
+          !deadline &&
+          !c.pending &&
+          !c.closing &&
+          !c.needsReconnect &&
+          !c.maintenancePaused &&
+          (this.kind === "campus" ||
+            (!c.keepConnected && (c.maintenanceFailures ?? 0) < 3))
+        ) {
+          this.startMaintenance(c);
+          await this.save(s);
+        } else if (
+          c &&
+          deadline &&
+          !c.pending &&
+          !c.closing &&
+          !c.needsReconnect &&
+          !c.maintenancePaused
+        ) {
+          await this.arm(Math.max(Date.now(), deadline));
+        }
+        if (c?.closing) await this.arm(Date.now() + 30_000);
       }
-      if (c?.closing) await this.arm(Date.now() + 30_000);
       if (prepareSnapshot) this.preparedSnapshot = s;
       return this.connectionStatus(c);
     } catch (error) {
@@ -2125,6 +2129,7 @@ export class PortalService {
     return {
       portal: c.portal,
       ...(c.account ? { account: c.account } : {}),
+      ...(c.profileAccount ? { profileAccount: c.profileAccount } : {}),
       ...(c.subject ? { subject: c.subject } : {}),
       ...(c.entry ? { entry: c.entry } : {}),
       selected: [...c.selected],

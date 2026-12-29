@@ -230,6 +230,7 @@ export default function App({
     [status, setStatus] = useState<Status | undefined>(() =>
       initialLocked ? { authenticated: false, connected: false } : undefined,
     ),
+    statusRef = useRef<Status | undefined>(status),
     [schoologyCheck, setSchoologyCheck] = useState<{
       account?: string;
       result: SchoologyCheck;
@@ -409,6 +410,9 @@ export default function App({
       return next;
     });
   }
+  useLayoutEffect(() => {
+    statusRef.current = status;
+  }, [status]);
   function apply(s: SavedState) {
     stateRef.current = s;
     setState(s);
@@ -736,7 +740,8 @@ export default function App({
           deferSchoology ||
           receipt?.locked ||
           mayCoalesce ||
-          recovered
+          recovered ||
+          statusRef.current?.sunset
             ? { status: await api<Status>("status") }
             : await beginRefresh(
                 { ...latest, primaryLms },
@@ -781,6 +786,21 @@ export default function App({
         const retry = checked.refreshRetry;
         if (!current()) return;
         setRefreshRetry(retry?.account === s.account ? retry : undefined);
+        if (s.sunset) {
+          if (
+            await publishVerified(
+              s,
+              generation,
+              current,
+              s.connected &&
+                latest.account === s.account &&
+                hasSavedGrades(latest),
+            )
+          ) {
+            setError(undefined);
+          }
+          return;
+        }
         if (claimSchoology) {
           if (
             !onlineAndVisible() ||
@@ -1237,7 +1257,7 @@ export default function App({
       const returning = document.visibilityState === "visible" && wasHidden;
       wasHidden = document.visibilityState === "hidden";
       if (returning) {
-        void refresh().catch(() => {});
+        if (!statusRef.current?.sunset) void refresh().catch(() => {});
         checkInstalledShell();
       }
     };
@@ -1252,7 +1272,7 @@ export default function App({
       expireCache();
       if (!e.persisted) return;
       openChannel();
-      void refresh().catch(() => {});
+      if (!statusRef.current?.sunset) void refresh().catch(() => {});
       checkInstalledShell();
     };
     window.addEventListener("beforeinstallprompt", installer);
@@ -1528,6 +1548,7 @@ export default function App({
       refreshRetry.phase !== "waiting" ||
       busy ||
       !status?.authenticated ||
+      status.sunset ||
       !status.schoologyConnected ||
       status.account !== refreshRetry.account ||
       (status.sessionExpires !== undefined &&
@@ -4167,21 +4188,31 @@ export default function App({
           connected={Boolean(status?.connected)}
           workflowUrl={status?.updateDispatch?.workflowUrl}
           onCleanupOldCopy={async () => {
+            const wasSunset = Boolean(status?.sunset);
             await api("disconnect", {});
             closePortalSignIns();
             apply(emptyState());
             await repository.clear();
-            setStatus((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    connected: false,
-                    schoologyConnected: false,
-                    account: undefined,
-                    portals: undefined,
-                  }
-                : prev,
-            );
+            if (wasSunset) {
+              setMigrationOpen(true);
+              hideCache({
+                authenticated: false,
+                connected: false,
+                sunset: true,
+              });
+            } else {
+              setStatus((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      connected: false,
+                      schoologyConnected: false,
+                      account: undefined,
+                      portals: undefined,
+                    }
+                  : prev,
+              );
+            }
             broadcast("disconnect");
           }}
           close={() => {

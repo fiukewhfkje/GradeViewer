@@ -419,6 +419,9 @@ export class CredentialVault {
       return upstream(request);
     };
   }
+  private isSunset() {
+    return this.env.MIGRATION_SUNSET === "1";
+  }
   private async revokePortalSignIns() {
     const campus = await this.portals("campus").revokeSignIn();
     const carmen = await this.portals("carmen").revokeSignIn();
@@ -452,11 +455,12 @@ export class CredentialVault {
           );
         },
       },
+      this.isSunset(),
     );
   }
   async alarm() {
     await this.enqueue(async () => {
-      if (this.env.MIGRATION_SUNSET === "1") {
+      if (this.isSunset()) {
         await this.ctx.storage.deleteAlarm?.();
         return;
       }
@@ -1193,7 +1197,7 @@ export class CredentialVault {
       committedScan: authenticated ? vault.lastCommittedScan : undefined,
       cooldown: authenticated ? vault.cooldown : undefined,
       ...(refreshDelay > 0 ? { refreshAvailableAt: now + refreshDelay } : {}),
-      ...(this.env.MIGRATION_SUNSET === "1" ? { sunset: true } : {}),
+      ...(this.isSunset() ? { sunset: true } : {}),
     };
   }
   private async prepareUpdateDispatch({
@@ -1349,6 +1353,9 @@ export class CredentialVault {
           typeof b.previousAccount === "string"),
     );
     scanOptions(b);
+    if (this.isSunset()) {
+      return { status: await this.status(vault, authenticated, session) };
+    }
     const schoologyUpstream = this.schoologyFetcher(vault);
     let campusCooldown = 0;
     const limitedCampus = cooldownFetcher(
@@ -1534,7 +1541,7 @@ export class CredentialVault {
           connected: false,
           needsPassword: true,
           resetId: saved?.resetId,
-          ...(this.env.MIGRATION_SUNSET === "1" ? { sunset: true } : {}),
+          ...(this.isSunset() ? { sunset: true } : {}),
         };
         if (route === "setup/finish" && post) {
           const { password } = body();
@@ -1608,33 +1615,56 @@ export class CredentialVault {
           return await this.resetVault(session);
         } else if (route === "migration/export" && post) {
           await this.requirePassword(vault, body().password, now);
-          const schoology = vault.credentials
-            ? await unseal<Credentials>(
+          const errors: string[] = [];
+          let schoology: Credentials | undefined;
+          if (vault.credentials) {
+            try {
+              schoology = await unseal<Credentials>(
                 vault.credentials,
                 this.currentRootKey(),
-              ).catch(() => undefined)
-            : undefined;
-          const visibility =
-            vault.account && vault.credentials
-              ? await this.visibility(vault).catch(() => undefined)
-              : undefined;
-          const [campus, carmen] = await Promise.all([
-            this.portals("campus").exportBackup().catch(() => undefined),
-            this.portals("carmen").exportBackup().catch(() => undefined),
+              );
+            } catch {
+              errors.push("schoology");
+            }
+          }
+          let visibility:
+            | { account: string; hidden: string[] }
+            | undefined;
+          if (vault.account && vault.credentials) {
+            try {
+              const saved = await this.visibility(vault);
+              visibility = {
+                account: saved.account,
+                hidden: saved.hidden,
+              };
+            } catch {
+              errors.push("visibility");
+            }
+          }
+          const [campusResult, carmenResult] = await Promise.all([
+            this.portals("campus")
+              .exportBackup()
+              .then((value) => ({ ok: true as const, value }))
+              .catch(() => ({ ok: false as const })),
+            this.portals("carmen")
+              .exportBackup()
+              .then((value) => ({ ok: true as const, value }))
+              .catch(() => ({ ok: false as const })),
           ]);
-          result = json({
-            ...(schoology ? { schoology } : {}),
-            ...(visibility
-              ? {
-                  visibility: {
-                    account: visibility.account,
-                    hidden: visibility.hidden,
-                  },
-                }
-              : {}),
-            ...(campus ? { campus } : {}),
-            ...(carmen ? { carmen } : {}),
-          });
+          if (!campusResult.ok) errors.push("campus");
+          if (!carmenResult.ok) errors.push("carmen");
+          if (errors.length > 0 || !campusResult.ok || !carmenResult.ok) {
+            result = json({ error: "migrationExportFailed", errors }, 500);
+          } else {
+            const campus = campusResult.value;
+            const carmen = carmenResult.value;
+            result = json({
+              ...(schoology ? { schoology } : {}),
+              ...(visibility ? { visibility } : {}),
+              ...(campus ? { campus } : {}),
+              ...(carmen ? { carmen } : {}),
+            });
+          }
         } else if (route === "updates/dispatch" && post) {
           result = await this.prepareUpdateDispatch(body());
         } else if (
@@ -1713,6 +1743,8 @@ export class CredentialVault {
           const action = route.slice(7);
           if (!PortalService.supports(action))
             throw new ApiError(404, "notFound");
+          if (action === "start" && this.isSunset())
+            throw new ApiError(409, "migrationSunsetActive");
           if (kind === "campus" && !vault.account)
             throw new ApiError(409, "schoologyFirst");
           const value = await this.portals(kind).handle(action, body());
@@ -1744,6 +1776,9 @@ export class CredentialVault {
             "Set-Cookie": setCookie("", 0),
           });
         } else if (route === "disconnect" && post) {
+          const portalCleanupPending = await this.revokePortalSignIns();
+          if (this.portalAcquisitions.size || portalCleanupPending)
+            throw new ApiError(409, "disconnectBusy");
           await this.portals().handle("disconnect");
           await this.portals("carmen").handle("disconnect");
           await this.ctx.storage.deleteAlarm?.();
@@ -1759,6 +1794,8 @@ export class CredentialVault {
             "Set-Cookie": setCookie("", 0),
           });
         } else if (route === "scan/start" && post) {
+          if (this.isSunset())
+            throw new ApiError(409, "migrationSunsetActive");
           result = json(await this.startScan(vault, body(), now));
         } else if (route === "scan/reuse" && post) {
           const b = body(),

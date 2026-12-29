@@ -1,5 +1,13 @@
 # Project status
 
+## v0.3.7 sunset migration hardening · December 29, 2026
+
+Hardened the `v0.3.7-migration` sunset branch (not yet merged to `main`, pushed, or released):
+- **Two-step `.gvpack` backup confirmation & 10 MiB guard:** Separated encrypted backup download from destructive disconnect so users confirm `gradeviewer-backup.gvpack` saved (with in-memory **Download backup again** recovery for iOS Safari) before wiping the old Worker and IndexedDB. Oversized backups automatically strip reproducible `saved.metadata` to stay within 10 MiB and abort without disconnecting if still over limit.
+- **Explicit credential export error surfacing & `profileAccount`:** `POST /api/migration/export` distinguishes absent connections from unseal/export failures (`500 migrationExportFailed` with failing provider list) and blocks destructive disconnect on failure; `PortalService.exportBackup()` now includes `profileAccount`.
+- **Complete sunset traffic & alarm suppression:** Under `MIGRATION_SUNSET="1"`, `status()` never re-arms portal alarms, `POST /api/refresh/start` returns `{ status }` without foreground provider scans, `scan/start` / `campus/start` / `carmen/start` return `409 migrationSunsetActive`, `App.tsx` suppresses automatic foreground refreshes and cleans up already-disconnected sessions cleanly, and `POST /api/disconnect` revokes active portal sign-ins (`409 disconnectBusy` if an acquisition is still active).
+- **Verification:** Strict `tsc --noEmit`, `540/540` Vitest tests across 24 files, production build, `wrangler deploy --dry-run` (`MIGRATION_SUNSET="1"`), and 125-file `release:package` passed locally. Physical iPhone Safari `.gvpack` download-sheet behavior and live personal-Worker rollout remain unverified.
+
 ## v0.3.7 sunset migration & hosted branch · December 28, 2026
 
 - **Stable v0.3.6 verified:** Tag `v0.3.6` (`c7806e5`) passed all GitHub Actions jobs, SLSA attestation (`gh attestation verify`), and archive checksum (`acf6d854...`). `release-rollout.yml` dispatched cleanly (`{"version":"v0.3.6","dispatched":3,"skipped":0,"failed":0}`), and both the main (`gradeviewer.fiukewhfkje.workers.dev`) and alternate (`gradeviewer.fiukewhfkje-168.workers.dev`, version `cfb064fa-7f16-4f23-9f69-400ce7e49ab4`) Workers served matching build `a1fcd938d9e1e898` with 9/9 cached assets and locked `/api/status`.

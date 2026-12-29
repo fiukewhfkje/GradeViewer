@@ -10,6 +10,7 @@ export class RequestError extends Error {
     public retryAfter?: number,
     public status?: number,
     public provider?: string,
+    public details?: string[],
   ) {
     super(code);
   }
@@ -104,6 +105,13 @@ export async function api<T>(
         : undefined,
       response.status,
       path.startsWith("carmen/") ? "carmen" : undefined,
+      value &&
+        typeof value === "object" &&
+        "errors" in value &&
+        Array.isArray(value.errors) &&
+        value.errors.every((item): item is string => typeof item === "string")
+        ? value.errors
+        : undefined,
     );
   return value as T;
 }
@@ -174,6 +182,13 @@ const messages: Record<string, string> = {
   passwordAlreadySet: "An app password is already set. Unlock GradeViewer to continue.",
   resetSetupBrowserRequired: "Finish choosing a password in the browser that reset GradeViewer.",
   resetBusy: "An update or sign-in is finishing. Try resetting again in a moment.",
+  disconnectBusy: "An active sign-in is finishing. Try disconnecting again in a moment.",
+  backupTooLarge:
+    "This backup exceeds the 10 MiB limit even without cached metadata. Your old copy was not disconnected. Use “Disconnect old copy & start fresh” to move with your live grades.",
+  migrationExportFailed:
+    "GradeViewer couldn’t export one or more saved connections. Your old copy was not disconnected.",
+  migrationSunsetActive:
+    "Personal GradeViewer copies are retired. Export your backup or disconnect this old copy to move to the new GradeViewer.",
   resetRequiresUpdate: "This Worker hasn’t received the data reset update. Install the latest GradeViewer update, then try again.",
   resetUnconfirmed: "GradeViewer couldn’t confirm the reset. Reopen the app to see whether it returns to password setup before trying again.",
   githubAuthorizationUnavailable: "Couldn’t connect to GitHub. Try again.",
