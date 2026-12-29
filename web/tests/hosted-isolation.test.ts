@@ -1,3 +1,4 @@
+import { PortalService } from "../worker/portal";
 import { expect, it, vi } from "vitest";
 import { harness } from "./hosted-harness";
 import {
@@ -7,7 +8,14 @@ import {
   type Envelope,
 } from "../worker/crypto";
 import { OWNER_DEFAULT_FEATURES } from "../shared/contracts";
-import { directory } from "../worker/http";
+import { directory, userVault } from "../worker/http";
+
+const saved = (account: string) => ({
+  schema: 1,
+  courses: [],
+  scenarios: {},
+  account,
+});
 
 async function connected() {
   const h = harness(),
@@ -187,9 +195,19 @@ it("checks provider features on every request and verifies owner authority insid
 });
 it("clears only the caller, rotates reset IDs and keeps the other user's visibility", async () => {
   const { call, owner, member } = await connected();
+  expect(
+    (await call("workspace", { saved: saved("student-beta") }, member.cookie))
+      .data.revision,
+  ).toBe(1);
   const clear = () => call("account/clear-data", {}, member.cookie);
   const reset = (await clear()).data.resetId;
   expect(reset).toBeTruthy();
+  const workspace = (await call("workspace", undefined, member.cookie)).data;
+  expect(workspace.saved).toBeUndefined();
+  expect(workspace.status).toMatchObject({
+    resetId: reset,
+    workspaceRevision: 0,
+  });
   expect((await call("status", undefined, member.cookie)).data).toMatchObject({
     resetId: reset,
     connected: false,
@@ -208,6 +226,8 @@ it("clears only the caller, rotates reset IDs and keeps the other user's visibil
 it("purges the deleted member's storage and alarm while preserving the owner", async () => {
   const { call, stores, owner, member } = await connected();
   const target = stores.get("user:" + member.user.id)!;
+  await call("workspace", { saved: saved("student-beta") }, member.cookie);
+  expect(target.data.has("workspace-sync")).toBe(true);
   await target.setAlarm(Date.now() + 60000);
   expect(
     (await call("admin/users/delete", { userId: member.user.id }, owner.cookie))
@@ -302,4 +322,189 @@ it("invalidates only the reset member’s sessions, preserving the owner session
   expect(reset.data.user.id).toBe(member.user.id);
   expect(await active(reset.cookie)).toBe(true);
   expect(await active(owner.cookie)).toBe(true);
+});
+
+it("binds encrypted workspaces to the hosted user, key, and connected account", async () => {
+  const { call, env, stores, owner, member } = await connected();
+  const a = stores.get("user:" + owner.user.id)!;
+  const b = stores.get("user:" + member.user.id)!;
+  const write = { saved: saved("student-alpha") };
+  expect((await call("workspace", write, owner.cookie)).data.revision).toBe(1);
+  expect(
+    (await call("workspace", undefined, member.cookie)).data.saved,
+  ).toBeUndefined();
+  for (const body of [undefined, { saved: saved("student-beta") }])
+    expect(
+      await call("workspace", body, member.cookie, {
+        "X-Workspace-User": owner.user.id,
+      }),
+    ).toMatchObject({ status: 403, data: { error: "identityMismatch" } });
+  for (const account of ["student-alpha", ""])
+    expect(
+      await call("workspace", { saved: saved(account) }, member.cookie),
+    ).toMatchObject({
+      status: 409,
+      data: { error: "workspaceAccountMismatch" },
+    });
+  const envelope = (await a.get<Envelope>("workspace-sync"))!;
+  expect(JSON.stringify([...a.data])).not.toContain('"scenarios"');
+  const key = async (id: string) => {
+    const identity = await stores
+      .get("user:" + id)!
+      .get<{ vaultSalt: string }>("identity");
+    return deriveUserRootKey(env.MASTER_VAULT_SECRET, id, identity!.vaultSalt);
+  };
+  const root = await key(owner.user.id);
+  await expect(unseal(envelope, root, owner.user.id)).resolves.toMatchObject({
+    schema: 1,
+    ...write,
+  });
+  await expect(unseal(envelope, root, member.user.id)).rejects.toThrow();
+  await expect(
+    unseal(envelope, await key(member.user.id), owner.user.id),
+  ).rejects.toThrow();
+  expect(
+    (await call("workspace", { saved: saved("student-beta") }, member.cookie))
+      .data.revision,
+  ).toBe(1);
+  await b.put("workspace-sync", envelope);
+  const recovered = (await call("workspace", undefined, member.cookie)).data;
+  expect(recovered).toMatchObject({
+    revision: 0,
+    status: { workspaceRevision: 0 },
+  });
+  expect(recovered.saved).toBeUndefined();
+  expect(b.data.has("workspace-sync")).toBe(false);
+  expect(
+    (await call("status", undefined, member.cookie)).data.workspaceRevision,
+  ).toBe(0);
+  expect((await call("workspace", undefined, owner.cookie)).data.saved).toEqual(
+    write.saved,
+  );
+});
+
+it("keeps the synced workspace on Schoology disconnect only while Carmen is connected", async () => {
+  const { call, env, stores, owner, member } = await connected();
+  const store = stores.get("user:" + owner.user.id)!;
+  const identity = await store.get<{ vaultSalt: string }>("identity");
+  const root = await deriveUserRootKey(
+    env.MASTER_VAULT_SECRET,
+    owner.user.id,
+    identity!.vaultSalt,
+  );
+  await store.put(
+    "portal-carmen",
+    await seal(
+      {
+        browserMs: 0,
+        connection: {
+          account: "carmen-account",
+          selected: [],
+          portal: "https://osu.instructure.com/",
+        },
+      },
+      root,
+      owner.user.id,
+    ),
+  );
+  for (const { cookie, user } of [owner, member]) {
+    const account = (await call("status", undefined, cookie)).data.account;
+    expect(
+      (await call("workspace", { saved: saved(account) }, cookie)).data
+        .revision,
+    ).toBe(1);
+    expect((await call("schoology/disconnect", {}, cookie)).status).toBe(200);
+    const preserved = user.id === owner.user.id;
+    expect(stores.get("user:" + user.id)!.data.has("workspace-sync")).toBe(
+      preserved,
+    );
+    const result = (await call("workspace", undefined, cookie)).data;
+    expect(result.status.workspaceRevision).toBe(preserved ? 1 : 0);
+    expect(result.saved).toEqual(preserved ? saved(account) : undefined);
+  }
+});
+
+it("batches folder reads and checks stored credentials on roots without a users/me request", async () => {
+  const { env, call, owner } = await connected();
+  const vault = userVault(env, owner.user.id) as unknown as {
+    upstream: (request: Request) => Promise<Response>;
+  };
+  const upstream = vault.upstream;
+  const requests = vi
+    .spyOn(vault, "upstream")
+    .mockImplementation(async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path.includes("/folder/"))
+        return Response.json({
+          "folder-item": [{ id: path.split("/").pop() }],
+        });
+      return upstream(request);
+    });
+  const start = () => call("scan/start", { includeRoots: true }, owner.cookie);
+  const {
+    data: { scan },
+  } = await start();
+  expect(
+    requests.mock.calls.map(([r]) => new URL(r.url).pathname).sort(),
+  ).toEqual([
+    "/v1/users/student-alpha/grades",
+    "/v1/users/student-alpha/sections",
+  ]);
+  const batch = (...ids: string[]) =>
+    call(
+      "scan/read-batch",
+      {
+        scan,
+        jobs: ids.map((extra) => ({
+          resource: "folder",
+          section: "100",
+          extra,
+        })),
+      },
+      owner.cookie,
+    );
+  expect((await batch("11", "12")).data.results).toEqual(
+    ["11", "12"].map((id) => ({
+      ok: true,
+      value: { data: { "folder-item": [{ id }] }, next: false },
+    })),
+  );
+  expect((await batch("../invalid")).status).toBe(400);
+  requests.mockImplementation(async () => new Response(null, { status: 401 }));
+  expect(await start()).toMatchObject({
+    status: 401,
+    data: { error: "schoologyCredentialsRejected" },
+  });
+});
+
+it("skips provider probes on warm refresh and unchanged Directory updates on commit", async () => {
+  const { env, call, owner } = await connected();
+  const rpc = vi.spyOn(directory(env), "fetch");
+  const connectedProbe = vi.spyOn(PortalService.prototype, "connected");
+  try {
+    const refresh = await call(
+      "refresh/start",
+      { provider: "schoology", includeRoots: true, prefetchMetadata: true },
+      owner.cookie,
+    );
+    expect(connectedProbe).not.toHaveBeenCalled();
+    const { scan } = refresh.data.schoology.value;
+    expect((await call("scan/commit", { scan }, owner.cookie)).status).toBe(
+      200,
+    );
+    const updates = () =>
+      rpc.mock.calls.filter(
+        ([input]) =>
+          input instanceof Request &&
+          input.url.endsWith("/internal/user/providers"),
+      );
+    expect(updates()).toHaveLength(0);
+    expect((await call("schoology/disconnect", {}, owner.cookie)).status).toBe(
+      200,
+    );
+    expect(updates()).toHaveLength(1);
+  } finally {
+    connectedProbe.mockRestore();
+    rpc.mockRestore();
+  }
 });

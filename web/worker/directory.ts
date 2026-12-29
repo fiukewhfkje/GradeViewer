@@ -135,16 +135,21 @@ function limit(value: string | undefined, fallback: number) {
 }
 
 export class Directory {
+  private cachedState?: State;
   private queue: Promise<void> = Promise.resolve();
   constructor(
     private ctx: DurableObjectState,
     private env: Env,
   ) {}
-  private change<T>(operation: (state: State) => Promise<T>): Promise<T> {
+  private change<T>(
+    operation: (state: State, markDirty: () => void) => Promise<T>,
+    resolving = false,
+  ): Promise<T> {
     const result = this.queue.then(async () => {
       const owner = normalizeEmail(this.env.OWNER_EMAIL);
       if (!owner) throw new ApiError(503, "serverConfigRequired");
-      const saved = await this.ctx.storage.get<State>("directory");
+      const saved =
+        this.cachedState ?? (await this.ctx.storage.get<State>("directory"));
       const state = saved ?? {
         members: [member(owner, true)],
         leases: [],
@@ -155,45 +160,68 @@ export class Directory {
         owner
       )
         throw new ApiError(503, "serverConfigRequired");
-      const before = JSON.stringify(saved);
+      let dirty = !saved;
+      const before = resolving ? undefined : JSON.stringify(saved);
       const now = Date.now(),
         month = utcMonth(now);
       state.leases = state.leases.filter((l) => {
         if (l.startedAt + leaseLimit > now) return true;
+        dirty = true;
         if (utcMonth(l.startedAt) === state.usage.month)
           state.usage.usedMs += leaseLimit;
         return false;
       });
-      if (state.usage.month !== month) state.usage = usage(month);
+      if (state.usage.month !== month) {
+        state.usage = usage(month);
+        dirty = true;
+      }
       for (const m of state.members) {
-        m.sessions = m.sessions.filter((s) => s.expires > now);
-        if ("invite" in m) delete m.invite;
+        const active = m.sessions.filter((s) => s.expires > now);
+        if (active.length !== m.sessions.length) {
+          m.sessions = active;
+          dirty = true;
+        }
+        if ("invite" in m) {
+          delete m.invite;
+          dirty = true;
+        }
         if (
           m.summary.passwordResetAllowed &&
           m.summary.passwordResetExpiresAt !== undefined &&
           m.summary.passwordResetExpiresAt <= now
         ) {
+          dirty = true;
           delete m.summary.passwordResetAllowed;
           delete m.summary.passwordResetExpiresAt;
         }
       }
-      if ("inviteFailures" in state) delete state.inviteFailures;
+      if ("inviteFailures" in state) {
+        delete state.inviteFailures;
+        dirty = true;
+      }
       const failures = state.emailFailures;
       if (failures) {
         for (const [key, times] of Object.entries(failures)) {
           const recent = times.filter((time) => time > now - lockoutMs);
+          if (recent.length && recent.length === times.length) continue;
+          dirty = true;
           if (recent.length) failures[key] = recent;
           else delete failures[key];
         }
       }
-      const response = await operation(state);
-      if (before !== JSON.stringify(state))
+      const response = await operation(state, () => {
+        dirty = true;
+      });
+      if (dirty || (!resolving && before !== JSON.stringify(state)))
         await this.ctx.storage.put("directory", state);
+      this.cachedState = state;
       return response;
     });
     this.queue = result.then(
       () => {},
-      () => {},
+      () => {
+        this.cachedState = undefined;
+      },
     );
     return result;
   }
@@ -209,8 +237,10 @@ export class Directory {
       if (request.method !== (overview ? "GET" : "POST"))
         throw new ApiError(405, "methodNotAllowed");
       const body = overview || !request.body ? {} : await readBody(request);
-      const response = await this.change((state) =>
-        this.route(state, url.pathname, body, request.headers),
+      const response = await this.change(
+        (state, markDirty) =>
+          this.route(state, url.pathname, body, request.headers, markDirty),
+        url.pathname === "/internal/session/resolve",
       );
       return typeof response === "function" ? await response() : response;
     } catch (e) {
@@ -222,6 +252,7 @@ export class Directory {
     path: string,
     b: Record<string, unknown>,
     headers: Headers,
+    markDirty: () => void,
   ): Promise<Response | (() => Promise<Response>)> {
     const now = Date.now();
     const { members, usage } = state;
@@ -255,8 +286,10 @@ export class Directory {
       if (
         !current.summary.lastSeenAt ||
         now - current.summary.lastSeenAt >= 300000
-      )
+      ) {
         current.summary.lastSeenAt = now;
+        markDirty();
+      }
       return json({
         authenticated: true,
         user: hosted(current.summary, adminEnabled),

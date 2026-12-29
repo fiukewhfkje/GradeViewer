@@ -1,3 +1,9 @@
+import type { HostedStatus } from "../shared/contracts";
+
+export function signedOutStatus(auth?: HostedStatus["auth"]): HostedStatus {
+  return { authenticated: false, connected: false, auth };
+}
+
 export type {
   HostedStatus as Status,
   HostedUser,
@@ -12,6 +18,10 @@ export type {
   RequestCodeResponse,
   VerifyCodeResponse,
   ImportBackupResponse,
+  SyncedAppearance,
+  SyncedWorkspaceResponse,
+  SaveWorkspaceRequest,
+  SaveWorkspaceResponse,
   PortalStatus,
 } from "../shared/contracts";
 export class RequestError extends Error {
@@ -41,6 +51,7 @@ export async function api<T>(
   path: string,
   data?: unknown,
   signal?: AbortSignal,
+  workspaceUser?: string,
 ): Promise<T> {
   let response: Response;
   try {
@@ -50,7 +61,10 @@ export async function api<T>(
     response = await fetch("/api/" + path, {
       method: data === undefined ? "GET" : "POST",
       credentials: "same-origin",
-      headers: data === undefined ? {} : { "Content-Type": "application/json" },
+      headers: {
+        ...(data !== undefined && { "Content-Type": "application/json" }),
+        ...(workspaceUser && { "X-Workspace-User": workspaceUser }),
+      },
       body: data === undefined ? undefined : JSON.stringify(data),
       cache: "no-store",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -89,6 +103,10 @@ export const offlineMessage =
   "Can’t reach your site right now — you may be offline or on restricted Wi-Fi.";
 
 const messages: Record<string, string> = {
+  workspaceConflict:
+    "Your grades changed on another device. Refresh to sync again.",
+  workspaceAccountMismatch:
+    "Check your connected account before syncing grades.",
   compatibilityUnavailable: "Connect Carmen to collect a compatibility report.",
   portalRequestBlocked:
     "Carmen rejected GradeViewer’s connection check. Your browser sign-in may still be active. Details were saved for troubleshooting.",

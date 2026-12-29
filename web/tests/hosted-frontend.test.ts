@@ -5,7 +5,20 @@ import { MEMBER_DEFAULT_FEATURES } from "../shared/contracts";
 import { describe, it, expect, vi } from "vitest";
 import * as repo from "../src/repository";
 import { emptyState, type SavedState } from "../src/core/model";
-import { errorMessage, RequestError } from "../src/api";
+import { beginRefresh, readSnapshot } from "../src/refresh";
+import { syntheticPayload } from "./schoology-fixture";
+import {
+  mergeSyncedState,
+  pullWorkspace,
+  pushWorkspace,
+  stripForSync,
+} from "../src/workspace-sync";
+import {
+  signedOutStatus,
+  type SaveWorkspaceRequest,
+  errorMessage,
+  RequestError,
+} from "../src/api";
 
 function sample(id: string): SavedState {
   const account = "same-provider";
@@ -348,4 +361,281 @@ describe("hosted local migration", () => {
     await repo.save({ ...imported, account: "same-provider" }, undefined, user);
     expect((await repo.refreshContext(user)).importedAccount).toBeUndefined();
   });
+});
+
+describe("workspace sync", () => {
+  it("adopts a fresh workspace, strips metadata and rejects other accounts", () => {
+    const remote = sample("remote");
+    const local = emptyState();
+    const adopted = mergeSyncedState(local, remote, true);
+    expect(adopted).toEqual(stripForSync(remote));
+    expect(stripForSync(remote)).not.toHaveProperty("metadata");
+    expect(remote.metadata).toBeDefined();
+    expect(
+      mergeSyncedState(remote, { ...sample("other"), account: "other" }, true),
+    ).toBe(remote);
+    expect(
+      mergeSyncedState(
+        remote,
+        { ...sample("other"), account: undefined },
+        true,
+      ),
+    ).toBe(remote);
+  });
+
+  it("unions active and archived observations, titles and removals while respecting edit preference", () => {
+    const local = sample("a"),
+      remote = sample("a");
+    const a = local.courses[0],
+      b = remote.courses[0];
+    a.assignments = [
+      {
+        id: "1",
+        title: "Essay",
+        score: { excused: false },
+        fields: {},
+        multiplier: 1,
+        excluded: false,
+      },
+    ];
+    b.assignments = [{ ...a.assignments[0], title: "Untitled Assignment" }];
+    a.removed = ["1"];
+    b.removed = ["2"];
+    b.fetched = 3;
+    a.history.push({ ...a.history[0], date: 3 });
+    b.history.push(
+      { ...b.history[0], date: 2 },
+      { ...b.history[0], date: 3, grade: { percent: 80 } },
+    );
+    local.archivedSchoology = [{ ...a, id: "old" }];
+    remote.archivedSchoology = [{ ...b, id: "old" }, b];
+    remote.scenarios = {};
+    local.gpa = { weighting: "equal", courses: {} };
+    remote.gpa = { weighting: "credits", courses: {} };
+    local.campusSelected = ["mine"];
+    remote.campusSelected = ["other"];
+    for (const preferRemote of [true, false]) {
+      const merged = mergeSyncedState(local, remote, preferRemote);
+      expect(merged.archivedSchoology?.map((c) => c.id)).toEqual(["old"]);
+      for (const course of [...merged.courses, ...merged.archivedSchoology!]) {
+        expect(course.history.map((h) => h.date)).toEqual([1, 2, 3, 3]);
+        expect(course.assignments[0].title).toBe("Essay");
+        expect(course.fetched).toBe(3);
+        expect(course.removed.sort()).toEqual(["1", "2"]);
+      }
+      const preferred = preferRemote ? remote : local;
+      expect(merged.scenarios).toEqual(preferred.scenarios);
+      expect(merged.gpa).toEqual(preferred.gpa);
+      expect(merged.metadata).toBe(local.metadata);
+      expect(merged.campusSelected).toEqual(["mine"]);
+    }
+  });
+
+  it("hydrates fresh grades and all preferences, then protects overrides and locked storage", async () => {
+    const user = "new-device";
+    await repo.unlock(user);
+    const generation = await repo.generation(user);
+    const appearance = {
+      theme: "light",
+      motion: "full",
+      gradeOrder: "percent",
+      courseDensity: "comfortable",
+      courseLayout: "grid",
+      dark: false,
+      reducedMotion: false,
+      setTheme: vi.fn(),
+      setMotion: vi.fn(),
+      setGradeOrder: vi.fn(),
+      setCourseDensity: vi.fn(),
+      setCourseLayout: vi.fn(),
+    } as const;
+    const remote = {
+      revision: 1,
+      saved: stripForSync(sample(user)),
+      appearance: {
+        theme: "dark",
+        motion: "reduce",
+        gradeOrder: "letter",
+        courseDensity: "compact",
+        courseLayout: "list",
+      },
+    } as const;
+    const first = await pullWorkspace(
+      user,
+      remote.saved.account,
+      emptyState(),
+      0,
+      1,
+      generation,
+      appearance,
+      remote,
+    );
+    expect(first.changed).toBe(true);
+    expect((await repo.load(user)).courses).toEqual(remote.saved.courses);
+    expect(appearance.setTheme).toHaveBeenCalledWith("dark");
+    expect(appearance.setMotion).toHaveBeenCalledWith("reduce");
+    expect(appearance.setGradeOrder).toHaveBeenCalledWith("letter");
+    expect(appearance.setCourseDensity).toHaveBeenCalledWith("compact");
+    expect(appearance.setCourseLayout).toHaveBeenCalledWith("list");
+    const pull = (revision: number) =>
+      pullWorkspace(
+        user,
+        remote.saved.account,
+        first.merged,
+        revision - 1,
+        revision,
+        generation,
+        appearance,
+        { ...remote, revision },
+      );
+    expect((await pull(2)).changed).toBe(true);
+    expect(appearance.setTheme).toHaveBeenCalledTimes(1);
+    await repo.lock(user);
+    expect((await pull(3)).changed).toBe(false);
+    expect((await repo.refreshContext(user)).workspaceRevision).toBe(2);
+    await repo.clear(undefined, user);
+  });
+
+  it("retries one conflict without uploading metadata and commits the revision with merged history", async () => {
+    const user = "sync-conflict";
+    const { generation } = await seed(user);
+    const local = await repo.load(user);
+    const remote = sample(user);
+    remote.courses[0].history[0].date = 2;
+    const requests: SaveWorkspaceRequest[] = [];
+    vi.stubGlobal("fetch", async (_: string, init: RequestInit) => {
+      if (!init.body) return Response.json({ revision: 2, saved: remote });
+      requests.push(JSON.parse(String(init.body)));
+      return requests.length === 1
+        ? Response.json({ error: "workspaceConflict" }, { status: 409 })
+        : Response.json({ ok: true, revision: 3 });
+    });
+    try {
+      const response = await pushWorkspace(user, local, 1, {}, generation);
+      expect(response?.revision).toBe(3);
+      expect(requests.map((r) => r.baseRevision)).toEqual([1, 2]);
+      expect(requests.every((r) => !("metadata" in r.saved))).toBe(true);
+      expect((await repo.load(user)).metadata).toEqual(local.metadata);
+      expect((await repo.load(user)).courses[0].history).toHaveLength(2);
+      expect((await repo.refreshContext(user)).workspaceRevision).toBe(3);
+      await repo.clear(undefined, user);
+      await repo.recordWorkspaceRevision(user, 4, generation, () => remote);
+      expect((await repo.refreshContext(user)).workspaceRevision).toBe(0);
+      expect((await repo.load(user)).courses).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retains sign-in capabilities from refresh/start when hiding expired grades", async () => {
+    const auth = { password: true, emailCode: false };
+    const fetch = vi.fn(async () =>
+      Response.json({
+        status: { authenticated: false, connected: false, auth },
+      }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const { status } = await beginRefresh(emptyState(), false, "active", 0);
+      expect(signedOutStatus(status.auth)).toEqual({
+        authenticated: false,
+        connected: false,
+        auth,
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledWith(
+        "/api/refresh/start",
+        expect.anything(),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("optional Schoology title lookups", () => {
+  it.each([false, true])(
+    "batches folder levels and caps work (time expired: %s)",
+    async (expired) => {
+      const id = "title-test";
+      repo.bindUser(id);
+      await repo.clear(undefined, id);
+      const fixture = syntheticPayload();
+      const batches: string[][] = [];
+      const single: string[] = [];
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const resources: Record<string, unknown> = {
+        section: fixture.section,
+        items: { assignment: [] },
+        periods: { grading_period: fixture.periods },
+        categories: { grading_category: fixture.categories },
+        scales: { grading_scale: [] },
+        assignment: {},
+        assignmentList: { assignment: [] },
+        folder: {
+          "folder-item": Array.from({ length: 25 }, (_, i) => ({
+            type: "folder",
+            id: String(i + 1),
+          })),
+        },
+      };
+      vi.stubGlobal("navigator", {});
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body));
+        if (url.endsWith("/read-batch")) {
+          const jobs: { resource: string; extra: string }[] = body.jobs;
+          if (jobs[0].resource === "folder") {
+            batches.push(jobs.map((job) => job.extra));
+            if (expired) clock.mockReturnValue(now + 4001);
+          }
+          return Response.json({
+            results: jobs.map((job) => ({
+              ok: true,
+              value: { data: resources[job.resource], next: false },
+            })),
+          });
+        }
+        if (url.endsWith("/read")) {
+          single.push(body.resource);
+          return Response.json({ data: resources[body.resource], next: false });
+        }
+        return Response.json({ ok: true });
+      });
+      try {
+        const state = await readSnapshot(
+          emptyState(),
+          { authenticated: true, connected: true },
+          undefined,
+          false,
+          {
+            ok: true,
+            value: {
+              scan: "test",
+              account: id,
+              roots: {
+                sections: { data: { section: [fixture.section] }, next: false },
+                grades: {
+                  ok: true,
+                  value: { data: fixture.grades, next: false },
+                },
+              },
+            },
+          },
+        );
+        expect(state.courses.length).toBeGreaterThan(0);
+        expect(batches.map((b) => b.length)).toEqual(expired ? [1] : [1, 15]);
+        expect(single).not.toContain("folder");
+        expect(
+          state.courses.some((c) =>
+            c.assignments.some((a) => a.fields.title_lookup_retry_after),
+          ),
+        ).toBe(true);
+      } finally {
+        clock.mockRestore();
+        vi.unstubAllGlobals();
+        await repo.clear(undefined, id);
+      }
+    },
+  );
 });

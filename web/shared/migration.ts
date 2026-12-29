@@ -377,6 +377,29 @@ function validSavedState(saved: unknown) {
   return true;
 }
 
+export function sanitizeSavedState(input: unknown): SavedState | undefined {
+  if (!validSavedState(input)) return undefined;
+  const saved = input as SavedState;
+  const out: SavedState = {
+    schema: 1,
+    courses: saved.courses,
+    scenarios: saved.scenarios,
+  };
+  if (saved.primaryLms !== undefined) out.primaryLms = saved.primaryLms;
+  if (saved.account !== undefined) out.account = saved.account;
+  if (saved.archivedSchoology !== undefined)
+    out.archivedSchoology = saved.archivedSchoology;
+  if (saved.campusSelected !== undefined)
+    out.campusSelected = saved.campusSelected;
+  if (saved.hiddenSchoology !== undefined)
+    out.hiddenSchoology = saved.hiddenSchoology;
+  if (saved.schoologyVisibility !== undefined)
+    out.schoologyVisibility = saved.schoologyVisibility;
+  if (saved.gpa !== undefined) out.gpa = saved.gpa;
+  if (saved.carmenGpa !== undefined) out.carmenGpa = saved.carmenGpa;
+  return out;
+}
+
 export async function decryptMigrationBackup(
   rawText: string,
   passphrase: string,

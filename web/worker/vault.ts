@@ -1,11 +1,14 @@
 import { ensure, json, failure, readBody, internal, type Env } from "./http";
 import type {
   HostedStatus,
+  SyncedAppearance,
+  SyncedWorkspaceResponse,
   HostedUser,
   ImportBackupResponse,
   UserFeatures,
 } from "../shared/contracts";
 
+import { sanitizeSavedState } from "../shared/migration";
 import {
   SCHOOLOGY_CREDITS,
   SCHOOLOGY_REFILL_MS,
@@ -66,6 +69,7 @@ interface Vault {
   credentials?: Envelope;
   account?: string;
   workspace?: string;
+  workspaceRevision?: number;
   lastCommittedScan?: string;
   revision: string;
   scans: Record<string, Scan>;
@@ -175,7 +179,27 @@ function scanOptions(b: Record<string, unknown>) {
   );
   return { reuse, prefetch };
 }
+function syncedAppearance(input: unknown): SyncedAppearance | undefined {
+  if (input == null) return;
+  ensure(typeof input === "object" && !Array.isArray(input));
+  const { theme, motion, gradeOrder, courseDensity, courseLayout } =
+    input as Record<string, unknown>;
+  const value: SyncedAppearance = {};
+  if (theme === "system" || theme === "light" || theme === "dark")
+    value.theme = theme;
+  if (motion === "system" || motion === "reduce" || motion === "full")
+    value.motion = motion;
+  if (gradeOrder === "percent" || gradeOrder === "letter")
+    value.gradeOrder = gradeOrder;
+  if (courseDensity === "comfortable" || courseDensity === "compact")
+    value.courseDensity = courseDensity;
+  if (courseLayout === "grid" || courseLayout === "list")
+    value.courseLayout = courseLayout;
+  return value;
+}
+
 export class UserVault {
+  private lastSyncedProviders?: string;
   private queue: Promise<unknown> = Promise.resolve();
   private portalAcquisitions = new Set<"campus" | "carmen">();
   constructor(
@@ -621,11 +645,12 @@ export class UserVault {
             "periods",
             "scales",
             "assignment",
+            "folder",
           ].includes(String(job.resource)) &&
           typeof job.section === "string" &&
           scan.sections.includes(job.section) &&
           !job.next &&
-          (job.resource === "assignment"
+          (job.resource === "assignment" || job.resource === "folder"
             ? typeof job.extra === "string" && validID(job.extra)
             : job.extra === undefined),
       ),
@@ -800,8 +825,12 @@ export class UserVault {
       );
     const budget = vault.schoologyBudget;
     const initialRequests = budget?.total ?? 0;
-    const me = await readProvider("users/me", credentials, upstream),
+    let account =
+      b.key === undefined && vault.credentials ? vault.account : undefined;
+    if (!account) {
+      const me = await readProvider("users/me", credentials, upstream);
       account = String(me.uid ?? me.id ?? "");
+    }
     if (!validID(account)) throw new ApiError(502, "malformedProvider");
     if (vault.account && vault.account !== account)
       throw new ApiError(409, "disconnectBeforeSwitchingAccounts");
@@ -907,6 +936,55 @@ export class UserVault {
     };
   }
 
+  private async readWorkspace(): Promise<SyncedWorkspaceResponse | undefined> {
+    const encrypted = await this.ctx.storage.get<Envelope>("workspace-sync");
+    if (encrypted === undefined) return { revision: 0 };
+    try {
+      const { revision, updatedAt, saved, appearance } =
+        await unseal<SyncedWorkspaceResponse>(
+          encrypted,
+          this.root,
+          this.identity.userId,
+        );
+      return {
+        revision,
+        updatedAt,
+        saved,
+        ...(appearance ? { appearance } : {}),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+  private workspacePayload(vault: Vault, b: Record<string, unknown>) {
+    ensure(
+      b.baseRevision === undefined ||
+        (typeof b.baseRevision === "number" &&
+          Number.isSafeInteger(b.baseRevision) &&
+          b.baseRevision >= 0),
+    );
+    const sanitized = sanitizeSavedState(b.saved);
+    ensure(sanitized);
+    const { metadata: _, ...leanSaved } = sanitized;
+    const appearance = syncedAppearance(b.appearance);
+    const expectedAccount = vault.workspace ?? vault.account;
+    if (
+      expectedAccount
+        ? leanSaved.account !== expectedAccount
+        : !!leanSaved.account
+    )
+      throw new ApiError(409, "workspaceAccountMismatch");
+    const currentRevision = vault.workspaceRevision ?? 0;
+    if (b.baseRevision !== undefined && b.baseRevision !== currentRevision)
+      return;
+    return {
+      schema: 1,
+      revision: currentRevision + 1,
+      updatedAt: Date.now(),
+      saved: leanSaved,
+      ...(appearance ? { appearance } : {}),
+    };
+  }
   private async status(
     vault: Vault,
     user: HostedUser,
@@ -920,11 +998,16 @@ export class UserVault {
           ? refresh.service.status(true)
           : this.portals(kind).status()
         : undefined;
-    const campus = await portal("campus"),
-      carmen = await portal("carmen");
+    const schoologyConnected = features.schoology && !!vault.credentials;
+    const [campus, carmen, schoologyVisibility] = await Promise.all([
+      portal("campus"),
+      portal("carmen"),
+      schoologyConnected && vault.account
+        ? this.visibility(vault).catch(() => undefined)
+        : undefined,
+    ]);
     if (carmen?.connected && !vault.workspace)
       vault.workspace = vault.account ?? "workspace:" + random();
-    const schoologyConnected = features.schoology && !!vault.credentials;
     const now = Date.now(),
       delay = schoologyConnected ? this.schoologyRefreshDelay(vault, now) : 0;
     return {
@@ -940,10 +1023,8 @@ export class UserVault {
       committedScan: features.schoology ? vault.lastCommittedScan : undefined,
       cooldown: features.schoology ? vault.cooldown : undefined,
       refreshAvailableAt: delay > 0 ? now + delay : undefined,
-      schoologyVisibility:
-        schoologyConnected && vault.account
-          ? await this.visibility(vault).catch(() => undefined)
-          : undefined,
+      schoologyVisibility,
+      workspaceRevision: vault.workspaceRevision ?? 0,
     };
   }
   private async visibilityStore(vault: Vault): Promise<VisibilityStore> {
@@ -1100,6 +1181,7 @@ export class UserVault {
         };
       }
     };
+    const before = status.portals[kind];
     const [scanResult, campusResult, carmenResult] = await Promise.all([
       attempt(
         schoology
@@ -1125,6 +1207,12 @@ export class UserVault {
       ),
     ]);
 
+    const after = status.portals[kind];
+    if (
+      before?.needsReconnect !== after?.needsReconnect ||
+      before?.connected !== after?.connected
+    )
+      await this.syncProviders(vault);
     if (user.features.schoology) status.cooldown = vault.cooldown;
     return {
       status,
@@ -1136,16 +1224,21 @@ export class UserVault {
 
   private async syncProviders(vault: Vault) {
     try {
-      const providers = {
-        schoology: !!vault.credentials,
-        campus: await this.portals().connected(),
-        carmen: await this.portals("carmen").connected(),
-      };
+      const [campus, carmen] = await Promise.all([
+        this.portals().connected(),
+        this.portals("carmen").connected(),
+      ]);
+      const providers = { schoology: !!vault.credentials, campus, carmen };
+      const signature = JSON.stringify(providers);
+      if (signature === this.lastSyncedProviders) return;
       await internal(this.env, "user/providers", {
         userId: this.identity.userId,
         providers,
       });
-    } catch {}
+      this.lastSyncedProviders = signature;
+    } catch {
+      this.lastSyncedProviders = undefined;
+    }
   }
   private async purge(keepBudget = false) {
     if (this.portalAcquisitions.size > 0) throw new ApiError(409, "resetBusy");
@@ -1165,6 +1258,7 @@ export class UserVault {
       ? await this.ctx.storage.get("portal-browser-budget")
       : undefined;
     await this.ctx.storage.deleteAlarm();
+    this.lastSyncedProviders = undefined;
     await this.ctx.storage.deleteAll();
     if (budget) await this.ctx.storage.put("portal-browser-budget", budget);
   }
@@ -1263,6 +1357,7 @@ export class UserVault {
               vault.account = account;
               vault.scans = {};
               if (!sameExistingAccount) {
+                if (!vault.workspace) delete vault.workspaceRevision;
                 vault.metadata = {};
                 vault.gradeLinks = {};
               }
@@ -1424,8 +1519,19 @@ export class UserVault {
         role,
         features,
       };
+      const workspace = url.pathname === "/api/workspace";
+      if (
+        workspace &&
+        headers.has("X-Workspace-User") &&
+        headers.get("X-Workspace-User") !== id
+      )
+        throw new ApiError(403, "identityMismatch");
       const maxBody =
-        url.pathname === "/api/account/import-backup" ? 3 * 1024 * 1024 : 8192;
+        url.pathname === "/api/account/import-backup"
+          ? 3 * 1024 * 1024
+          : workspace
+            ? 2 * 1024 * 1024
+            : 8192;
       const b = post && request.body ? await readBody(request, maxBody) : {};
       return await this.enqueue(async () => {
         if (!(sessionExpires > Date.now()))
@@ -1485,14 +1591,46 @@ export class UserVault {
             ? vault.scans[b.scan]
             : undefined;
         let result: Response;
+        let workspaceWrite: Envelope | null | undefined;
+        const previousRevision = vault.workspaceRevision;
         try {
           if (route === "status" && !post)
             result = json(await this.status(vault, user, sessionExpires));
-          else if (route === "refresh/start" && post)
+          else if (workspace && !post) {
+            const response = await this.readWorkspace();
+            if (!response) {
+              workspaceWrite = null;
+              vault.workspaceRevision = 0;
+            } else if (!response.revision && vault.workspaceRevision) {
+              vault.workspaceRevision = 0;
+            }
+            result = json({
+              ...(response ?? { revision: 0 }),
+              status: await this.status(vault, user, sessionExpires),
+            } satisfies SyncedWorkspaceResponse);
+          } else if (workspace && post) {
+            const payload = this.workspacePayload(vault, b);
+            if (!payload)
+              return json(
+                {
+                  error: "workspaceConflict",
+                  revision: vault.workspaceRevision ?? 0,
+                },
+                409,
+              );
+            workspaceWrite = await seal(
+              payload,
+              this.root,
+              this.identity.userId,
+            );
+            const { revision, updatedAt } = payload;
+            vault.workspaceRevision = revision;
+            result = json({ ok: true, revision, updatedAt });
+          } else if (route === "refresh/start" && post) {
             result = json(
               await this.startRefresh(vault, b, user, sessionExpires),
             );
-          else if (route === "course-visibility" && post) {
+          } else if (route === "course-visibility" && post) {
             result = json(await this.changeVisibility(vault, b));
           } else if (route === "carmen/compatibility" && !post) {
             result = json(await this.portals("carmen").compatibilityReport());
@@ -1516,6 +1654,11 @@ export class UserVault {
               vault.workspace = vault.account ?? "workspace:" + random();
             result = json(value);
           } else if (route === "schoology/disconnect" && post) {
+            if (!(await this.portals("carmen").connected())) {
+              workspaceWrite = null;
+              delete vault.workspaceRevision;
+              delete vault.workspace;
+            }
             delete vault.visibility;
             delete vault.visibilityScope;
             delete vault.credentials;
@@ -1604,6 +1747,7 @@ export class UserVault {
                 };
             vault.credentials = scan.credentials;
             if (vault.account !== scan.account) {
+              if (!vault.workspace) delete vault.workspaceRevision;
               delete vault.visibility;
               delete vault.visibilityScope;
             }
@@ -1632,13 +1776,27 @@ export class UserVault {
 
           return result;
         } finally {
-          if (JSON.stringify(vault) !== previous)
+          if (workspaceWrite) {
+            await this.ctx.storage.put({
+              vault,
+              "workspace-sync": workspaceWrite,
+            });
+          } else if (
+            workspaceWrite === null ||
+            (previousRevision !== undefined &&
+              vault.workspaceRevision === undefined)
+          ) {
+            await this.ctx.storage.transaction(async (txn) => {
+              await txn.delete("workspace-sync");
+              await txn.put("vault", vault);
+            });
+          } else if (JSON.stringify(vault) !== previous)
             await this.ctx.storage.put("vault", vault);
           if (
             post &&
             (route === "scan/commit" ||
               route === "schoology/disconnect" ||
-              route === "refresh/start" ||
+              (route === "refresh/start" && !this.lastSyncedProviders) ||
               route === "account/import-backup" ||
               route.startsWith("campus/") ||
               route.startsWith("carmen/"))

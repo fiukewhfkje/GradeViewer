@@ -2,7 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { api, errorMessage, type Status } from "./api";
-import { bindUser, canReadCache, workspace, revokeAccess } from "./repository";
+import { bindUser, workspace, revokeAccess } from "./repository";
 
 const root = createRoot(document.getElementById("root")!);
 
@@ -10,9 +10,7 @@ async function mount() {
   try {
     let initial = await workspace();
     let status: Status | undefined;
-    if (
-      !canReadCache(initial.saved, initial.receipt, Date.now(), initial.userId)
-    ) {
+    if (!initial.userId || initial.receipt?.locked) {
       status = await api<Status>("status");
       if (!status.authenticated || !status.user) {
         if (initial.userId) {

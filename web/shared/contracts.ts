@@ -2,7 +2,7 @@ import type {
   CarmenDiagnostics,
   CarmenRecoveryStep,
 } from "../src/core/carmen-diagnostics";
-import type { SchoologyVisibility } from "../src/core/model";
+import type { SavedState, SchoologyVisibility } from "../src/core/model";
 
 export type UserRole = "owner" | "member";
 
@@ -162,6 +162,34 @@ export interface PortalStatus {
   cooldown?: number;
 }
 
+export interface SyncedAppearance {
+  theme?: "system" | "light" | "dark";
+  motion?: "system" | "reduce" | "full";
+  gradeOrder?: "percent" | "letter";
+  courseDensity?: "comfortable" | "compact";
+  courseLayout?: "grid" | "list";
+}
+
+export interface SyncedWorkspaceResponse {
+  revision: number;
+  updatedAt?: number;
+  saved?: SavedState;
+  appearance?: SyncedAppearance;
+  status?: HostedStatus;
+}
+
+export interface SaveWorkspaceRequest {
+  baseRevision?: number;
+  saved: SavedState;
+  appearance?: SyncedAppearance;
+}
+
+export interface SaveWorkspaceResponse {
+  ok: true;
+  revision: number;
+  updatedAt: number;
+}
+
 export interface HostedStatus {
   authenticated: boolean;
   connected: boolean;
@@ -177,6 +205,7 @@ export interface HostedStatus {
   schoologyVisibility?: SchoologyVisibility;
   portals?: { campus?: PortalStatus; carmen?: PortalStatus };
   resetId?: string;
+  workspaceRevision?: number;
 }
 
 export function normalizeEmail(value: unknown): string | undefined {
