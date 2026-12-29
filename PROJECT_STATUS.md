@@ -4,6 +4,8 @@
 
 Skip ends in Settings, GPA can be enabled later, and imported courses remain visible after reload for the same authenticated user without a connected provider. Compact transitions are shorter. Local checks passed 287 unit tests, hosted Chromium E2E and 64 synthetic onboarding combinations (run `node tests/onboarding.mjs` from web after building). A disposable alt deployment rehearsed rollback and both personal exit routes. Real district sign-ins, historical data on the owner's device and physical phone performance still need confirmation.
 
+Deployed hosted 23ca135 and primary 398eb63. Verified the primary sign-in, personal backup form, return link and all 10 shell resources after propagation. Temporary 404s occurred during the rollout. Both disposable Workers were removed. The personal password and vault bindings remain in place.
+
 Use the primary/ Worker on the migration branch to preserve the personal vault and route to the existing hosted service. The older v2 replacement would remove the personal vault and create separate hosted storage. Keep both services and avoid deploying the personal branch over the primary address.
 
 ## Single-URL auth & staged primary URL cutover on `hosted` · December 29, 2026
