@@ -2,49 +2,94 @@
 <html lang="en">
   <meta charset="utf-8" /><meta
     name="viewport"
-    content="width=device-width,initial-scale=1"
+    content="width=device-width,initial-scale=1,viewport-fit=cover"
   /><title>Personal backup · GradeViewer</title>
   <style>
     :root {
       color-scheme: light dark;
-      font: 17px/1.5 system-ui;
+      font: 17px/1.5 system-ui, -apple-system, sans-serif;
+    }
+    body {
+      margin: 0;
+      padding: max(1rem, env(safe-area-inset-top))
+        max(1rem, env(safe-area-inset-right))
+        max(1.5rem, env(safe-area-inset-bottom))
+        max(1rem, env(safe-area-inset-left));
     }
     main {
       max-width: 27rem;
-      margin: 8vh auto;
-      padding: 1rem;
+      margin: 6vh auto;
     }
     h1 {
       font-size: 1.6rem;
       line-height: 1.15;
+      margin: 0 0 0.75rem;
     }
     input,
-    button {
+    button,
+    .download-button {
       display: block;
       font: inherit;
       width: 100%;
       box-sizing: border-box;
-      padding: 0.65rem;
-      border-radius: 0.7rem;
+      padding: 0.7rem 0.85rem;
+      border-radius: 0.75rem;
       border: 1px solid GrayText;
       margin: 0.4rem 0 1rem;
+      min-height: 44px;
     }
     button {
       background: CanvasText;
       color: Canvas;
       font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .download-button {
+      text-align: center;
+      text-decoration: none;
+      color: CanvasText;
+      font-weight: 600;
+    }
+    .download-button[hidden] {
+      display: none;
+    }
+    :focus-visible {
+      outline: 3px solid Highlight;
+      outline-offset: 2px;
     }
     output {
       display: block;
       margin-bottom: 1rem;
+      line-height: 1.45;
+    }
+    output[data-tone="ok"] {
+      padding: 0.7rem 0.85rem;
+      border-radius: 0.7rem;
+      border: 1px solid currentColor;
+    }
+    output[data-tone="error"] {
+      padding: 0.7rem 0.85rem;
+      border-radius: 0.7rem;
+      border: 1px solid #c62828;
+      color: #c62828;
+    }
+    @media (prefers-color-scheme: dark) {
+      output[data-tone="error"] {
+        border-color: #ff8a80;
+        color: #ff8a80;
+      }
     }
   </style>
   <main>
     <h1>Save your personal grades</h1>
     <p>
-      Use the browser where you checked grades before the move. Your encrypted
-      file includes saved grades, history, What-if edits and connections. Keep
-      it private.
+      Use the browser where you checked grades before the move for full grade
+      history and What-if edits. You can also export just your saved provider
+      connections from any browser. Keep the downloaded file private.
     </p>
     <form method="post">
       <label
@@ -55,10 +100,14 @@
       ><button>Download encrypted backup</button>
     </form>
     <output aria-live="polite"></output
-    ><a id="download" hidden download="gradeviewer-backup.gvpack"
-      >Download again</a
+    ><a
+      id="download"
+      class="download-button"
+      hidden
+      download="gradeviewer-backup.gvpack"
+      >Download backup again</a
     >
-    <p><a href="/">Open GradeViewer</a></p>
+    <p><a href="/">Open new GradeViewer</a></p>
   </main>
   <script src="/api/personal-backup.js"></script>
 </html>
