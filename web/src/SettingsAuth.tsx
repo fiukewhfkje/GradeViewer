@@ -367,17 +367,16 @@ export function Connection({
         >
           <a
             className="help-link"
-            href="https://app.schoology.com/api"
+            href="https://dublin.schoology.com/api"
             target="_blank"
             rel="noopener noreferrer"
           >
             Get my Schoology keys <ExternalLink size={16} aria-hidden="true" />
           </a>
           <p>
-            If asked to sign in, choose your school and use its single sign-on
-            (SSO). If Schoology opens to your homepage, reopen the key link in
-            the same browser. You can also replace the page path with{" "}
-            <code>/api</code>, as in <code>yourschool.schoology.com/api</code>.
+            Sign in with your Dublin Google account if prompted. If Schoology
+            opens to your homepage, reopen the link in the same browser. For
+            another district, visit <code>yourschool.schoology.com/api</code>.
           </p>
           <p>
             Generate a key if needed, then paste the key and secret below. Your
