@@ -2741,6 +2741,7 @@ function Workspace({
   );
   const canAdmin = status?.user?.features.admin === true;
   useEffect(() => {
+    if (tab === "grades") applyPendingAppUpdate();
     if (canAdmin && tab === "profile")
       void import("./AdminPanel").catch(() => {});
   }, [canAdmin, tab]);

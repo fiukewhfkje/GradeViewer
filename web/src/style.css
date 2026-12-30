@@ -344,6 +344,23 @@ body,
   pointer-events: none;
   overflow: hidden;
 }
+:root .startup-shell .startup-recovery {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+  background: var(--bg);
+  pointer-events: auto;
+  animation: show-startup-recovery 0s 8s backwards !important;
+}
+@keyframes show-startup-recovery {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
 .startup-shell i {
   display: block;
   border-radius: 10px;
@@ -3512,34 +3529,14 @@ dialog[data-closing="true"]::backdrop {
   }
 }
 @media (max-width: 699px) {
-  .courses,
-  .courses[data-density="compact"] {
-    gap: 0;
-    border-radius: 18px;
-    overflow: hidden;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    box-shadow: var(--card-shadow);
+  .courses {
+    gap: 12px;
   }
   .courses .course {
-    position: relative;
-    border: 0;
-    border-radius: 0;
+    min-height: 88px;
+    border-radius: 16px;
+    background: var(--row);
     box-shadow: none;
-    outline-offset: -3px;
-  }
-  .courses .course + .course::before {
-    content: "";
-    position: absolute;
-    inset: 0 0 auto 16px;
-    height: 1px;
-    background: var(--line);
-  }
-  @media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
-    .courses .course + .course::before {
-      height: 0.5px;
-      background: var(--line-strong);
-    }
   }
   .courses .course:not(:disabled):is(:hover, :active) {
     transform: none;
