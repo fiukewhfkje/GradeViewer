@@ -46,21 +46,12 @@ function attachDrag(
     time = 0;
   let active = false;
   let permitted = true;
-  let frame: number | undefined;
-  let pendingTransform: string | undefined;
   let animation: Animation | undefined;
   const translate = (px: number) =>
     horizontal ? `translate3d(${px}px, 0, 0)` : `translate3d(0, ${px}px, 0)`;
-  const cancelFrame = () => {
-    if (frame === undefined) return;
-    cancelAnimationFrame(frame);
-    frame = undefined;
-    pendingTransform = undefined;
-  };
   function reset() {
     start = undefined;
     active = false;
-    cancelFrame();
     animation?.cancel();
     animation = undefined;
     surface.style.transform = "";
@@ -78,6 +69,7 @@ function attachDrag(
     )
       return;
     const touch = event.touches[0];
+    if (horizontal && touch.clientX > 28) return;
     const pills = target.closest(".pills");
     const pillsCanScrollLeft =
       pills instanceof HTMLElement &&
@@ -86,8 +78,7 @@ function attachDrag(
     permitted = allowed();
     if (
       horizontal
-        ? touch.clientX > 28 ||
-          !permitted ||
+        ? !permitted ||
           pillsCanScrollLeft ||
           target.closest('dialog,[role="slider"],input,select,textarea')
         : !target.closest(".dialog-grabber,.dialog-heading") ||
@@ -124,20 +115,10 @@ function attachDrag(
     velocity = (delta - distance) / Math.max(1, event.timeStamp - time);
     time = event.timeStamp;
     distance = Math.max(0, delta);
-    pendingTransform = translate(distance * (permitted ? 1 : 0.2));
-    if (frame === undefined) {
-      frame = requestAnimationFrame(() => {
-        frame = undefined;
-        if (pendingTransform !== undefined) {
-          surface.style.transform = pendingTransform;
-          pendingTransform = undefined;
-        }
-      });
-    }
+    surface.style.transform = translate(distance * (permitted ? 1 : 0.2));
   }
   function settle(commit: boolean) {
     start = undefined;
-    cancelFrame();
     if (!active) return;
     active = false;
     if (commit && !horizontal) {

@@ -1,3 +1,4 @@
+import { lowFrameRate } from "./motion";
 import "./gpa.css";
 import {
   ChevronDown,
@@ -144,6 +145,7 @@ class GpaShell extends Component<GpaShellProps> {
 
     const motion = document.documentElement.dataset.motion;
     const reduced =
+      lowFrameRate() ||
       motion === "reduce" ||
       (motion === undefined &&
         window.matchMedia("(prefers-reduced-motion: reduce)").matches);

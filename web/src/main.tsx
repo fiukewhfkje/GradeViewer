@@ -1,3 +1,4 @@
+import { monitorFrameRate } from "./motion";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
@@ -53,4 +54,5 @@ async function mount() {
     );
   }
 }
+monitorFrameRate();
 void mount();

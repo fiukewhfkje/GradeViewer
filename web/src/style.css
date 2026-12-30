@@ -4311,3 +4311,22 @@ footer .sidebar-admin-nav.active {
   background: color-mix(in srgb, var(--warn) 14%, var(--surface));
   color: var(--ink);
 }
+
+:root[data-low-frame-rate] {
+  .course,
+  .settings-column > .settings-group {
+    animation: none;
+  }
+  .primary-nav::before {
+    transition: none;
+  }
+  dialog[open] {
+    --dialog-enter-offset: 8px;
+    --dialog-enter-scale: 1;
+    animation-duration: 160ms;
+    animation-timing-function: ease-out;
+  }
+  dialog[open]::backdrop {
+    animation-duration: 160ms;
+  }
+}
