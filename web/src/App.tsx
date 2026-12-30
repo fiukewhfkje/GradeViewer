@@ -18,6 +18,7 @@ import {
 import { LoadingIndicator, RefreshIcon } from "./LoadingIndicator";
 import { portalDisconnected, validPortalStatus } from "./portal-status";
 import {
+  Component,
   Suspense,
   lazy,
   useCallback,
@@ -28,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import {
   ChevronRight,
@@ -125,7 +127,12 @@ import { AssignmentScore } from "./AssignmentScore";
 import { GpaSummary, type GpaEdit } from "./GpaSummary";
 import { AuthScreen } from "./AuthScreen";
 
-const AdminPanel = lazy(() => import("./AdminPanel"));
+const AdminPanel = lazy(() =>
+  import("./AdminPanel").catch(async (error) => {
+    if (await refreshAppToLatest()) return new Promise<never>(() => {});
+    throw error;
+  }),
+);
 import type { VerifyCodeResponse } from "./api";
 import { GradeGraph } from "./GradeGraph";
 
@@ -133,6 +140,7 @@ import { synchronizeVisibility } from "./course-visibility";
 import {
   applyPendingAppUpdate,
   checkForAppUpdate,
+  refreshAppToLatest,
   setAppUpdateBusyCheck,
   startAppUpdates,
 } from "./app-updates";
@@ -223,12 +231,73 @@ async function signedIn(response: VerifyCodeResponse) {
   location.reload();
 }
 
+class PanelErrorBoundary extends Component<
+  {
+    title: string;
+    message: string;
+    fullscreen?: boolean;
+    onBack?: () => void;
+    children: ReactNode;
+  },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    const card = (
+      <div className="hosted-card admin-skeleton" role="alert">
+        <h2>{this.props.title}</h2>
+        <p className="muted">{this.props.message}</p>
+        <div className="button-row">
+          <button
+            type="button"
+            className="primary"
+            onClick={() => void refreshAppToLatest(true)}
+          >
+            Reload app
+          </button>
+          {this.props.onBack && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                this.setState({ failed: false });
+                this.props.onBack?.();
+              }}
+            >
+              Back to Settings
+            </button>
+          )}
+        </div>
+      </div>
+    );
+    return this.props.fullscreen ? (
+      <main className="hosted-auth">{card}</main>
+    ) : (
+      card
+    );
+  }
+}
+
 type AppProps = { initial?: repository.WorkspaceData; initialStatus?: Status };
 export default function App({ initial, initialStatus }: AppProps) {
   useEffect(() => startAppUpdates(), []);
-  if (!initial?.userId)
-    return <AuthScreen auth={initialStatus?.auth} onSignedIn={signedIn} />;
-  return <Workspace initial={initial} initialStatus={initialStatus} />;
+  return (
+    <PanelErrorBoundary
+      fullscreen
+      title="Something went wrong"
+      message="Reload GradeViewer to pick up the latest update."
+    >
+      {!initial?.userId ? (
+        <AuthScreen auth={initialStatus?.auth} onSignedIn={signedIn} />
+      ) : (
+        <Workspace initial={initial} initialStatus={initialStatus} />
+      )}
+    </PanelErrorBoundary>
+  );
 }
 
 function Workspace({
@@ -3153,15 +3222,22 @@ function Workspace({
                   }
                 >
                   {tab === "admin" && canAdmin ? (
-                    <Suspense
-                      fallback={
-                        <div className="hosted-card admin-skeleton">
-                          <p className="muted">Loading Host Admin…</p>
-                        </div>
-                      }
+                    <PanelErrorBoundary
+                      title="Couldn’t open Host Admin"
+                      message="An app update may be ready, or your connection dropped."
+                      onBack={() => setTab("profile")}
                     >
-                      <AdminPanel onSelfChange={refreshStatus} />
-                    </Suspense>
+                      <Suspense
+                        fallback={
+                          <div className="hosted-card admin-skeleton">
+                            <LoadingIndicator size={24} />
+                            <p className="muted">Loading Host Admin…</p>
+                          </div>
+                        }
+                      >
+                        <AdminPanel onSelfChange={refreshStatus} />
+                      </Suspense>
+                    </PanelErrorBoundary>
                   ) : tab === "profile" ? (
                     <>
                       <div className="settings-layout">
