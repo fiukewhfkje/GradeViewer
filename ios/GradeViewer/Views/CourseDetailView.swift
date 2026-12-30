@@ -148,7 +148,7 @@ struct CourseDetailView: View {
                     let isSelected = period.id == activeCourse.id
                     let label = descriptor(period).label
                     Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withGradeViewerAnimation(.easeOut(duration: 0.16)) {
                             selectedPeriodID = period.id
                         }
                     } label: {
@@ -487,7 +487,7 @@ struct CourseDetailView: View {
         let isCollapsed = collapsedCategories.contains(bucket.id)
         return VStack(spacing: 0) {
             Button {
-                withAnimation(.easeOut(duration: 0.18)) {
+                withGradeViewerAnimation(.easeOut(duration: 0.18)) {
                     if isCollapsed { collapsedCategories.remove(bucket.id) }
                     else { collapsedCategories.insert(bucket.id) }
                 }

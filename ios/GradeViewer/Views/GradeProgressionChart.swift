@@ -464,7 +464,7 @@ struct GradeProgressionChart: View {
         if reduceMotion {
             selectedPointID = nil
         } else {
-            withAnimation(.easeOut(duration: 0.16)) {
+            withGradeViewerAnimation(.easeOut(duration: 0.16)) {
                 selectedPointID = nil
             }
         }

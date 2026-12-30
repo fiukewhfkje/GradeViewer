@@ -156,7 +156,7 @@ struct OnboardingFlowView: View {
                 GVNoticeBanner(tone: .success, message: "Schoology is connected and your courses are ready.")
 
                 Button {
-                    withAnimation {
+                    withGradeViewerAnimation {
                         if let next = nextStep {
                             step = next
                         } else {
@@ -372,14 +372,14 @@ struct OnboardingFlowView: View {
             HStack(spacing: 12) {
                 if let back = previousStep {
                     Button("Back") {
-                        withAnimation { step = back }
+                        withGradeViewerAnimation { step = back }
                     }
                     .buttonStyle(.bordered)
                 }
 
                 Button {
                     if let next = nextStep {
-                        withAnimation { step = next }
+                        withGradeViewerAnimation { step = next }
                     } else {
                         store.completeOnboarding()
                     }
@@ -454,14 +454,14 @@ struct OnboardingFlowView: View {
             HStack(spacing: 12) {
                 if let back = previousStep {
                     Button("Back") {
-                        withAnimation { step = back }
+                        withGradeViewerAnimation { step = back }
                     }
                     .buttonStyle(.bordered)
                 }
 
                 Button {
                     if let next = nextStep {
-                        withAnimation { step = next }
+                        withGradeViewerAnimation { step = next }
                     } else {
                         store.completeOnboarding()
                     }
@@ -509,7 +509,7 @@ struct OnboardingFlowView: View {
             HStack(spacing: 12) {
                 if let back = previousStep {
                     Button("Back") {
-                        withAnimation { step = back }
+                        withGradeViewerAnimation { step = back }
                     }
                     .buttonStyle(.bordered)
                 }
@@ -593,7 +593,7 @@ struct OnboardingFlowView: View {
                 try await store.connectSchoology(key: schoologyKey, secret: schoologySecret)
                 schoologyKey = ""
                 schoologySecret = ""
-                withAnimation {
+                withGradeViewerAnimation {
                     if let next = nextStep {
                         step = next
                     } else {

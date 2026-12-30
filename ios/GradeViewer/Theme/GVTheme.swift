@@ -2,6 +2,10 @@ import SwiftUI
 import UIKit
 import GradeCore
 
+func withGradeViewerAnimation(_ animation: Animation = .default, _ update: () -> Void) {
+    withAnimation(ProcessInfo.processInfo.isLowPowerModeEnabled ? nil : animation, update)
+}
+
 public enum GVColors {
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in
