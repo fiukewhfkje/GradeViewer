@@ -112,7 +112,7 @@ struct OnboardingFlowView: View {
                 }
             }
             .sheet(isPresented: $showSafariKeys) {
-                if let url = URL(string: "https://app.schoology.com/api") {
+                if let url = URL(string: "https://dublin.schoology.com/api") {
                     SafariLinkSheet(url: url)
                         .ignoresSafeArea()
                 }
@@ -184,9 +184,19 @@ struct OnboardingFlowView: View {
                     }
                     .buttonStyle(.bordered)
 
-                    Text("Sign in with your school SSO, generate a key if needed, then paste the key and secret below. Keys are encrypted in your private vault.")
+                    Text("Sign in with your Dublin Google account. Generate a key if needed, then paste the key and secret below.")
                         .font(.footnote)
                         .foregroundStyle(GVColors.muted)
+
+                    DisclosureGroup("Not at Dublin?") {
+                        Text("Sign in to your school’s Schoology site. Replace everything after the domain with /api.")
+                            .font(.footnote)
+                            .foregroundStyle(GVColors.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(GVColors.muted)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Schoology API key")

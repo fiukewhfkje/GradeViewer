@@ -687,8 +687,15 @@ private struct SchoologyConnectionSheet: View {
                     } label: {
                         Label("Get my Schoology API keys", systemImage: "safari")
                     }
+                    DisclosureGroup("Not at Dublin?") {
+                        Text("Sign in to your school’s Schoology site. Replace everything after the domain with /api.")
+                            .font(.footnote)
+                            .foregroundStyle(GVColors.muted)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(GVColors.muted)
                 } footer: {
-                    Text("Sign in with your school SSO, generate an API key if needed, then paste the key and secret below. Keys are encrypted in your private vault.")
+                    Text("Sign in with your Dublin Google account. Generate a key if needed, then paste the key and secret below.")
                 }
 
                 Section(store.hasAnySchoologyConnection ? "Update Schoology Keys" : "Connect Schoology") {
@@ -749,7 +756,7 @@ private struct SchoologyConnectionSheet: View {
                 }
             }
             .sheet(isPresented: $showSafariKeys) {
-                if let url = URL(string: "https://app.schoology.com/api") {
+                if let url = URL(string: "https://dublin.schoology.com/api") {
                     SafariLinkSheet(url: url)
                         .ignoresSafeArea()
                 }
