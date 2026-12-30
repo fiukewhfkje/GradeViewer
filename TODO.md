@@ -1,6 +1,6 @@
 # Open acceptance and follow-up work
 
-- [ ] **Cloudflare Builds cleanup:** Disconnect the retired `Workers Builds: gradeviewer` Git trigger on `main` (and optionally attach `gradeviewer-hosted` to `main`). Keep `gradeviewer` on the `primary/` proxy from tag `v0.3.7` until legacy `CredentialVault` retention is no longer needed.
+- [ ] **Cloudflare Builds:** Verify the offline `gradeviewer-legacy` Worker has no active Git build trigger. Deploy production from `web/` to `gradeviewer` on the main account.
 - [ ] **Physical-phone PWA acceptance:** Verify Home Screen scroll/gesture responsiveness, pull-to-refresh, bottom sheets, dark/light contrast, and silent service-worker updates on a real iPhone at `https://gradeviewer.fiukewhfkje.workers.dev`.
 - [ ] **Live multi-user & friend migration acceptance:** Confirm friends' `v0.3.7` copies prompt smoothly and verify live first-time single-URL sign-in, password reset/cancel, and `.gvpack` import on real accounts.
 - [ ] **Infinite Campus background recovery:** Observe silent same-student recovery on a live district account after a future session rejection and verify compatibility across additional districts.

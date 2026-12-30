@@ -1,6 +1,6 @@
 # Architecture
 
-GradeViewer is an invite-only multi-user React/TypeScript PWA with optional selected Infinite Campus courses and experimental CarmenCanvas support. `web/` is the build and deployment root for `gradeviewer-hosted`, fronted at `https://gradeviewer.fiukewhfkje.workers.dev` by the thin `primary/` proxy Worker preserved on tag `v0.3.7`. The native SwiftUI iOS client lives on the isolated `ios` branch. `web/src/core/` owns canonical grade calculations, parsing, reconciliation, GPA, and progression.
+GradeViewer is an invite-only multi-user React/TypeScript PWA with optional selected Infinite Campus courses and experimental CarmenCanvas support. `web/` is the build and deployment root for `gradeviewer`, which serves `https://gradeviewer.fiukewhfkje.workers.dev` directly. The native SwiftUI iOS client lives on the isolated `ios` branch. `web/src/core/` owns canonical grade calculations, parsing, reconciliation, GPA, and progression.
 
 ## Optional connectors and session maintenance
 

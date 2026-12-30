@@ -1,5 +1,5 @@
 {
-  "name": "gradeviewer-hosted",
+  "name": "gradeviewer",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,6 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "node tests/e2e-hosted.mjs",
-    "cutover:primary": "node scripts/cutover-primary-url.mjs",
     "deploy:dry-run": "wrangler deploy --dry-run"
   },
   "dependencies": {

@@ -4,8 +4,8 @@ Invite-only multi-user GradeViewer web app hosted on a single Cloudflare Workers
 
 ## Architecture
 
-- **Primary URL proxy (`gradeviewer`, source on tag `v0.3.7`):** Keeps the legacy `CredentialVault` `v1` alive for `/api/personal-backup` and forwards all app traffic to `gradeviewer-hosted` via a Cloudflare Service Binding.
-- **Shared hosted Worker (`gradeviewer-hosted`, deployed from `main`):** Serves the React/TypeScript PWA and API from `web/`.
+- **Production Worker (`gradeviewer`, deployed from `main`):** Serves the React/TypeScript PWA and API directly from `web/`.
+- **Legacy backup:** The former proxy is offline as `gradeviewer-legacy` with its original `CredentialVault`. The personal backup page is offline. Existing backup files can still be imported.
 - **`Directory` Durable Object (SQLite):** Email allowlist (default cap 20 users), single-URL email + password sign-in (with admin-authorized 24-hour password resets and optional email-code delivery when a custom domain + Resend is configured), 90-day `HttpOnly` sessions, per-user feature flags (`schoology`, `campus`, `carmen`, `dublinGpa`, `osuGpa`, `admin`), global Cloudflare Browser Run concurrency cap (3) & monthly runtime budget (570 min), and aggregate operational metrics (zero grades or credentials).
 - **Isolated per-user `UserVault` Durable Objects (SQLite):** Each approved user gets their own `UserVault` (`user:<userId>`), encrypted with a per-user key derived from `MASTER_VAULT_SECRET` + `userId` + per-user salt and user-bound AES-GCM AAD.
 - **Browser-local grades:** Grade snapshots, history, and What-If scenarios stay in browser IndexedDB (`gradeviewer-hosted`), strictly namespaced per hosted `userId`.
@@ -46,7 +46,7 @@ node tests/onboarding.mjs
 
 ## Deploying updates
 
-Deploy `main` to `gradeviewer-hosted` (preserving existing secrets and variables):
+Deploy `main` to `gradeviewer` on the main account (preserving existing secrets and variables):
 
 ```bash
 cd web
@@ -54,10 +54,10 @@ npm run build
 npx wrangler deploy --keep-vars
 ```
 
-Required production secrets on `gradeviewer-hosted`:
+Required production secrets on `gradeviewer`:
 - `OWNER_EMAIL` — owner admin email
 - `OWNER_PASSWORD` — owner sign-in password (optional `OWNER_PASSWORD_RESET` for single-use owner recovery)
 - `MASTER_VAULT_SECRET` — random secret (`>= 24` chars)
 - `ADMIN_ENABLED=1` — set only on your primary hosted deployment
-- `ALLOWED_ORIGIN` — exact hosted origin lock
+- `ALLOWED_ORIGIN` — `https://gradeviewer.fiukewhfkje.workers.dev`
 - Optional later (custom domain): `RESEND_API_KEY` + `AUTH_FROM_EMAIL` (or `AUTH_EMAIL_WEBHOOK_URL`) to enable automatic emailed login/reset codes.

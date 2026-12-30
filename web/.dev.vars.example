@@ -9,7 +9,7 @@ ADMIN_ENABLED=1
 
 # Optional: lock this deployment strictly to your Cloudflare Worker origin
 # (the primary gradeviewer proxy forwards Origin as HOSTED_ORIGIN):
-# ALLOWED_ORIGIN=https://gradeviewer-hosted.fiukewhfkje.workers.dev
+# ALLOWED_ORIGIN=https://gradeviewer.fiukewhfkje.workers.dev
 
 # Optional production email codes (not required when using single-URL email + passwords):
 # RESEND_API_KEY=re_...

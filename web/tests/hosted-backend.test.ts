@@ -369,7 +369,7 @@ it("holds an interactive slot across requests until the temporary browser closes
 it("disables admin completely unless ADMIN_ENABLED=1 and enforces ALLOWED_ORIGIN host lock", async () => {
   const locked = harness({
     ADMIN_ENABLED: undefined,
-    ALLOWED_ORIGIN: "https://gradeviewer-hosted.fiukewhfkje.workers.dev",
+    ALLOWED_ORIGIN: "https://gradeviewer.fiukewhfkje.workers.dev",
   });
   const wrongOrigin = await locked.call(
     "status",
@@ -381,7 +381,7 @@ it("disables admin completely unless ADMIN_ENABLED=1 and enforces ALLOWED_ORIGIN
   expect(wrongOrigin.status).toBe(403);
   expect(wrongOrigin.data.error).toBe("originRejected");
 
-  const allowedOrigin = "https://gradeviewer-hosted.fiukewhfkje.workers.dev";
+  const allowedOrigin = "https://gradeviewer.fiukewhfkje.workers.dev";
   const req = await locked.call(
     "auth/request-code",
     { email: ownerEmail },
@@ -447,7 +447,7 @@ it("disables admin completely unless ADMIN_ENABLED=1 and enforces ALLOWED_ORIGIN
   );
   expect(overview.status).toBe(200);
   expect(overview.data.deployment).toEqual({
-    host: "gradeviewer-hosted.fiukewhfkje.workers.dev",
+    host: "gradeviewer.fiukewhfkje.workers.dev",
     emailDelivery: "dev",
     originLocked: true,
   });
