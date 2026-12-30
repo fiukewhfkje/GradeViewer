@@ -1,4 +1,5 @@
 const RELOAD_GUARD_KEY = "gradeviewer-hosted:sw-reloaded";
+const CHUNK_RELOAD_GUARD_KEY = "gradeviewer-hosted:chunk-reloaded";
 const UPDATE_THROTTLE_MS = 30_000;
 
 export interface UpdateEnvironment {
@@ -6,6 +7,8 @@ export interface UpdateEnvironment {
   serviceWorker: ServiceWorkerContainer;
   document: Document;
   window: Window;
+  caches?: CacheStorage;
+  navigator?: { onLine: boolean };
   sessionStorage?: Storage;
   reload: () => void;
   now?: () => number;
@@ -66,6 +69,55 @@ export function createAppUpdater(
     void registration.update().catch(() => {});
   };
 
+  const refreshToLatest = async (force = false): Promise<boolean> => {
+    if (disposed) return false;
+    if (env.navigator && !env.navigator.onLine) return false;
+    if (!force) {
+      try {
+        if (env.sessionStorage?.getItem(CHUNK_RELOAD_GUARD_KEY) === env.build)
+          return false;
+        env.sessionStorage?.setItem(CHUNK_RELOAD_GUARD_KEY, env.build);
+      } catch {}
+    }
+    let switched = false;
+    let resolveSwitch: (() => void) | undefined;
+    const waitForSwitch = new Promise<void>((resolve) => {
+      resolveSwitch = resolve;
+    });
+    const onSwitch = () => {
+      switched = true;
+      resolveSwitch?.();
+    };
+    env.serviceWorker.addEventListener("controllerchange", onSwitch);
+    try {
+      const reg =
+        registration ??
+        (await env.serviceWorker.getRegistration?.().catch(() => undefined));
+      if (reg) {
+        await reg.update().catch(() => {});
+        if (!switched && (reg.installing || reg.waiting)) {
+          await Promise.race([
+            waitForSwitch,
+            new Promise<void>((r) => setTimeout(r, 4000)),
+          ]);
+        }
+      }
+      if (!switched && env.caches) {
+        const keys = await env.caches.keys().catch(() => []);
+        await Promise.all(
+          keys
+            .filter((key) => key.startsWith("gradeviewer-"))
+            .map((key) => env.caches!.delete(key).catch(() => false)),
+        );
+      }
+    } finally {
+      env.serviceWorker.removeEventListener("controllerchange", onSwitch);
+    }
+    updateReady = false;
+    env.reload();
+    return true;
+  };
+
   const onControllerChange = () => {
     cleanupCaches();
     if (!hadController) {
@@ -102,6 +154,7 @@ export function createAppUpdater(
   return {
     check,
     applyPending,
+    refreshToLatest,
     isUpdateReady: () => updateReady,
     dispose() {
       disposed = true;
@@ -136,6 +189,8 @@ export function startAppUpdates() {
       serviceWorker: navigator.serviceWorker,
       document,
       window,
+      caches: typeof caches !== "undefined" ? caches : undefined,
+      navigator,
       sessionStorage: (() => {
         try {
           return window.sessionStorage;
@@ -160,4 +215,21 @@ export function checkForAppUpdate(force = false) {
 
 export function applyPendingAppUpdate() {
   return activeUpdater?.applyPending() ?? false;
+}
+
+export async function refreshAppToLatest(force = false): Promise<boolean> {
+  if (activeUpdater) return activeUpdater.refreshToLatest(force);
+  if (typeof navigator !== "undefined" && !navigator.onLine) return false;
+  if (!force) {
+    try {
+      const build =
+        document.querySelector<HTMLMetaElement>('meta[name="gradeviewer-build"]')
+          ?.content ?? "unknown";
+      if (sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY) === build)
+        return false;
+      sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, build);
+    } catch {}
+  }
+  location.reload();
+  return true;
 }

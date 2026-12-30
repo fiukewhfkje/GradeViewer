@@ -756,4 +756,92 @@ describe("optional Schoology title lookups", () => {
     expect(reload).toHaveBeenCalledTimes(1);
     updater.dispose();
   });
+
+  it("refreshToLatest updates SW / clears stale caches once and respects offline + loop guards", async () => {
+    const swListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const winListeners = new Map<string, Set<() => void>>();
+    const deleted: string[] = [];
+    let online = false;
+    const reload = vi.fn();
+    const storageMap = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+    } as unknown as Storage;
+    const makeEmitter = (map: Map<string, Set<() => void>>) => ({
+      addEventListener: (type: string, fn: () => void) => {
+        let set = map.get(type);
+        if (!set) map.set(type, (set = new Set()));
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        map.get(type)?.delete(fn);
+      },
+    });
+    const sw = {
+      ...makeEmitter(swListeners),
+      controller: { postMessage: vi.fn() },
+      register: vi.fn(
+        async () =>
+          ({
+            update: vi.fn(async () => {}),
+            installing: null,
+            waiting: null,
+          }) as unknown as ServiceWorkerRegistration,
+      ),
+    } as unknown as ServiceWorkerContainer;
+    const doc = {
+      ...makeEmitter(docListeners),
+      visibilityState: "visible" as DocumentVisibilityState,
+      querySelector: () => null,
+      activeElement: { tagName: "BODY" },
+    } as unknown as Document;
+    const win = makeEmitter(winListeners) as unknown as Window;
+    const fakeCaches = {
+      keys: async () => ["gradeviewer-hosted-old", "unrelated-cache"],
+      delete: async (k: string) => {
+        deleted.push(k);
+        return true;
+      },
+    } as unknown as CacheStorage;
+
+    const updater = createAppUpdater(
+      {
+        build: "build-old",
+        serviceWorker: sw,
+        document: doc,
+        window: win,
+        caches: fakeCaches,
+        navigator: {
+          get onLine() {
+            return online;
+          },
+        },
+        sessionStorage: fakeStorage,
+        reload,
+      },
+      () => false,
+    );
+    await Promise.resolve();
+
+    // Offline -> refuses reload and keeps caches intact
+    expect(await updater.refreshToLatest()).toBe(false);
+    expect(deleted).toEqual([]);
+    expect(reload).not.toHaveBeenCalled();
+
+    // Online -> clears stale gradeviewer-* caches (not unrelated caches) and reloads once
+    online = true;
+    expect(await updater.refreshToLatest()).toBe(true);
+    expect(deleted).toEqual(["gradeviewer-hosted-old"]);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    // Non-forced repeat on same build is blocked by loop guard; forced manual button still works
+    expect(await updater.refreshToLatest()).toBe(false);
+    expect(await updater.refreshToLatest(true)).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(2);
+    updater.dispose();
+  });
 });
