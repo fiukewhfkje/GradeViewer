@@ -1,3 +1,4 @@
+import { lowFrameRate } from "./motion";
 import {
   compactQuery,
   iosEase,
@@ -480,7 +481,7 @@ function Workspace({
       panel.previousElementSibling
         ?.querySelector<HTMLElement>(".assignment-group-trigger")
         ?.focus({ preventScroll: true });
-    const play = appearance.reducedMotion
+    const play = appearance.reducedMotion || lowFrameRate()
       ? undefined
       : measureCategoryDisclosure(panel, open, () => {
           setCategories((previous) => {
@@ -1663,7 +1664,7 @@ function Workspace({
   function measureScenarioMotion() {
     const main = content.current;
     const summary = main?.querySelector(".summary");
-    if (!main || !summary || appearance.reducedMotion) return;
+    if (!main || !summary || appearance.reducedMotion || lowFrameRate()) return;
     const quarter = main.querySelector<HTMLElement>(
       ".quarter-summary:not([data-leaving])",
     );
@@ -2576,6 +2577,17 @@ function Workspace({
       previous.tab === tab &&
       (previous.selected !== selected || previous.view !== view);
     const compact = matchMedia(compactQuery).matches;
+    if (lowFrameRate()) {
+      const x = horizontal ? (returning ? -8 : 8) : 0;
+      const animation = element.animate(
+        [
+          { opacity: 0.82, transform: `translateX(${x}px)` },
+          { opacity: 1, transform: "translateX(0)" },
+        ],
+        { duration: 150, easing: "ease-out" },
+      );
+      return () => animation.cancel();
+    }
     const from = compact
       ? horizontal
         ? `translate3d(${returning ? -10 : 18}%, 0, 0)`
@@ -2619,7 +2631,8 @@ function Workspace({
       return;
     const options = original ? assignmentPeriods(original, activeSiblings) : [];
     const index = (id?: string) => options.findIndex((item) => item.id === id);
-    const offset = index(period) > index(previous.period) ? 14 : -14;
+    const distance = lowFrameRate() ? 5 : 14;
+    const offset = index(period) > index(previous.period) ? distance : -distance;
     const animation = body.animate(
       [
         { opacity: 0.65, transform: `translate3d(${offset}px, 0, 0)` },

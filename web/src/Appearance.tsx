@@ -1,3 +1,4 @@
+import { lowFrameRate } from "./motion";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Accessibility,
@@ -193,7 +194,7 @@ export function AppearanceSettings({
   function measureReset(row: HTMLElement | null) {
     const main = row?.closest("main, dialog");
     const reset = row?.nextElementSibling;
-    if (!main || !(reset instanceof HTMLElement)) return;
+    if (lowFrameRate() || !main || !(reset instanceof HTMLElement)) return;
     const rows = [...followingRows(reset, main)];
     const tops = new Map(
       rows.map((item) => [item, item.getBoundingClientRect().top]),

@@ -1,3 +1,4 @@
+import { lowFrameRate } from "./motion";
 import {
   useEffect,
   useEffectEvent,
@@ -92,7 +93,8 @@ export function Dialog({
     );
     dialog.inert = true;
     dialog.dataset.closing = "true";
-    const sheet = matchMedia(sheetQuery).matches;
+    const fade = lowFrameRate();
+    const sheet = matchMedia(sheetQuery).matches && !fade;
     const animation = dialog.animate(
       [
         {
@@ -102,9 +104,11 @@ export function Dialog({
         },
         {
           opacity: sheet ? 1 : 0,
-          transform: sheet
-            ? "translate3d(0, 100%, 0)"
-            : "translate3d(0, 8px, 0) scale(0.985)",
+          transform: fade
+            ? transform
+            : sheet
+              ? "translate3d(0, 100%, 0)"
+              : "translate3d(0, 8px, 0) scale(0.985)",
         },
       ],
       {

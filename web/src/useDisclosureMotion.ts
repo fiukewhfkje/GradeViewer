@@ -1,3 +1,4 @@
+import { lowFrameRate } from "./motion";
 import { useLayoutEffect, useRef, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 
@@ -202,6 +203,7 @@ function setDisclosure(details: HTMLDetailsElement, open: boolean) {
     !clip ||
     !content ||
     !details.animate ||
+    lowFrameRate() ||
     document.documentElement.dataset.motion === "reduce"
   ) {
     if (previous && previous.details === details) previous.finish();
