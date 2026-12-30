@@ -4,27 +4,28 @@ export function lowFrameRate() {
 
 export function monitorFrameRate() {
   let frame: number | undefined;
-  let lastSample = -Infinity;
 
   function sample() {
     if (document.hidden || frame !== undefined) return;
     let previous: number | undefined;
     let intervals = 0;
-    let slow = 0;
+    let slow = false;
+    let streak = 0;
     function tick(now: number) {
       if (previous !== undefined) {
-        if (now - previous >= 25) slow++;
+        const isSlow = now - previous >= 25;
+        streak = isSlow === slow ? streak + 1 : 1;
+        slow = isSlow;
         intervals++;
       }
       previous = now;
-      if (intervals < 8) {
-        frame = requestAnimationFrame(tick);
+      if (streak === 4 || intervals === 8) {
+        frame = undefined;
+        if (streak === 4 && slow !== lowFrameRate())
+          document.documentElement.toggleAttribute("data-low-frame-rate", slow);
         return;
       }
-      frame = undefined;
-      lastSample = now;
-      if (slow >= 6 || slow <= 2)
-        document.documentElement.toggleAttribute("data-low-frame-rate", slow >= 6);
+      frame = requestAnimationFrame(tick);
     }
     frame = requestAnimationFrame(tick);
   }
@@ -34,8 +35,9 @@ export function monitorFrameRate() {
     frame = undefined;
     sample();
   });
-  document.addEventListener("pointerdown", () => {
-    if (performance.now() - lastSample > 15000) sample();
-  }, { passive: true, capture: true });
+  document.addEventListener("pointerdown", sample, {
+    passive: true,
+    capture: true,
+  });
   sample();
 }
