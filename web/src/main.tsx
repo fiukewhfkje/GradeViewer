@@ -4,6 +4,9 @@ import App from "./App";
 import { api, errorMessage, type Status } from "./api";
 import { bindUser, workspace, revokeAccess } from "./repository";
 
+if (location.search === "?recover=1")
+  history.replaceState(history.state, "", location.pathname + location.hash);
+
 const root = createRoot(document.getElementById("root")!);
 
 async function mount() {

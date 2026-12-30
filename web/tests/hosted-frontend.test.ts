@@ -650,6 +650,7 @@ describe("optional Schoology title lookups", () => {
     let clock = 100_000;
     let busy = false;
     let openDialog = false;
+    let adminOpen = false;
     let activeTag = "BODY";
     const visibility: DocumentVisibilityState = "visible";
     const storageMap = new Map<string, string>();
@@ -683,7 +684,10 @@ describe("optional Schoology title lookups", () => {
       get visibilityState() {
         return visibility;
       },
-      querySelector: () => (openDialog ? ({} as Element) : null),
+      querySelector: (selector: string) =>
+        openDialog || (adminOpen && selector.includes(".admin-screen"))
+          ? ({} as Element)
+          : null,
       get activeElement() {
         return { tagName: activeTag } as unknown as Element;
       },
@@ -742,6 +746,10 @@ describe("optional Schoology title lookups", () => {
     expect(reload).not.toHaveBeenCalled();
 
     busy = false;
+    adminOpen = true;
+    expect(updater.applyPending()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+    adminOpen = false;
     openDialog = true;
     expect(updater.applyPending()).toBe(false);
     openDialog = false;

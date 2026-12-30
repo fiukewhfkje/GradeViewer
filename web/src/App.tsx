@@ -127,12 +127,7 @@ import { AssignmentScore } from "./AssignmentScore";
 import { GpaSummary, type GpaEdit } from "./GpaSummary";
 import { AuthScreen } from "./AuthScreen";
 
-const AdminPanel = lazy(() =>
-  import("./AdminPanel").catch(async (error) => {
-    if (await refreshAppToLatest()) return new Promise<never>(() => {});
-    throw error;
-  }),
-);
+import { AdminLoading } from "./AdminLoading";
 import type { VerifyCodeResponse } from "./api";
 import { GradeGraph } from "./GradeGraph";
 
@@ -231,6 +226,32 @@ async function signedIn(response: VerifyCodeResponse) {
   location.reload();
 }
 
+function AdminView(props: { onSelfChange: () => Promise<void> }) {
+  const [AdminPanel] = useState(() =>
+    lazy(async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          import("./AdminPanel"),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("Host Admin timed out")),
+              10_000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }),
+  );
+  return (
+    <Suspense fallback={<AdminLoading />}>
+      <AdminPanel {...props} />
+    </Suspense>
+  );
+}
+
 class PanelErrorBoundary extends Component<
   {
     title: string;
@@ -248,7 +269,7 @@ class PanelErrorBoundary extends Component<
   render() {
     if (!this.state.failed) return this.props.children;
     const card = (
-      <div className="hosted-card admin-skeleton" role="alert">
+      <div className="hosted-card panel-error" role="alert">
         <h2>{this.props.title}</h2>
         <p className="muted">{this.props.message}</p>
         <div className="button-row">
@@ -2720,6 +2741,11 @@ function Workspace({
   );
   const canAdmin = status?.user?.features.admin === true;
   useEffect(() => {
+    if (tab === "grades") applyPendingAppUpdate();
+    if (canAdmin && tab === "profile")
+      void import("./AdminPanel").catch(() => {});
+  }, [canAdmin, tab]);
+  useEffect(() => {
     if (tab === "admin" && status && !canAdmin) setTab("profile");
   }, [tab, status, canAdmin, setTab]);
   const screenTitle =
@@ -3227,16 +3253,7 @@ function Workspace({
                       message="An app update may be ready, or your connection dropped."
                       onBack={() => setTab("profile")}
                     >
-                      <Suspense
-                        fallback={
-                          <div className="hosted-card admin-skeleton">
-                            <LoadingIndicator size={24} />
-                            <p className="muted">Loading Host Admin…</p>
-                          </div>
-                        }
-                      >
-                        <AdminPanel onSelfChange={refreshStatus} />
-                      </Suspense>
+                      <AdminView onSelfChange={refreshStatus} />
                     </PanelErrorBoundary>
                   ) : tab === "profile" ? (
                     <>

@@ -1,5 +1,9 @@
 # Project status
 
+## Direct production deployment · December 29, 2026
+
+The live Worker was renamed in place from `gradeviewer-hosted` to `gradeviewer`, retaining both Durable Object namespace IDs and the vault key. The retired proxy and preview Workers and their personal `CredentialVault` namespaces were deleted from the main account. The destructive cutover script was removed. Existing browser storage and session names remain unchanged.
+
 ## v0.3.7 sunset rollout & `main` cutover to multi-user hosted app · December 29, 2026
 
 - **Final personal-copy release (`v0.3.7`, tag `c173ac9`):** Passed all 6 GitHub Actions verification jobs (`check`, 3 Chromium shards, 2 WebKit shards), SLSA provenance attestation, and GitHub Release publication as `Latest` (`gradeviewer-source.json`, `manifest.json`, `provenance.json`). `Prepare released GradeViewer updates` (`52620656506`) succeeded and reported `{"version":"v0.3.7","dispatched":3,"skipped":0,"failed":0}`.

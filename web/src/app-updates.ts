@@ -16,7 +16,11 @@ export interface UpdateEnvironment {
 
 export function canSafelyReload(doc: Document, isBusy: () => boolean): boolean {
   if (isBusy()) return false;
-  if (doc.querySelector("dialog[open], .onboarding-screen, form[data-dirty='true']"))
+  if (
+    doc.querySelector(
+      "dialog[open], .onboarding-screen, .admin-screen, form[data-dirty='true']",
+    )
+  )
     return false;
   const active = doc.activeElement;
   if (

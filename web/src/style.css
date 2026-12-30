@@ -344,6 +344,23 @@ body,
   pointer-events: none;
   overflow: hidden;
 }
+:root .startup-shell .startup-recovery {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+  background: var(--bg);
+  pointer-events: auto;
+  animation: show-startup-recovery 0s 8s backwards !important;
+}
+@keyframes show-startup-recovery {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
 .startup-shell i {
   display: block;
   border-radius: 10px;
@@ -848,6 +865,17 @@ form > p {
   height: 8px;
   background: var(--grade);
   border-radius: 50%;
+}
+.schoology-help {
+  margin: -12px 0 12px;
+  font-size: 14px;
+}
+.schoology-help > summary {
+  width: fit-content;
+  padding-block: 12px;
+  color: var(--blue);
+  cursor: pointer;
+  font-weight: 600;
 }
 .help-link {
   display: inline-flex;
@@ -3512,34 +3540,14 @@ dialog[data-closing="true"]::backdrop {
   }
 }
 @media (max-width: 699px) {
-  .courses,
-  .courses[data-density="compact"] {
-    gap: 0;
-    border-radius: 18px;
-    overflow: hidden;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    box-shadow: var(--card-shadow);
+  .courses {
+    gap: 12px;
   }
   .courses .course {
-    position: relative;
-    border: 0;
-    border-radius: 0;
+    min-height: 88px;
+    border-radius: 16px;
+    background: var(--row);
     box-shadow: none;
-    outline-offset: -3px;
-  }
-  .courses .course + .course::before {
-    content: "";
-    position: absolute;
-    inset: 0 0 auto 16px;
-    height: 1px;
-    background: var(--line);
-  }
-  @media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
-    .courses .course + .course::before {
-      height: 0.5px;
-      background: var(--line-strong);
-    }
   }
   .courses .course:not(:disabled):is(:hover, :active) {
     transform: none;
@@ -3662,7 +3670,24 @@ dialog[data-closing="true"]::backdrop {
   border: 1px dashed var(--line-strong);
   font-size: .9rem;
 }
-.admin-skeleton {
+.admin-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.admin-placeholder {
+  width: 40%;
+  height: 1.65rem;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+.admin-placeholder:last-child {
+  width: 75%;
+  height: 1rem;
+}
+.panel-error {
   min-height: 120px;
   display: grid;
   align-content: center;

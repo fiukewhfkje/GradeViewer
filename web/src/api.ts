@@ -56,7 +56,11 @@ export async function api<T>(
   let response: Response;
   try {
     const timeout = AbortSignal.timeout(
-      /^(campus|carmen)\/start$/.test(path) ? 75_000 : 35_000,
+      path === "admin/overview"
+        ? 10_000
+        : /^(campus|carmen)\/start$/.test(path)
+          ? 75_000
+          : 35_000,
     );
     response = await fetch("/api/" + path, {
       method: data === undefined ? "GET" : "POST",

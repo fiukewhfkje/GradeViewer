@@ -38,7 +38,13 @@ const name = prefix + build;
 const files = ${JSON.stringify(["/", ...files])};
 const versions = new Map();
 self.addEventListener("install", event => event.waitUntil((async () => {
-  await (await caches.open(name)).addAll(files.map(path => new Request(path, {cache:"reload"})));
+  const cache = await caches.open(name);
+  await cache.addAll(files.map(path => new Request(path, {cache:"reload"})));
+  const html = await (await cache.match("/")).text();
+  if (!html.includes('<meta name="gradeviewer-build" content="' + build + '"')) {
+    await caches.delete(name);
+    throw new Error("GradeViewer build changed during installation");
+  }
   await self.skipWaiting();
 })()));
 self.addEventListener("activate", event => event.waitUntil(self.clients.claim()));
@@ -57,7 +63,15 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
   if (request.mode === "navigate" && ["/","/index.html"].includes(url.pathname)) {
-    event.respondWith((async () => (await (await caches.open(name)).match("/")) || fetch(request))());
+    event.respondWith((async () => {
+      if (url.searchParams.get("recover") === "1") {
+        const fresh = await fetch(request, {
+          cache: "reload", signal: AbortSignal.timeout(8000),
+        }).catch(() => undefined);
+        if (fresh?.ok) return fresh;
+      }
+      return (await (await caches.open(name)).match("/")) || fetch(request);
+    })());
   } else if (files.includes(url.pathname) || url.pathname.startsWith("/assets/")) {
     event.respondWith((async () => {
       const cached = await (await caches.open(name)).match(url.pathname);
