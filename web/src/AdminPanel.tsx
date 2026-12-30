@@ -22,6 +22,7 @@ import {
   type AdminUserSummary,
   type EditableUserFeatures,
 } from "./api";
+import { AdminLoading } from "./AdminLoading";
 import { Dialog } from "./Dialogs";
 import { GpaToggle } from "./GpaSummary";
 
@@ -384,11 +385,7 @@ export function AdminPanel({
         </div>
       )}
 
-      {loading && !overview && (
-        <div className="hosted-card admin-skeleton" aria-live="polite">
-          <p className="muted">Loading host metrics and invite list…</p>
-        </div>
-      )}
+      {loading && !overview && <AdminLoading />}
 
       {overview && browser && connections && (
         <>
