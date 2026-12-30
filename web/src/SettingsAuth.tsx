@@ -371,17 +371,19 @@ export function Connection({
             target="_blank"
             rel="noopener noreferrer"
           >
-            Get my Schoology keys <ExternalLink size={16} aria-hidden="true" />
+            Open Schoology API keys <ExternalLink size={16} aria-hidden="true" />
           </a>
           <p>
-            Sign in with your Dublin Google account if prompted. If Schoology
-            opens to your homepage, reopen the link in the same browser. For
-            another district, visit <code>yourschool.schoology.com/api</code>.
+            Sign in with your Dublin Google account. Generate a key if needed,
+            then paste the key and secret below.
           </p>
-          <p>
-            Generate a key if needed, then paste the key and secret below. Your
-            school must allow API access.
-          </p>
+          <details className="schoology-help">
+            <summary>Not at Dublin?</summary>
+            <p>
+              Sign in to your school’s Schoology site. Replace everything after
+              the domain with <code>/api</code>.
+            </p>
+          </details>
           <label>
             Schoology API key
             <input
